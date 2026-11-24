@@ -21,19 +21,29 @@ upstream's), `agent_command` (a name on the PATH or a path; anything but
 (`terminal` | `agent` | `claude`) and `env`. A profile named like a built-in
 one is laid over it; a new name gets `~/.local/share/gentle-shell-gpui-NAME`.
 An explicit `GENTLE_SHELL_GPUI_DATA_DIR` still wins (upstream's isolated
-testing).
+testing). What a profile sets is listed in `GSG_PROFILE_SET`: an app started
+from one of the app's terminals drops those inherited values before choosing
+its own profile, so `--profile raw` there doesn't forward to the zanagsu
+instance. An `env` entry that is empty, has `=` or NUL is skipped with a
+warning.
 
 The data folder belongs to the whole process, so switching profile (the chip
 after the workspace name, or "Switch app profile" in ⌘K) opens the app again
-with `--profile` and quits this one. Each data folder has its own
-`instance.json`, so two profiles never forward to each other.
+with `--profile` (dropping Linux's ` (deleted)` from a replaced binary) and
+quits this one once the new app is still running a second later. Each data
+folder has its own `instance.json`, so two profiles never forward to each
+other; a profile with this same folder only gets a notice.
+
+Upstream's self-update would install the official release over the patched
+build: here the update pill and Install point at `zanagsu/update.sh`
+instead (`app_profile::PATCHED_BUILD`).
 
 ## Patches (one commit each)
 
 1. **Profile selection** — `features/app_profile/mod.rs` (resolution, the
    file, `apply`, `switch`, tests). Hooks: `features/mod.rs` (module),
    `main.rs` (`app_profile::apply()` before anything reads the data folder),
-   `cli.rs` (skip `--profile NAME`).
+   `cli.rs` (skip `--profile NAME` and `--profile=NAME`).
 2. **Claude Code tab + profile chip** — a terminal tab that types `claude`
    once its shell is ready (⌥⌘C / Ctrl+Alt+C, ⌘K); the chip and its menu.
    New files: `features/workspace/app_profile.rs`,
@@ -44,21 +54,41 @@ with `--profile` and quits this one. Each data folder has its own
    `workspace/render.rs` (action listener, chip).
 3. **Startup tab** — a workspace with no tabs (new, or its last tab closed)
    gets the profile's tab: `workspace/spaces.rs` (`ensure_open`),
-   `workspace/panes.rs` (two places), `workspace/tab_panel.rs`.
+   `workspace/panes.rs` (three places), `workspace/tab_panel.rs`.
 4. **Claude Code in the + menu** — `workspace/view.rs` (`new_tab_menu`).
 5. **Ctrl+C to a terminal** (not in `raw`) — Ctrl+C in an agent that isn't
    working or waiting for an answer, with an empty composer and nothing
-   selected, focuses the tab's terminal or splits the agent's pane with one
-   in its folder (⌘D's split); otherwise Ctrl+C is untouched. ⌘] / ⌘[ come
-   back. New file: `features/session/app_profile.rs` (the condition and its
-   test). Hooks: `session/mod.rs` (module), `workspace/render.rs`
-   (`capture_key_down`).
+   selected, focuses the tab's terminal if its shell is quiet, or splits the
+   agent's pane with a new one in its folder (⌘D's split); a held Ctrl+C
+   doesn't jump; otherwise Ctrl+C is untouched (upstream's double Ctrl+C in a
+   terminal too). ⌘] / ⌘[ come back. Off macOS Ctrl+C is bound to Copy and
+   bindings run before key listeners, so the jump takes Copy in the capture
+   phase and lets it through otherwise; macOS goes through the key listener.
+   New files: `features/session/app_profile.rs` (the condition, a headless
+   test of Ctrl+C in an empty composer), `features/terminal/app_profile.rs`
+   (a quiet shell). Hooks: `session/mod.rs`, `terminal/mod.rs` (modules),
+   `workspace/render.rs` (end of the action chain: `capture_action`,
+   `capture_key_down`).
+6. **No upstream self-update** — `app_update/mod.rs`: `install` stops with
+   the hint, the pill's tooltip shows it.
+
+Upstream's lists get the hooks at their end (the action chain in
+`render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so
+upstream's own additions rarely touch the same lines. `panes.rs` has three
+startup-tab hooks (a split with no focused pane too).
+
+## Pending
+
+- With a profile's own data folder upstream treats the app as an isolated
+  copy (`platform/gsd.rs:69`): `gsd` isn't refreshed, so `gsd`,
+  `gentle-open` and friends launched outside the app keep pointing at
+  upstream's folder.
 
 ## Updating
 
 `sh zanagsu/update.sh`: fetches upstream's `main` over https, rebases
 `zanagsu` on it and builds `target/dist/gentle-shell-gpui`. On a conflict it
-aborts the rebase; on a failed build it puts the branch back; either way the
+aborts the rebase; on a failed build it puts the branch back; it always returns to the branch it started on and builds with `--locked`; either way the
 previous binary stays and `notify-send` says what broke. It never pushes.
 
 A conflict is almost always one hook line: keep upstream's version, put the
