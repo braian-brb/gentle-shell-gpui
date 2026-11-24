@@ -39,6 +39,20 @@ pub const ENV: &str = "GSG_PROFILE";
 const UPSTREAM_AGENT: &str = "gentle-shell";
 const DATA_DIR_ENV: &str = "GENTLE_SHELL_GPUI_DATA_DIR";
 const AGENT_BIN_ENV: &str = "GENTLE_SHELL_BIN";
+/// The keys the active profile set, so a child app can tell them apart
+/// from the user's own.
+const SET_ENV: &str = "GSG_PROFILE_SET";
+
+/// This build carries the zanagsu patches: upstream's self-update would
+/// replace it with the official release, so it only points at
+/// `zanagsu/update.sh`.
+pub const PATCHED_BUILD: bool = true;
+
+pub fn update_hint(version: &impl std::fmt::Display) -> String {
+    format!(
+        "Gentle Shell {version} is out. This is the zanagsu build: update it with zanagsu/update.sh."
+    )
+}
 
 /// The tab a new workspace (or one whose last tab closed) starts with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -217,8 +231,16 @@ fn agent_bin(command: &str, home: Option<&Path>) -> PathBuf {
 
 /// Choose the profile and set its environment. Runs first in `main`, before
 /// any thread starts. An explicit `GENTLE_SHELL_GPUI_DATA_DIR` (isolated
-/// testing, docs/development.md) wins over the profile's folder.
+/// testing, docs/development.md) wins over the profile's folder; one a
+/// parent app's profile set (a launch from one of its terminals) doesn't.
 pub fn apply() {
+    // What an app profile up the process tree set is its, not the user's.
+    for key in inherited_keys(std::env::var(SET_ENV).ok().as_deref()) {
+        // SAFETY: called first thing in `main`, before any other thread.
+        unsafe { std::env::remove_var(key) };
+    }
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(SET_ENV) };
     let file = read_file();
     let home = dirs::home_dir();
     let profile = resolve(
@@ -238,24 +260,94 @@ pub fn apply() {
         let bin = agent_bin(&profile.agent_command, home.as_deref());
         vars.push((AGENT_BIN_ENV.into(), bin.into()));
     }
-    vars.extend(profile.env.iter().map(|(k, v)| (k.clone(), v.into())));
+    for (key, value) in &profile.env {
+        if valid_env(key, value) {
+            vars.push((key.clone(), value.into()));
+        } else {
+            eprintln!(
+                "gentle-shell-gpui: app profile {}: skipping the invalid variable {key:?}",
+                profile.name
+            );
+        }
+    }
     let previous = vars
         .iter()
         .map(|(key, _)| (key.clone(), std::env::var_os(key)))
         .collect();
+    let set = vars
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
     for (key, value) in vars {
         // SAFETY: called first thing in `main`, before any other thread.
         unsafe { std::env::set_var(key, value) };
     }
+    // SAFETY: as above.
+    unsafe { std::env::set_var(SET_ENV, set) };
     let _ = ACTIVE.set(Active { profile, previous });
+}
+
+/// The keys a parent app's profile set, from its `GSG_PROFILE_SET`.
+fn inherited_keys(set: Option<&str>) -> Vec<String> {
+    set.unwrap_or_default()
+        .split(',')
+        .filter(|key| !key.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A variable `set_var` takes without panicking.
+fn valid_env(key: &str, value: &str) -> bool {
+    !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0')
+}
+
+/// Linux names a replaced binary `… (deleted)`; the new one is at the path.
+fn live_exe(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(path) => PathBuf::from(path),
+        None => exe,
+    }
+}
+
+/// The data folder an app opened in profile `name` would use.
+fn data_dir_of(name: &str) -> Option<PathBuf> {
+    // A folder the user chose (not this profile) goes to the new app too.
+    let user_dir = ACTIVE
+        .get()
+        .and_then(|a| a.previous.iter().find(|(key, _)| key == DATA_DIR_ENV))
+        .map_or_else(
+            || std::env::var_os(DATA_DIR_ENV),
+            |(_, value)| value.clone(),
+        )
+        .filter(|dir| !dir.is_empty());
+    if let Some(dir) = user_dir {
+        return Some(dir.into());
+    }
+    let profile = resolve(
+        Some(name),
+        None,
+        read_file().as_ref(),
+        dirs::home_dir().as_deref(),
+        dirs::data_dir().as_deref(),
+    );
+    profile
+        .data_dir
+        .or_else(|| dirs::data_dir().map(|dir| dir.join("gentle-shell-gpui")))
 }
 
 /// Open the app again in profile `name`. Each profile has its own data
 /// folder and so its own single-instance record: the new app starts as a
-/// primary right away, without waiting for this one to quit.
-pub fn switch(name: &str) -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let mut command = std::process::Command::new(exe);
+/// primary right away, without waiting for this one to quit. Refused when
+/// `name` would open this same folder (it would only forward back here).
+pub fn switch(name: &str) -> Result<std::process::Child, String> {
+    if data_dir_of(name) == crate::shared::data_dir::app() {
+        return Err(format!(
+            "The {name} profile uses this same data folder, so there is nothing to switch to."
+        ));
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = std::process::Command::new(live_exe(exe));
     command.arg(FLAG).arg(name);
     for (key, value) in ACTIVE.get().map(|a| a.previous.as_slice()).unwrap_or(&[]) {
         match value {
@@ -263,7 +355,7 @@ pub fn switch(name: &str) -> std::io::Result<()> {
             None => command.env_remove(key),
         };
     }
-    command.env_remove(ENV);
+    command.env_remove(ENV).env_remove(SET_ENV);
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -273,7 +365,7 @@ pub fn switch(name: &str) -> std::io::Result<()> {
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
     }
-    command.spawn().map(drop)
+    command.spawn().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -347,6 +439,27 @@ mod tests {
         assert_eq!(plain.data_dir, None);
         assert_eq!(plain.startup_tab, StartupTab::Terminal);
         assert_eq!(names(Some(&f)), [ZANAGSU, RAW, "plain"]);
+    }
+
+    #[test]
+    fn inherited_marks_invalid_variables_and_replaced_binaries() {
+        assert_eq!(
+            inherited_keys(Some("GSG_PROFILE,GENTLE_SHELL_GPUI_DATA_DIR,,A")),
+            ["GSG_PROFILE", "GENTLE_SHELL_GPUI_DATA_DIR", "A"]
+        );
+        assert!(inherited_keys(None).is_empty());
+        assert!(valid_env("A_B", "x=y"));
+        for (key, value) in [("", "x"), ("A=B", "x"), ("A\0", "x"), ("A", "x\0")] {
+            assert!(!valid_env(key, value), "{key:?}");
+        }
+        assert_eq!(
+            live_exe(PathBuf::from("/opt/app/gsg (deleted)")),
+            PathBuf::from("/opt/app/gsg")
+        );
+        assert_eq!(
+            live_exe(PathBuf::from("/opt/gsg")),
+            PathBuf::from("/opt/gsg")
+        );
     }
 
     #[test]

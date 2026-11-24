@@ -57,21 +57,41 @@ impl Workspace {
         self.open_claude_tab(cwd, window, cx);
     }
 
-    /// Reopen the app in profile `name`; this window quits once the new one
-    /// is on its way (workspaces are saved on quit).
+    /// Reopen the app in profile `name`; this window quits once the new app
+    /// is still running a second later (workspaces are saved on quit).
     pub(super) fn switch_app_profile(
         &mut self,
         name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match app_profile::switch(name) {
-            Ok(()) => cx.quit(),
-            Err(error) => window.push_notification(
-                Notification::error(format!("Couldn't open the {name} profile: {error}")),
-                cx,
-            ),
-        }
+        let mut child = match app_profile::switch(name) {
+            Ok(child) => child,
+            Err(error) => {
+                window.push_notification(Notification::info(error), cx);
+                return;
+            }
+        };
+        let name = name.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+            let started = matches!(child.try_wait(), Ok(None));
+            let _ = this.update_in(cx, |_, window, cx| {
+                if started {
+                    cx.quit();
+                } else {
+                    window.push_notification(
+                        Notification::error(format!(
+                            "The app didn't start in the {name} profile; staying here."
+                        )),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     /// The active app profile, small, after the workspace chip; a click
