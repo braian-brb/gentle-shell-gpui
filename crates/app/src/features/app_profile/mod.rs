@@ -1,0 +1,349 @@
+//! zanagsu: app profiles, a layer patched over upstream (see ZANAGSU.md).
+//!
+//! A profile picks the app's data folder, the agent's command, the tab a new
+//! workspace starts with and extra environment. Two are built in: `raw`
+//! (upstream as is) and `zanagsu` (the default). `app-profiles.json` in the
+//! app's config folder overrides or adds profiles. Not to be confused with
+//! `features::profiles` (Gentle Shell's model routing profiles).
+//!
+//! The data folder belongs to the whole process, so the profile is chosen
+//! once at launch ([`apply`]) and switching relaunches the app ([`switch`]).
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+
+pub const RAW: &str = "raw";
+pub const ZANAGSU: &str = "zanagsu";
+/// The flag that picks a profile for one launch.
+pub const FLAG: &str = "--profile";
+/// The variable that picks a profile; set to the active one for children.
+pub const ENV: &str = "GSG_PROFILE";
+/// Upstream's agent command; any other one goes in `GENTLE_SHELL_BIN`.
+const UPSTREAM_AGENT: &str = "gentle-shell";
+const DATA_DIR_ENV: &str = "GENTLE_SHELL_GPUI_DATA_DIR";
+const AGENT_BIN_ENV: &str = "GENTLE_SHELL_BIN";
+
+/// The tab a new workspace (or one whose last tab closed) starts with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartupTab {
+    #[default]
+    Agent,
+    Terminal,
+    Claude,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppProfile {
+    pub name: String,
+    /// `None`: upstream's data folder.
+    pub data_dir: Option<PathBuf>,
+    pub agent_command: String,
+    pub startup_tab: StartupTab,
+    pub env: BTreeMap<String, String>,
+}
+
+/// One profile as written in `app-profiles.json`: every field optional, laid
+/// over the built-in profile of the same name.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ProfileEntry {
+    /// `""` means upstream's data folder.
+    pub data_dir: Option<String>,
+    pub agent_command: Option<String>,
+    pub startup_tab: Option<StartupTab>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ProfilesFile {
+    pub default: Option<String>,
+    #[serde(default)]
+    pub profiles: BTreeMap<String, ProfileEntry>,
+}
+
+/// `~` at the start of a path is the home folder.
+fn expand(path: &str, home: Option<&Path>) -> PathBuf {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The built-in profile `name`, or a new one with its own data folder
+/// (`<data>/gentle-shell-gpui-<name>`).
+fn builtin(name: &str, data: Option<&Path>) -> AppProfile {
+    AppProfile {
+        name: name.to_string(),
+        data_dir: (name != RAW)
+            .then(|| data.map(|d| d.join(format!("gentle-shell-gpui-{name}"))))
+            .flatten(),
+        agent_command: UPSTREAM_AGENT.to_string(),
+        startup_tab: if name == RAW {
+            StartupTab::Agent
+        } else {
+            StartupTab::Terminal
+        },
+        env: BTreeMap::new(),
+    }
+}
+
+/// The names to offer: the built-in ones, then the file's.
+pub fn names(file: Option<&ProfilesFile>) -> Vec<String> {
+    let mut names = vec![ZANAGSU.to_string(), RAW.to_string()];
+    for name in file.into_iter().flat_map(|f| f.profiles.keys()) {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+/// The active profile: `--profile` > `GSG_PROFILE` > the file's `default` >
+/// `zanagsu`. An unknown name falls through to the next choice.
+pub fn resolve(
+    cli: Option<&str>,
+    env: Option<&str>,
+    file: Option<&ProfilesFile>,
+    home: Option<&Path>,
+    data: Option<&Path>,
+) -> AppProfile {
+    let known = names(file);
+    let name = [cli, env, file.and_then(|f| f.default.as_deref())]
+        .into_iter()
+        .flatten()
+        .find(|name| known.iter().any(|k| k == name))
+        .unwrap_or(ZANAGSU);
+    let mut profile = builtin(name, data);
+    if let Some(entry) = file.and_then(|f| f.profiles.get(name)) {
+        if let Some(dir) = &entry.data_dir {
+            profile.data_dir = (!dir.is_empty()).then(|| expand(dir, home));
+        }
+        if let Some(command) = entry.agent_command.as_ref().filter(|c| !c.is_empty()) {
+            profile.agent_command = command.clone();
+        }
+        if let Some(tab) = entry.startup_tab {
+            profile.startup_tab = tab;
+        }
+        profile.env = entry.env.clone();
+    }
+    profile
+}
+
+/// The value after `--profile` (or of `--profile=name`) in `args`.
+pub fn flag_value(args: impl IntoIterator<Item = OsString>) -> Option<String> {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let arg = arg.to_string_lossy().into_owned();
+        if arg == FLAG {
+            return args.next().map(|v| v.to_string_lossy().into_owned());
+        }
+        if let Some(value) = arg.strip_prefix("--profile=") {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("gentle-shell-gpui").join("app-profiles.json"))
+}
+
+/// The file, when present; a broken one is reported and ignored.
+pub fn read_file() -> Option<ProfilesFile> {
+    let path = config_path()?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(file) => Some(file),
+        Err(error) => {
+            eprintln!("gentle-shell-gpui: ignoring {}: {error}", path.display());
+            None
+        }
+    }
+}
+
+struct Active {
+    profile: AppProfile,
+    /// The variables [`apply`] changed, with their values before, so a
+    /// relaunch into another profile starts from the user's environment.
+    previous: Vec<(String, Option<OsString>)>,
+}
+
+static ACTIVE: OnceLock<Active> = OnceLock::new();
+
+/// The active profile (`raw` before [`apply`] runs, as in tests).
+pub fn active() -> AppProfile {
+    ACTIVE
+        .get()
+        .map(|a| a.profile.clone())
+        .unwrap_or_else(|| builtin(RAW, None))
+}
+
+/// The names to offer in the switcher.
+pub fn available() -> Vec<String> {
+    names(read_file().as_ref())
+}
+
+/// A bare command name found on the PATH; a path is kept as is.
+fn agent_bin(command: &str, home: Option<&Path>) -> PathBuf {
+    let path = expand(command, home);
+    if path.components().count() > 1 {
+        return path;
+    }
+    std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join(&path))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or(path)
+}
+
+/// Choose the profile and set its environment. Runs first in `main`, before
+/// any thread starts. An explicit `GENTLE_SHELL_GPUI_DATA_DIR` (isolated
+/// testing, docs/development.md) wins over the profile's folder.
+pub fn apply() {
+    let file = read_file();
+    let home = dirs::home_dir();
+    let profile = resolve(
+        flag_value(std::env::args_os().skip(1)).as_deref(),
+        std::env::var(ENV).ok().as_deref(),
+        file.as_ref(),
+        home.as_deref(),
+        dirs::data_dir().as_deref(),
+    );
+    let mut vars: Vec<(String, OsString)> = vec![(ENV.into(), profile.name.clone().into())];
+    if let Some(dir) = &profile.data_dir
+        && std::env::var_os(DATA_DIR_ENV).is_none_or(|d| d.is_empty())
+    {
+        vars.push((DATA_DIR_ENV.into(), dir.clone().into()));
+    }
+    if profile.agent_command != UPSTREAM_AGENT {
+        let bin = agent_bin(&profile.agent_command, home.as_deref());
+        vars.push((AGENT_BIN_ENV.into(), bin.into()));
+    }
+    vars.extend(profile.env.iter().map(|(k, v)| (k.clone(), v.into())));
+    let previous = vars
+        .iter()
+        .map(|(key, _)| (key.clone(), std::env::var_os(key)))
+        .collect();
+    for (key, value) in vars {
+        // SAFETY: called first thing in `main`, before any other thread.
+        unsafe { std::env::set_var(key, value) };
+    }
+    let _ = ACTIVE.set(Active { profile, previous });
+}
+
+/// Open the app again in profile `name`. Each profile has its own data
+/// folder and so its own single-instance record: the new app starts as a
+/// primary right away, without waiting for this one to quit.
+pub fn switch(name: &str) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut command = std::process::Command::new(exe);
+    command.arg(FLAG).arg(name);
+    for (key, value) in ACTIVE.get().map(|a| a.previous.as_slice()).unwrap_or(&[]) {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    command.env_remove(ENV);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    command.spawn().map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(json: &str) -> ProfilesFile {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn pick(cli: Option<&str>, env: Option<&str>, f: Option<&ProfilesFile>) -> AppProfile {
+        resolve(
+            cli,
+            env,
+            f,
+            Some(Path::new("/home/u")),
+            Some(Path::new("/data")),
+        )
+    }
+
+    #[test]
+    fn without_a_file_zanagsu_is_the_default_and_raw_is_upstream() {
+        let zanagsu = pick(None, None, None);
+        assert_eq!(zanagsu.name, ZANAGSU);
+        assert_eq!(
+            zanagsu.data_dir,
+            Some(PathBuf::from("/data/gentle-shell-gpui-zanagsu"))
+        );
+        assert_eq!(zanagsu.startup_tab, StartupTab::Terminal);
+        assert_eq!(zanagsu.agent_command, "gentle-shell");
+
+        let raw = pick(Some(RAW), None, None);
+        assert_eq!(raw.data_dir, None);
+        assert_eq!(raw.startup_tab, StartupTab::Agent);
+        assert_eq!(raw.agent_command, "gentle-shell");
+    }
+
+    #[test]
+    fn cli_beats_env_beats_file_default() {
+        let f = file(r#"{ "default": "raw", "profiles": { "work": {} } }"#);
+        assert_eq!(pick(Some("work"), Some(ZANAGSU), Some(&f)).name, "work");
+        assert_eq!(pick(None, Some(ZANAGSU), Some(&f)).name, ZANAGSU);
+        assert_eq!(pick(None, None, Some(&f)).name, RAW);
+        assert_eq!(pick(Some("nope"), Some("nada"), Some(&f)).name, RAW);
+        assert_eq!(pick(Some("nope"), None, None).name, ZANAGSU);
+    }
+
+    #[test]
+    fn file_entries_lay_over_the_builtin() {
+        let f = file(
+            r#"{ "profiles": {
+                "zanagsu": { "agent_command": "~/bin/gs-lite", "startup_tab": "claude",
+                             "env": { "A": "1" } },
+                "raw": { "data_dir": "~/elsewhere" },
+                "plain": { "data_dir": "" }
+            } }"#,
+        );
+        let zanagsu = pick(None, None, Some(&f));
+        assert_eq!(zanagsu.agent_command, "~/bin/gs-lite");
+        assert_eq!(zanagsu.startup_tab, StartupTab::Claude);
+        assert_eq!(
+            zanagsu.data_dir,
+            Some(PathBuf::from("/data/gentle-shell-gpui-zanagsu"))
+        );
+        assert_eq!(zanagsu.env.get("A").map(String::as_str), Some("1"));
+        assert_eq!(
+            pick(Some(RAW), None, Some(&f)).data_dir,
+            Some(PathBuf::from("/home/u/elsewhere"))
+        );
+        let plain = pick(Some("plain"), None, Some(&f));
+        assert_eq!(plain.data_dir, None);
+        assert_eq!(plain.startup_tab, StartupTab::Terminal);
+        assert_eq!(names(Some(&f)), [ZANAGSU, RAW, "plain"]);
+    }
+
+    #[test]
+    fn the_flag_reads_both_spellings() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            flag_value(args(&["/tmp", "--profile", "raw"])),
+            Some("raw".into())
+        );
+        assert_eq!(flag_value(args(&["--profile=work"])), Some("work".into()));
+        assert_eq!(flag_value(args(&["-p", "hi"])), None);
+    }
+}

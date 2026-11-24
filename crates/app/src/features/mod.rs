@@ -2,6 +2,7 @@
 
 pub mod agents_dock;
 pub mod alerts;
+pub mod app_profile; // zanagsu: app profiles (ZANAGSU.md)
 pub mod app_update;
 pub mod backend;
 pub mod browser;

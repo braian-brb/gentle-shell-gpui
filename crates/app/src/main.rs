@@ -26,6 +26,8 @@ fn main() {
         ),
         _ => {}
     }
+    // zanagsu: choose the app profile (data dir, agent, env) before anything reads them.
+    features::app_profile::apply();
     // An explicit folder (or `--cwd`, which `gsd` passes) selects or creates
     // the workspace rooted there; without one the last workspace is restored.
     let cli = cli::parse_cli();

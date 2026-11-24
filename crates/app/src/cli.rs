@@ -34,6 +34,9 @@ pub fn parse_cli() -> Cli {
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             );
+        } else if arg == crate::features::app_profile::FLAG {
+            // zanagsu: `--profile NAME` is read by app_profile::apply.
+            args.next();
         } else if arg == crate::shared::diagnostics::FLAG {
             // Read by `diagnostics::enabled`.
         } else if cli.folder.is_none() {
