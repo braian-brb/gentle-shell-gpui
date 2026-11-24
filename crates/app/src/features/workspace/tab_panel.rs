@@ -577,7 +577,7 @@ impl Workspace {
         self.prune_tab_selection(cx);
         self.announce_close(window, cx);
         if self.spaces[space].tabs.is_empty() {
-            // Kept, the shown workspace gets a fresh agent tab.
+            // Kept, the shown workspace gets the profile's startup tab (zanagsu).
             self.after_last_tab(space, window, cx, |this, space, window, cx| {
                 if space == this.current
                     && let Some(root) = this
@@ -585,7 +585,7 @@ impl Workspace {
                         .filter(|s| s.tabs.is_empty())
                         .map(|s| s.root.clone())
                 {
-                    this.open_tab(PaneKind::Agent, root, None, None, window, cx);
+                    this.open_startup_tab(root, window, cx); // zanagsu: the profile's startup tab
                     this.save_now(cx);
                 }
             });
