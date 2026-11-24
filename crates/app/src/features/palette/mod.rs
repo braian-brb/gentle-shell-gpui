@@ -56,9 +56,6 @@ pub enum PaletteAction {
     NewTab,
     NewTerminalTab,
     NewCanvasTab,
-    // zanagsu: a Claude Code tab, and relaunching in another app profile.
-    NewClaudeTab,
-    SwitchAppProfile(String),
     /// A new pane of the focused kind, tiled Hyprland-style.
     TilePane,
     SplitRight,
@@ -136,6 +133,9 @@ pub enum PaletteAction {
         stage: u64,
         command: CardCommand,
     },
+    // zanagsu: a Claude Code tab, and relaunching in another app profile.
+    NewClaudeTab,
+    SwitchAppProfile(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

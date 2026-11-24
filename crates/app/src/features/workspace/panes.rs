@@ -806,7 +806,7 @@ impl Workspace {
         let Some(focused) = self.focused_pane() else {
             if !self.ask_for_workspace(window, cx) {
                 let root = self.root();
-                self.open_tab(PaneKind::Agent, root, None, None, window, cx);
+                self.open_startup_tab(root, window, cx); // zanagsu: the profile's startup tab
             }
             return;
         };
