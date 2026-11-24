@@ -31,6 +31,7 @@ mod composer;
 mod dialogs;
 mod effort;
 mod history_picker;
+mod image_preview; // zanagsu: image preview
 mod live;
 mod model_picker;
 mod path_menu;
@@ -1207,7 +1208,16 @@ impl SessionView {
                 let toggle = self.bubble_toggle(shown, key, open, cx);
                 let skill = self.skill_row(ix, shown, cx);
                 let bubble =
-                    user_bubble(ix, shown, images, open, toggle, skill, &self.bubble_images);
+                    user_bubble(
+                    ix,
+                    shown,
+                    images,
+                    open,
+                    toggle,
+                    skill,
+                    &self.bubble_images,
+                    Some(cx.entity().downgrade()), // zanagsu: image preview
+                );
                 if shown.markdown.trim().is_empty() && shown.skill.is_none() {
                     return bubble.into_any_element();
                 }
@@ -1734,10 +1744,16 @@ impl SessionView {
                 },
                 |this, images| {
                     // A page screenshot, whole: its width, at most 360 px high.
-                    this.child(v_flex().px_3().pb_2().gap_2().children(images.iter().map(
-                        |image| {
+                    let view = cx.entity().downgrade(); // zanagsu: image preview
+                    this.child(v_flex().px_3().pb_2().gap_2().children(images.iter().enumerate().map(
+                        |(n, image)| {
                             match self.image_cache.get(image) {
-                                Some(image) => div()
+                                Some(image) => image_preview::preview_on_click(
+                                    div(),
+                                    ("tool-image", ix * 64 + n),
+                                    Some(view.clone()),
+                                    Some(image.clone()),
+                                )
                                     .w_full()
                                     .rounded_lg()
                                     .overflow_hidden()
@@ -1748,8 +1764,10 @@ impl SessionView {
                                             .w_full()
                                             .max_h(rems(360. / 16.))
                                             .object_fit(ObjectFit::Contain),
-                                    ),
-                                None => image_tile(None, rems(160. / 16.), rems(100. / 16.)),
+                                    )
+                                    .into_any_element(),
+                                None => image_tile(None, rems(160. / 16.), rems(100. / 16.))
+                                    .into_any_element(),
                             }
                         },
                     )))
@@ -2292,6 +2310,7 @@ impl SessionView {
                     toggle,
                     skill,
                     &self.bubble_images,
+                    Some(cx.entity().downgrade()), // zanagsu: image preview
                 );
                 self.list
                     .appear(("item", base), now, div().w_full().child(bubble))
@@ -2570,6 +2589,7 @@ impl Render for SessionView {
             .size_full()
             .child(main)
             .children(self.genui.render_pinned(cx))
+            .children(self.render_image_preview(cx)) // zanagsu: image preview
     }
 }
 
@@ -3236,6 +3256,7 @@ fn user_bubble(
     toggle: Option<Stateful<Div>>,
     skill: Option<(bool, Stateful<Div>)>,
     embedded: &Arc<crate::features::files::EmbeddedImages>,
+    preview: Option<WeakEntity<SessionView>>, // zanagsu: image preview
 ) -> Div {
     let markdown = shown.visible(open);
     let files = &shown.files;
@@ -3271,7 +3292,13 @@ fn user_bubble(
                         .items_center()
                         .gap_2()
                         .children(images.into_iter().enumerate().map(|(n, image)| {
-                            image_tile(image, rems(160. / 16.), rems(120. / 16.))
+                            // zanagsu: image preview
+                            image_preview::preview_on_click(
+                                image_tile(image.clone(), rems(160. / 16.), rems(120. / 16.)),
+                                ("bubble-image", ix * 64 + n),
+                                preview.clone(),
+                                image,
+                            )
                                 .debug_selector(move || format!("user-image-{ix}-{n}"))
                                 .child(number_badge(n + 1))
                         }))
@@ -3899,6 +3926,7 @@ mod tests {
                         None,
                         None,
                         &Default::default(),
+                        None,
                     ))
             }
         }
@@ -4007,6 +4035,7 @@ mod tests {
                         None,
                         None,
                         &Default::default(),
+                        None,
                     )))
             }
         }
@@ -4064,6 +4093,7 @@ mod tests {
                         None,
                         None,
                         &Default::default(),
+                        None,
                     ))
             }
         }

@@ -110,6 +110,13 @@ instead (`app_profile::PATCHED_BUILD`).
    `workspace/follow_cwd.rs`; `terminal/app_profile.rs` gets `live_cwd`.
    Hooks: `workspace/mod.rs` (module, `this.follow_cwd(cx)` after the
    struct is built), `platform/shell_idle.rs` (`pid`).
+11. **Image preview** — clicking a message's image or a tool's screenshot
+   shows it whole over the pane, on the scrim; a click or Esc closes it.
+   Not gated: nothing changes until a click. New file
+   `session/view/image_preview.rs`. Hooks: `session/mod.rs` (field, its
+   default, first arm of `abort`), `session/view.rs` (module, the tool
+   screenshots, `user_bubble`'s `preview` param and its callers, the
+   overlay after `render_pinned`). Images inside answers' Markdown: pending.
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so

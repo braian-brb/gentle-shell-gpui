@@ -210,6 +210,8 @@ pub struct SessionView {
     pasted: Vec<attachments::PastedText>,
     /// Decoded conversation images, by data hash.
     image_cache: attachments::ImageCache,
+    /// zanagsu: the image shown whole over the pane, if any.
+    image_preview: Option<std::sync::Arc<Image>>,
     extension: state::ExtensionUi,
     dialog_input: Entity<TextareaState>,
     activity: state::TurnActivity,
@@ -452,6 +454,7 @@ impl SessionView {
             checking_files: false,
             pasted: Vec::new(),
             image_cache: attachments::ImageCache::default(),
+            image_preview: None, // zanagsu: image preview
             extension: state::ExtensionUi::default(),
             dialog_input,
             activity: state::TurnActivity::default(),
@@ -843,7 +846,11 @@ impl SessionView {
     fn abort(&mut self, _: &Abort, window: &mut Window, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
         let held = std::mem::replace(&mut self.live.escape_down, true);
-        let closed = if self.usage.context_details_open {
+        let closed = if self.image_preview.take().is_some() {
+            // zanagsu: the image preview closes first.
+            cx.notify();
+            true
+        } else if self.usage.context_details_open {
             self.usage.context_details_open = false;
             self.usage.session_details_expanded = false;
             self.focus_composer(window, cx);
