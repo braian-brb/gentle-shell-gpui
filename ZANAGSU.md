@@ -100,6 +100,16 @@ instead (`app_profile::PATCHED_BUILD`).
    as kind icons in their state's colour (they act like the sidebar's rows).
    New file `workspace/sidebars/zterm_rail.rs`. Hooks: `sidebars/mod.rs`
    (module), `workspace/render.rs` (after the flat frame's hook).
+10. **The Files sidebar follows the terminal** (not in `raw`) — like zterm's
+   explorer: once a second the focused pane's folder (a terminal's shell
+   after its `cd`s, read from `/proc/<pid>/cwd`, so Linux only; an agent's
+   own folder) gives its project, the closest folder above with a `.git`
+   or the folder itself, and when that changes the workspace re-roots there
+   (`set_root`: the sidebar and new tabs). Only a change re-roots, so a
+   folder picked by hand stays until the focused pane moves. New file
+   `workspace/follow_cwd.rs`; `terminal/app_profile.rs` gets `live_cwd`.
+   Hooks: `workspace/mod.rs` (module, `this.follow_cwd(cx)` after the
+   struct is built), `platform/shell_idle.rs` (`pid`).
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so

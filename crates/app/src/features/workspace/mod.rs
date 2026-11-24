@@ -73,6 +73,7 @@ mod tab_panel;
 mod tabs;
 mod view;
 pub mod zterm_keys; // zanagsu: zterm's keys
+mod follow_cwd; // zanagsu: the Files sidebar follows the focused terminal
 
 use menu::{OpenMenu, WorkspaceRename};
 
@@ -758,6 +759,7 @@ impl Workspace {
             _lifecycle: lifecycle,
         };
         this.shell_check.watch = Some(Self::watch_shell(window, cx));
+        this.follow_cwd(cx); // zanagsu: the Files sidebar follows the focused terminal
         // Restore every workspace's tab list as cheap unbuilt placeholders now,
         // so the sidebar, counts, search and menus see one model everywhere.
         for (index, (tabs, active)) in restored.into_iter().enumerate() {

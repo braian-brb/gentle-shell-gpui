@@ -27,6 +27,11 @@ impl ShellIdle {
     pub fn idle(&self) -> bool {
         self.0.idle()
     }
+
+    /// The shell's process id. // zanagsu: the Files sidebar follows its folder
+    pub fn pid(&self) -> u32 {
+        self.0.pid
+    }
 }
 
 #[cfg(unix)]
@@ -48,7 +53,7 @@ mod imp {
     pub struct Probe {
         /// A duplicate of the PTY's master side, owned here.
         master: File,
-        pid: u32,
+        pub(super) pid: u32, // zanagsu: ShellIdle::pid
         name: OsString,
     }
 
@@ -90,7 +95,7 @@ mod imp {
     };
 
     pub struct Probe {
-        pid: u32,
+        pub(super) pid: u32, // zanagsu: ShellIdle::pid
     }
 
     impl Probe {

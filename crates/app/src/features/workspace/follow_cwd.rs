@@ -1,0 +1,79 @@
+//! zanagsu: the Files sidebar follows the focused terminal (ZANAGSU.md), like
+//! zterm's explorer. Once a second the focused pane's folder (a terminal's
+//! shell after its `cd`s, an agent's own folder) gives the project it is in:
+//! the closest folder above with a `.git`, else the folder itself. When that
+//! project changes the workspace re-roots there ([`Workspace::set_root`]: the
+//! sidebar and new tabs). Only a change re-roots, so a folder picked by hand
+//! stays until the focused pane moves. Not in `raw`.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::*;
+use crate::features::app_profile;
+use crate::features::terminal::TerminalView;
+
+impl Workspace {
+    pub(super) fn follow_cwd(&self, cx: &mut Context<Self>) {
+        if app_profile::active().name == app_profile::RAW {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let mut followed = None;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(()) = this.update(cx, |this, cx| this.follow_focused(&mut followed, cx))
+                else {
+                    break;
+                };
+            }
+        })
+        .detach();
+    }
+
+    /// Re-root on the focused pane's project when it differs from the one
+    /// `followed` last time.
+    fn follow_focused(&mut self, followed: &mut Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(pane) = self.focused_pane().and_then(|id| self.panes.get(&id)) else {
+            return;
+        };
+        let dir = pane
+            .item
+            .view
+            .clone()
+            .downcast::<TerminalView>()
+            .ok()
+            .and_then(|terminal| terminal.read(cx).live_cwd())
+            .unwrap_or_else(|| self.pane_cwd(pane, cx));
+        let root = project_root(&dir);
+        if followed.as_ref() == Some(&root) {
+            return;
+        }
+        *followed = Some(root.clone());
+        self.set_root(root, cx);
+    }
+}
+
+/// The closest folder at or above `dir` with a `.git`, else `dir` (zterm's).
+fn project_root(dir: &Path) -> PathBuf {
+    dir.ancestors()
+        .find(|p| p.join(".git").exists())
+        .unwrap_or(dir)
+        .to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_root;
+
+    #[test]
+    fn project_root_is_the_git_folder_above() {
+        let dir = std::env::temp_dir().join(format!("gsg-follow-{}", std::process::id()));
+        let deep = dir.join("a").join("b");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(project_root(&deep), deep);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        assert_eq!(project_root(&deep), dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
