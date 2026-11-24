@@ -747,6 +747,7 @@ impl Workspace {
                 crate::shared::panel_borders::edge(cx)
             })
             .overflow_hidden()
+            .when(crate::features::app_profile::flat(), |d| d.rounded_none()) // zanagsu: flat frame
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
                 if let Some(tab) = this.tab_mut()
                     && tab.focused() != Some(id)

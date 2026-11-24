@@ -18,7 +18,7 @@ falls through to the next choice. Without the file only the two above exist.
 `zanagsu/app-profiles.example.json` shows every field: `data_dir` (`""` =
 upstream's), `agent_command` (a name on the PATH or a path; anything but
 `gentle-shell` goes in `GENTLE_SHELL_BIN`), `startup_tab`
-(`terminal` | `agent` | `claude`) and `env`. A profile named like a built-in
+(`terminal` | `agent` | `claude`), `frame` (`flat` | `cards`) and `env`. A profile named like a built-in
 one is laid over it; a new name gets `~/.local/share/gentle-shell-gpui-NAME`.
 An explicit `GENTLE_SHELL_GPUI_DATA_DIR` still wins (upstream's isolated
 testing). What a profile sets is listed in `GSG_PROFILE_SET`: an app started
@@ -81,6 +81,13 @@ instead (`app_profile::PATCHED_BUILD`).
    `workspace/mod.rs` (module), `app/mod.rs` (`bind_keys`),
    `workspace/render.rs` (`.map(zterm_key_listeners)` after the Ctrl+C
    listeners).
+8. **Flat frame** — the profile's `frame`: `flat` (zanagsu's default) drops
+   upstream's rounded cards and the gaps around them, so panes reach the
+   window's edges and the sidebars sit behind a 1 px line, like zterm;
+   `cards` (raw's) is upstream's look. `app_profile::flat()` in four
+   additive `.when(...)` hooks, after upstream's styles: `workspace/render.rs`
+   (the content row's padding and gap, the tab sidebar, the Files sidebar)
+   and `workspace/view.rs` (a pane's corners).
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so

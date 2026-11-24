@@ -64,6 +64,16 @@ pub enum StartupTab {
     Claude,
 }
 
+/// How the window frames its content: upstream's rounded cards with gaps
+/// between them, or flat, edge to edge like zterm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Frame {
+    #[default]
+    Cards,
+    Flat,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppProfile {
     pub name: String,
@@ -71,6 +81,7 @@ pub struct AppProfile {
     pub data_dir: Option<PathBuf>,
     pub agent_command: String,
     pub startup_tab: StartupTab,
+    pub frame: Frame,
     pub env: BTreeMap<String, String>,
 }
 
@@ -82,6 +93,7 @@ pub struct ProfileEntry {
     pub data_dir: Option<String>,
     pub agent_command: Option<String>,
     pub startup_tab: Option<StartupTab>,
+    pub frame: Option<Frame>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
 }
@@ -114,6 +126,11 @@ fn builtin(name: &str, data: Option<&Path>) -> AppProfile {
             StartupTab::Agent
         } else {
             StartupTab::Terminal
+        },
+        frame: if name == RAW {
+            Frame::Cards
+        } else {
+            Frame::Flat
         },
         env: BTreeMap::new(),
     }
@@ -155,6 +172,9 @@ pub fn resolve(
         }
         if let Some(tab) = entry.startup_tab {
             profile.startup_tab = tab;
+        }
+        if let Some(frame) = entry.frame {
+            profile.frame = frame;
         }
         profile.env = entry.env.clone();
     }
@@ -208,6 +228,13 @@ pub fn active() -> AppProfile {
         .get()
         .map(|a| a.profile.clone())
         .unwrap_or_else(|| builtin(RAW, None))
+}
+
+/// The active profile frames the window flat (zterm-like), not in cards.
+pub fn flat() -> bool {
+    ACTIVE
+        .get()
+        .is_some_and(|active| active.profile.frame == Frame::Flat)
 }
 
 /// The names to offer in the switcher.

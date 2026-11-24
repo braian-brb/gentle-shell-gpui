@@ -20,6 +20,14 @@ fn sidebar_surface(side: Side, edge: Hsla, content: impl IntoElement) -> Div {
         .border_1()
         .border_color(edge)
         .overflow_hidden()
+        // zanagsu: flat frame, a single line toward the panes.
+        .when(crate::features::app_profile::flat(), |d| {
+            let d = d.rounded_none().border_0().border_color(ui::border());
+            match side {
+                Side::Tabs => d.border_r_1(),
+                Side::Files => d.border_l_1(),
+            }
+        })
         .child(content)
 }
 
@@ -682,6 +690,9 @@ impl Render for Workspace {
                     .px_1p5()
                     .pb_1p5()
                     .gap_1p5()
+                    .when(crate::features::app_profile::flat(), |row| {
+                        row.p_0().gap_0()
+                    }) // zanagsu: flat frame
                     .on_drag_move(cx.listener(
                         |this, event: &DragMoveEvent<SidebarDrag>, window, cx| {
                             this.resize_sidebar(event, window, cx);
