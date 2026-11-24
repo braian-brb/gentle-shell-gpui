@@ -9,6 +9,7 @@ use super::*;
 mod accordion;
 mod compact;
 mod parts;
+mod zterm_rail; // zanagsu: zterm's rail
 
 /// One tab as the sidebar draws it.
 #[derive(Clone)]

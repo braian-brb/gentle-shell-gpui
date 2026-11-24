@@ -2344,6 +2344,7 @@ impl SessionView {
                     .w_full()
                     .min_w_0()
                     .max_w(rems(760. / 16.))
+                    .when(crate::features::app_profile::flat(), |d| d.max_w_full()) // zanagsu: flat frame
                     .map(|d| if narrow { d.px_3() } else { d.px_6() })
                     // The column's top padding before each row.
                     .when(!tight, |d| d.pt(rems(24. / 16.)))

@@ -163,7 +163,7 @@ impl Workspace {
 
     /// Workspace `index`, with the sidebar following: groups opened or closed
     /// by hand go back to "only the shown one open", like zterm's sidebar.
-    fn follow_workspace(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn follow_workspace(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.spaces.len() {
             self.sidebar_open_spaces.clear();
             self.switch_workspace(index, window, cx);

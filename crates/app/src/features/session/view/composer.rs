@@ -905,6 +905,7 @@ impl SessionView {
             .w_full()
             .min_w_0()
             .max_w(rems(720. / 16.))
+            .when(crate::features::app_profile::flat(), |d| d.max_w_full()) // zanagsu: flat frame
             .gap_1p5()
             .children(self.render_history_picker(cx))
             .children(self.render_slash_menu(cx))

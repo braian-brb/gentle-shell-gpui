@@ -88,6 +88,15 @@ instead (`app_profile::PATCHED_BUILD`).
    additive `.when(...)` hooks, after upstream's styles: `workspace/render.rs`
    (the content row's padding and gap, the tab sidebar, the Files sidebar)
    and `workspace/view.rs` (a pane's corners).
+   It also lets the conversation and the composer use the whole pane
+   (`session/view.rs`, `session/view/composer.rs`: `max_w_full` after
+   upstream's 760 / 720 px).
+9. **zterm's rail** — with the flat frame and the tabs on top, a 34 px
+   column at the left: each workspace by its number with its activity dot
+   (a click goes there, like Alt+U I O …), and under the shown one its tabs
+   as kind icons in their state's colour (they act like the sidebar's rows).
+   New file `workspace/sidebars/zterm_rail.rs`. Hooks: `sidebars/mod.rs`
+   (module), `workspace/render.rs` (after the flat frame's hook).
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so

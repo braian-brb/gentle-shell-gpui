@@ -698,6 +698,10 @@ impl Render for Workspace {
                             this.resize_sidebar(event, window, cx);
                         },
                     ))
+                    .when(
+                        crate::features::app_profile::flat() && !vertical_tabs,
+                        |row| row.child(self.render_zterm_rail(cx)),
+                    ) // zanagsu: zterm's rail
                     .when(left_rail, |row| {
                         if workspace_modal {
                             row.child(
