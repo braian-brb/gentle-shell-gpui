@@ -1,0 +1,14 @@
+{
+  "//": "Copy to ~/.config/gentle-shell-gpui/app-profiles.json. Every field is optional; a profile named like a built-in one (zanagsu, raw) is laid over it.",
+  "default": "zanagsu",
+  "profiles": {
+    "zanagsu": {
+      "//": "data_dir: \"\" = upstream's folder; startup_tab: terminal | agent | claude; agent_command: a name on the PATH or a path (gentle-shell = upstream).",
+      "data_dir": "~/.local/share/gentle-shell-gpui-zanagsu",
+      "agent_command": "gentle-shell",
+      "startup_tab": "terminal",
+      "env": {}
+    },
+    "raw": {}
+  }
+}
