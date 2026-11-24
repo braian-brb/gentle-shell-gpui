@@ -37,6 +37,8 @@ pub fn parse_cli() -> Cli {
         } else if arg == crate::features::app_profile::FLAG {
             // zanagsu: `--profile NAME` is read by app_profile::apply.
             args.next();
+        } else if arg.to_string_lossy().starts_with("--profile=") {
+            // zanagsu: `--profile=NAME` too.
         } else if arg == crate::shared::diagnostics::FLAG {
             // Read by `diagnostics::enabled`.
         } else if cli.folder.is_none() {
