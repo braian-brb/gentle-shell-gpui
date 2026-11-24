@@ -6,13 +6,21 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 UPSTREAM=https://github.com/Gentleman-Programming/gentle-shell-gpui.git
 
+back() {
+  [ -n "${start:-}" ] && git checkout -q "$start" 2>/dev/null
+  return 0
+}
+
 fail() {
+  back
   echo "update.sh: $1" >&2
   command -v notify-send >/dev/null && notify-send "gentle-shell-gpui (zanagsu)" "$1"
   exit 1
 }
 
 [ -z "$(git status --porcelain --untracked-files=no)" ] || fail "uncommitted changes; nothing done"
+# Where to come back to: the branch, or the commit when detached.
+start=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
 # https without the user's insteadOf (the sandbox may hide ~/.ssh).
 GIT_CONFIG_GLOBAL=/dev/null git fetch "$UPSTREAM" main:refs/remotes/origin/main ||
   fail "git fetch failed"
@@ -23,8 +31,9 @@ if ! git rebase origin/main; then
   git rebase --abort
   fail "rebase conflict at ${stuck:-?}; aborted, previous binary kept"
 fi
-if ! cargo build --profile dist -p gentle-shell-gpui; then
+if ! cargo build --profile dist --locked -p gentle-shell-gpui; then
   git reset -q --hard "$old"
   fail "build failed on $(git rev-parse --short origin/main); branch back to ${old%${old#???????}}, previous binary kept"
 fi
+back
 echo "update.sh: built target/dist/gentle-shell-gpui on $(git rev-parse --short origin/main)"
