@@ -978,6 +978,7 @@ pub(super) fn new_tab_menu(
                 });
             }),
         )
+        .item(super::app_profile::claude_menu_item(canvas.clone())) // zanagsu: Claude Code tab
         .item(
             item(
                 IconName::PenTool,

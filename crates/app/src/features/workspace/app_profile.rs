@@ -136,3 +136,25 @@ impl Workspace {
         );
     }
 }
+
+/// The + menu's Claude Code row, after the terminal's.
+pub(super) fn claude_menu_item(weak: WeakEntity<Workspace>) -> PopupMenuItem {
+    let keys = if cfg!(target_os = "macos") {
+        "⌥⌘C"
+    } else {
+        "Ctrl+Alt+C"
+    };
+    PopupMenuItem::element(move |_, _| {
+        super::view::menu_row(
+            IconName::SquareTerminal,
+            "Claude Code tab",
+            "claude in this folder",
+            keys,
+        )
+    })
+    .on_click(move |_, window, cx| {
+        let _ = weak.update(cx, |this, cx| {
+            this.on_new_claude_tab(&NewClaudeTab, window, cx)
+        });
+    })
+}
