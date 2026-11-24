@@ -141,9 +141,11 @@ pub fn status(cx: &App) -> &Status {
 /// The title-bar pill: `(label, tooltip)` while an update waits for the user.
 pub fn badge(cx: &App) -> Option<(&'static str, String)> {
     match &cx.try_global::<AppUpdate>()?.status {
-        Status::Available(r) => {
-            Some(("Update", format!("Gentle Shell {} is available", r.version)))
-        }
+        // zanagsu: points at zanagsu/update.sh.
+        Status::Available(r) => Some((
+            "Update",
+            crate::features::app_profile::update_hint(&r.version),
+        )),
         Status::Downloading { release: r, .. } | Status::Installing(r) => Some((
             "Updating…",
             format!("Installing Gentle Shell {}", r.version),
@@ -202,6 +204,18 @@ pub fn install(cx: &mut App) {
     let Some(release) = status(cx).installable().cloned() else {
         return;
     };
+    // zanagsu: the patched build updates with zanagsu/update.sh, never from releases.
+    if crate::features::app_profile::PATCHED_BUILD {
+        let problem = Problem::new(crate::features::app_profile::update_hint(&release.version));
+        set_status(
+            Status::Failed {
+                problem,
+                release: None,
+            },
+            cx,
+        );
+        return;
+    }
     let size = platform_asset(&release).map(|a| a.size).filter(|s| *s > 0);
     set_status(
         Status::Downloading {
