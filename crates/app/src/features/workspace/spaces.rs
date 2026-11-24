@@ -349,6 +349,10 @@ impl Workspace {
         if self.spaces.len() < 2 {
             return;
         }
+        if zterm_keys::on() {
+            // zanagsu: zterm deletes a workspace without asking.
+            return self.delete_workspace(index, window, cx);
+        }
         let title = format!("Delete workspace \u{201c}{}\u{201d}?", space.name);
         let tabs = space.tabs.len();
         let description = format!(
@@ -403,6 +407,12 @@ impl Workspace {
             let moved =
                 gentle_core::workspaces::adjust_workspace_index_after_delete(sel.space, index);
             super::tab_panel::remap_selection_space(Some(sel), moved)
+        });
+        // zanagsu: focus goes to the shown workspace, after the alert (if any)
+        // closes and hands focus back to the deleted pane, which drops the keys.
+        let weak = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            let _ = weak.update(cx, |this, cx| this.focus_active(window, cx));
         });
         self.schedule_save(cx);
         cx.notify();

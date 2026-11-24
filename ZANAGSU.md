@@ -80,7 +80,10 @@ instead (`app_profile::PATCHED_BUILD`).
    or closed by hand, so the vertical sidebar shows the current one. Hooks:
    `workspace/mod.rs` (module), `app/mod.rs` (`bind_keys`),
    `workspace/render.rs` (`.map(zterm_key_listeners)` after the Ctrl+C
-   listeners).
+   listeners), `workspace/spaces.rs`: deleting a workspace (Alt+W, menu,
+   palette) skips the alert like zterm, and every delete hands focus to the
+   shown workspace afterwards (the alert gave it back to the deleted pane,
+   which left the window with no keys).
 8. **Flat frame** — the profile's `frame`: `flat` (zanagsu's default) drops
    upstream's rounded cards and the gaps around them, so panes reach the
    window's edges and the sidebars sit behind a 1 px line, like zterm;

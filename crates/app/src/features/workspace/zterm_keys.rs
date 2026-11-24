@@ -10,7 +10,7 @@
 //! | Alt+D / Alt+E | next / previous workspace |
 //! | Alt+Shift+D / Alt+Shift+E | move the workspace down / up |
 //! | Alt+C, Ctrl+Shift+N | new workspace in the current folder |
-//! | Alt+W | delete the workspace (asks) |
+//! | Alt+W | delete the workspace (no prompt, like zterm) |
 //! | Alt+1..9 | tab 1..9 |
 //! | Alt+F / Alt+S, Ctrl+PgDn / Ctrl+PgUp | next / previous tab |
 //! | Alt+Shift+F / Alt+Shift+S | move the tab right / left |
@@ -56,8 +56,13 @@ actions!(
     ]
 );
 
+/// zterm's layout is on: every profile but `raw`, off macOS.
+pub fn on() -> bool {
+    !cfg!(target_os = "macos") && app_profile::active().name != app_profile::RAW
+}
+
 pub fn bind_keys(cx: &mut App) {
-    if cfg!(target_os = "macos") || app_profile::active().name == app_profile::RAW {
+    if !on() {
         return;
     }
     cx.bind_keys([
