@@ -346,6 +346,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open_terminal_at))
             .on_action(cx.listener(Self::on_new_terminal_tab))
             .on_action(cx.listener(Self::on_new_claude_tab)) // zanagsu: Claude Code tab
+            .capture_key_down(cx.listener(Self::on_agent_ctrl_c)) // zanagsu: Ctrl+C to a terminal
             .on_action(cx.listener(Self::on_new_canvas_tab))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))

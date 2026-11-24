@@ -158,3 +158,54 @@ pub(super) fn claude_menu_item(weak: WeakEntity<Workspace>) -> PopupMenuItem {
         });
     })
 }
+
+impl Workspace {
+    /// Ctrl+C on a quiet agent with an empty composer and nothing selected
+    /// (any profile but raw): focus the tab's terminal, or split the agent's
+    /// pane with one in its folder (⌘D's split). Otherwise Ctrl+C goes on
+    /// as usual. ⌘] / ⌘[ come back.
+    pub(super) fn on_agent_ctrl_c(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys = &event.keystroke;
+        let m = &keys.modifiers;
+        if keys.key != "c" || !m.control || m.alt || m.shift || m.platform {
+            return;
+        }
+        if app_profile::active().name == app_profile::RAW {
+            return;
+        }
+        let Some(tab) = self.tab() else {
+            return;
+        };
+        let Some(agent) = tab.focused().and_then(|id| self.panes.get(&id)) else {
+            return;
+        };
+        let Some(session) = agent.session.clone() else {
+            return;
+        };
+        // The keyboard is in the agent, not an overlay or a side panel.
+        if !agent.item.focus.contains_focused(window, cx) {
+            return;
+        }
+        let cwd = self.pane_cwd(agent, cx);
+        let terminal = tab.leaves().into_iter().find(|id| {
+            self.panes
+                .get(id)
+                .is_some_and(|p| p.item.kind == PaneKind::Terminal)
+        });
+        if gpui_kit::base::TextSelection::has_selection(window, cx)
+            || !session.read(cx).quiet_and_empty(cx)
+        {
+            return;
+        }
+        cx.stop_propagation();
+        match terminal {
+            Some(id) => self.focus_pane(id, window, cx),
+            None => self.tile(Some((PaneKind::Terminal, cwd)), window, cx),
+        }
+    }
+}

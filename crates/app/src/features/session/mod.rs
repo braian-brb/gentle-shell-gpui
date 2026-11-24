@@ -17,6 +17,7 @@ use gentle_core::transcript::{NoticeLevel, Transcript};
 
 mod agents;
 mod agents_dock;
+mod app_profile; // zanagsu: Ctrl+C to a terminal
 mod attachments;
 mod builtins;
 mod events;
