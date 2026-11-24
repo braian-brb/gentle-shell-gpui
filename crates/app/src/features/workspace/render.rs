@@ -425,6 +425,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_claude_tab))
             .capture_action(cx.listener(Self::on_copy_to_terminal))
             .capture_key_down(cx.listener(Self::on_agent_ctrl_c))
+            .map(|root| self.zterm_key_listeners(root, cx)) // zanagsu: zterm's keys
             .key_context(if self.pane_mode {
                 "GentleWorkspace pane_mode"
             } else {

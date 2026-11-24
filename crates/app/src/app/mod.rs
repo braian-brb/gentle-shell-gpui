@@ -361,6 +361,7 @@ fn bind_keys_from(user: keymap::Keymap, cx: &mut App) -> Vec<String> {
     crate::features::canvas::bind_keys(cx);
     crate::features::terminal::bind_keys(cx);
     crate::features::app_profile::bind_keys(cx); // zanagsu: Claude Code tab
+    crate::features::workspace::zterm_keys::bind_keys(cx); // zanagsu: zterm's keys
     // Defaults with no context: a user entry in a context never beats these.
     let globals: Vec<String> = cx
         .key_bindings()

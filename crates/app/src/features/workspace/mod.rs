@@ -72,6 +72,7 @@ mod stages;
 mod tab_panel;
 mod tabs;
 mod view;
+pub mod zterm_keys; // zanagsu: zterm's keys
 
 use menu::{OpenMenu, WorkspaceRename};
 

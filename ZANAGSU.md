@@ -71,6 +71,16 @@ instead (`app_profile::PATCHED_BUILD`).
    `capture_key_down`).
 6. **No upstream self-update** — `app_update/mod.rs`: `install` stops with
    the hint, the pill's tooltip shows it.
+7. **zterm's keys** (not in `raw`, not on macOS) — zterm's Alt layout on top
+   of upstream's keys: Alt+U I O J K L M , . workspace 1..9, Alt+D / Alt+E
+   next / previous, Alt+1..9 tab N, Alt+F / Alt+S next / previous tab,
+   Alt+V split, Alt+X close the pane, and the rest listed at the top of
+   `features/workspace/zterm_keys.rs` (new file: actions, bindings,
+   listeners). Moving between workspaces with them clears the groups opened
+   or closed by hand, so the vertical sidebar shows the current one. Hooks:
+   `workspace/mod.rs` (module), `app/mod.rs` (`bind_keys`),
+   `workspace/render.rs` (`.map(zterm_key_listeners)` after the Ctrl+C
+   listeners).
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so
