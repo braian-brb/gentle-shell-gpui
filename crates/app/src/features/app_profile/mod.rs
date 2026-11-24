@@ -14,7 +14,20 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use gpui_kit::{App, KeyBinding, actions};
 use serde::Deserialize;
+
+actions!(gentle, [NewClaudeTab]);
+
+/// ⌥⌘C / Ctrl+Alt+C: a Claude Code tab.
+pub fn bind_keys(cx: &mut App) {
+    let key = if cfg!(target_os = "macos") {
+        "cmd-alt-c"
+    } else {
+        "ctrl-alt-c"
+    };
+    cx.bind_keys([KeyBinding::new(key, NewClaudeTab, None)]);
+}
 
 pub const RAW: &str = "raw";
 pub const ZANAGSU: &str = "zanagsu";

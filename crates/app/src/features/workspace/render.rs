@@ -345,6 +345,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_ask_agent))
             .on_action(cx.listener(Self::on_open_terminal_at))
             .on_action(cx.listener(Self::on_new_terminal_tab))
+            .on_action(cx.listener(Self::on_new_claude_tab)) // zanagsu: Claude Code tab
             .on_action(cx.listener(Self::on_new_canvas_tab))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
@@ -479,6 +480,7 @@ impl Render for Workspace {
                                         }),
                                     )
                                     .children(self.render_workspace_chip(cx))
+                                    .child(self.render_app_profile_chip(cx)) // zanagsu: profile chip
                                     // New tabs sit at the sidebar's foot (Agent,
                                     // Terminal) and on each rail workspace's +.
                                     .when(vertical_tabs, |row| {

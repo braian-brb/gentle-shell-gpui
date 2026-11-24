@@ -251,6 +251,11 @@ impl Workspace {
             PaletteAction::NewTab => self.on_new_tab(&NewTab, window, cx),
             PaletteAction::NewTerminalTab => self.on_new_terminal_tab(&NewTerminalTab, window, cx),
             PaletteAction::NewCanvasTab => self.on_new_canvas_tab(&NewCanvasTab, window, cx),
+            // zanagsu: app profile rows.
+            PaletteAction::NewClaudeTab => {
+                self.on_new_claude_tab(&crate::features::app_profile::NewClaudeTab, window, cx)
+            }
+            PaletteAction::SwitchAppProfile(name) => self.switch_app_profile(&name, window, cx),
             PaletteAction::TilePane => self.tile(None, window, cx),
             PaletteAction::SplitRight => self.split(SplitAxis::Horizontal, None, false, window, cx),
             PaletteAction::SplitDown => self.split(SplitAxis::Vertical, None, false, window, cx),

@@ -14,6 +14,7 @@ use gentle_core::fuzzy::{FileEntry, Needle};
 
 use crate::features::workspaces::{LayoutPreset, TabLayout};
 
+mod app_profile; // zanagsu: app profile rows
 mod commands;
 mod keyboard;
 mod rows;
@@ -55,6 +56,9 @@ pub enum PaletteAction {
     NewTab,
     NewTerminalTab,
     NewCanvasTab,
+    // zanagsu: a Claude Code tab, and relaunching in another app profile.
+    NewClaudeTab,
+    SwitchAppProfile(String),
     /// A new pane of the focused kind, tiled Hyprland-style.
     TilePane,
     SplitRight,
@@ -284,6 +288,7 @@ impl PaletteView {
         });
         let mut commands = input.browser_card.map(card_rows).unwrap_or_default();
         commands.extend(screen_rows(input.tab_layout, &input.shortcuts));
+        commands.extend(app_profile::rows()); // zanagsu: Claude Code tab, switch profile
         commands.extend(input.commands.into_iter().filter_map(command_row));
 
         let root = input.root.clone();

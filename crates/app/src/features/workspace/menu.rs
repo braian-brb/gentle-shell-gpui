@@ -59,6 +59,7 @@ impl Workspace {
         self.close_badge_picker(window, cx);
     }
 
+    // zanagsu: pub(super) for app_profile.rs.
     pub(super) fn open_owned_menu<F>(
         &mut self,
         key: &'static str,

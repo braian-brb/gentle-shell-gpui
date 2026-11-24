@@ -49,6 +49,7 @@ use crate::shared::ui;
 use gentle_core::commands::Screen;
 
 mod actions;
+mod app_profile; // zanagsu: startup tab, Claude Code tab, profile chip
 mod badge;
 mod closed;
 mod commands;
