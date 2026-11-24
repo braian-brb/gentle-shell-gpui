@@ -160,10 +160,7 @@ pub(super) fn claude_menu_item(weak: WeakEntity<Workspace>) -> PopupMenuItem {
 }
 
 impl Workspace {
-    /// Ctrl+C on a quiet agent with an empty composer and nothing selected
-    /// (any profile but raw): focus the tab's terminal, or split the agent's
-    /// pane with one in its folder (⌘D's split). Otherwise Ctrl+C goes on
-    /// as usual. ⌘] / ⌘[ come back.
+    /// Ctrl+C where no binding takes it (macOS: ⌘C copies there).
     pub(super) fn on_agent_ctrl_c(
         &mut self,
         event: &KeyDownEvent,
@@ -175,37 +172,77 @@ impl Workspace {
         if keys.key != "c" || !m.control || m.alt || m.shift || m.platform {
             return;
         }
-        if app_profile::active().name == app_profile::RAW {
-            return;
+        if !event.is_held && self.jump_to_terminal(window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Ctrl+C off macOS is bound to Copy (in inputs and the window's root),
+    /// and bindings run before key listeners: take Copy first and let it
+    /// through unless the jump happens.
+    pub(super) fn on_copy_to_terminal(
+        &mut self,
+        _: &gpui_kit::base::input::Copy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cfg!(target_os = "macos") || !self.jump_to_terminal(window, cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Ctrl+C on a quiet agent with an empty composer and nothing selected
+    /// (any profile but raw): focus the tab's terminal if its shell is quiet
+    /// too, else split the agent's pane with a new one in its folder (⌘D's
+    /// split). `false` leaves Ctrl+C as usual. ⌘] / ⌘[ come back.
+    fn jump_to_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if app_profile::active().name == app_profile::RAW || held_down() {
+            return false;
         }
         let Some(tab) = self.tab() else {
-            return;
+            return false;
         };
         let Some(agent) = tab.focused().and_then(|id| self.panes.get(&id)) else {
-            return;
+            return false;
         };
         let Some(session) = agent.session.clone() else {
-            return;
+            return false;
         };
         // The keyboard is in the agent, not an overlay or a side panel.
         if !agent.item.focus.contains_focused(window, cx) {
-            return;
+            return false;
         }
         let cwd = self.pane_cwd(agent, cx);
         let terminal = tab.leaves().into_iter().find(|id| {
-            self.panes
-                .get(id)
-                .is_some_and(|p| p.item.kind == PaneKind::Terminal)
+            self.panes.get(id).is_some_and(|p| {
+                p.item
+                    .view
+                    .clone()
+                    .downcast::<crate::features::terminal::TerminalView>()
+                    .is_ok_and(|t| t.read(cx).quiet())
+            })
         });
         if gpui_kit::base::TextSelection::has_selection(window, cx)
             || !session.read(cx).quiet_and_empty(cx)
         {
-            return;
+            return false;
         }
-        cx.stop_propagation();
         match terminal {
             Some(id) => self.focus_pane(id, window, cx),
             None => self.tile(Some((PaneKind::Terminal, cwd)), window, cx),
         }
+        true
     }
+}
+
+/// Whether this Ctrl+C is the key repeating: Copy carries no `is_held`, and
+/// held keys repeat far faster than anyone presses twice.
+fn held_down() -> bool {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<std::time::Instant>> =
+            const { std::cell::Cell::new(None) };
+    }
+    let now = std::time::Instant::now();
+    LAST.with(|last| last.replace(Some(now)))
+        .is_some_and(|before| now.duration_since(before) < std::time::Duration::from_millis(150))
 }

@@ -1,6 +1,7 @@
 //! A real terminal pane: the user's login shell in a PTY (alacritty_terminal's
 //! `tty` + `EventLoop` + `Term`), painted cell-accurately with GPUI.
 
+mod app_profile; // zanagsu: Ctrl+C to a quiet terminal
 mod colors;
 mod keys;
 

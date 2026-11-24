@@ -345,8 +345,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_ask_agent))
             .on_action(cx.listener(Self::on_open_terminal_at))
             .on_action(cx.listener(Self::on_new_terminal_tab))
-            .on_action(cx.listener(Self::on_new_claude_tab)) // zanagsu: Claude Code tab
-            .capture_key_down(cx.listener(Self::on_agent_ctrl_c)) // zanagsu: Ctrl+C to a terminal
             .on_action(cx.listener(Self::on_new_canvas_tab))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
@@ -423,6 +421,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_split_up))
             .on_action(cx.listener(Self::on_toggle_pane_mode))
             .on_action(cx.listener(Self::on_exit_pane_mode))
+            // zanagsu: Claude Code tab; Ctrl+C on a quiet agent to a terminal.
+            .on_action(cx.listener(Self::on_new_claude_tab))
+            .capture_action(cx.listener(Self::on_copy_to_terminal))
+            .capture_key_down(cx.listener(Self::on_agent_ctrl_c))
             .key_context(if self.pane_mode {
                 "GentleWorkspace pane_mode"
             } else {
