@@ -166,18 +166,16 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| this.shift_tab(-1, cx)))
     }
 
-    /// Workspace `index`, with the sidebar following: groups opened or closed
-    /// by hand go back to "only the shown one open", like zterm's sidebar.
+    /// Workspace `index` (upstream's sidebar shows them all, nothing to fold).
     pub(super) fn follow_workspace(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.spaces.len() {
-            self.sidebar_open_spaces.clear();
             self.switch_workspace(index, window, cx);
         }
     }
 
     /// Tab `index` of the shown workspace, when it has one.
     fn goto_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < self.space().tabs.len() {
+        if index < self.space().map_or(0, |s| s.tabs.len()) {
             self.activate(index, window, cx);
         }
     }
@@ -201,7 +199,9 @@ impl Workspace {
 
     /// Move the active tab one place right (`1`) or left (`-1`).
     fn shift_tab(&mut self, step: isize, cx: &mut Context<Self>) {
-        let space = self.space();
+        let Some(space) = self.space() else {
+            return;
+        };
         let to = space.active as isize + step;
         if let Some(tab) = space.tabs.get(space.active)
             && to >= 0
