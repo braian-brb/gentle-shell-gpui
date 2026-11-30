@@ -4376,6 +4376,7 @@ mod tests {
                     None,
                     Some((self.0, gpui_kit::div().id("skill-toggle").child("docs"))),
                     &Default::default(),
+                    None,
                 ))
             }
         }
