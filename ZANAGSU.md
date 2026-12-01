@@ -73,7 +73,10 @@ instead (`app_profile::PATCHED_BUILD`).
    the hint, the pill's tooltip shows it.
 7. **zterm's keys** (not in `raw`, not on macOS) — zterm's Alt layout on top
    of upstream's keys: Alt+U I O J K L M , . workspace 1..9, Alt+D / Alt+E
-   next / previous, Alt+1..9 tab N, Alt+F / Alt+S next / previous tab,
+   next / previous agent as the compact rail lists them (crossing
+   workspaces; a folded or empty workspace is one stop), Alt+C new
+   workspace with a terminal, Alt+A terminal ↔ agent (the other kind in
+   this tab, then the workspace's tabs, else a split), Alt+1..9 tab N, Alt+F / Alt+S next / previous tab,
    Alt+V split, Alt+X close the pane, and the rest listed at the top of
    `features/workspace/zterm_keys.rs` (new file: actions, bindings,
    listeners). Moving between workspaces with them clears the groups opened
@@ -127,6 +130,14 @@ instead (`app_profile::PATCHED_BUILD`).
    Shell's own decision variables are present, the launch drops those four
    before anything reads them and the launcher verifies the server itself, as
    on a desktop launch (`main.rs`: `drop_inherited_engram_selection`).
+13. **Live reload** (Linux, not in `raw`) — like zterm's window: once a
+   second the app checks its own binary; when a build replaces it, it holds
+   still for a second and no agent is mid-turn, the app quits (workspaces
+   saved) and a detached `sh` reopens the new binary in the same profile, on
+   Hyprland in the same workspace (`hyprctl eval hl.exec_cmd`, else plain
+   `exec`). Terminals' shells and agents' processes restart; the layout comes
+   back. New file `workspace/hot_reload.rs`; hooks: `workspace/mod.rs`
+   (module, `watch_own_binary` after `follow_cwd`).
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so
