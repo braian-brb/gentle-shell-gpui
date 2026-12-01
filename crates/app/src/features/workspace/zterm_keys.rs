@@ -7,9 +7,10 @@
 //! | zterm | here |
 //! | --- | --- |
 //! | Alt+U I O J K L M , . | workspace 1..9 |
-//! | Alt+D / Alt+E | next / previous workspace |
+//! | Alt+D / Alt+E | next / previous agent in the rail, across workspaces |
 //! | Alt+Shift+D / Alt+Shift+E | move the workspace down / up |
-//! | Alt+C, Ctrl+Shift+N | new workspace in the current folder |
+//! | Alt+A | terminal ↔ agent: jump to the other kind (split one in if none) |
+//! | Alt+C, Ctrl+Shift+N | new workspace in the current folder, with a terminal |
 //! | Alt+W | delete the workspace (no prompt, like zterm) |
 //! | Alt+1..9 | tab 1..9 |
 //! | Alt+F / Alt+S, Ctrl+PgDn / Ctrl+PgUp | next / previous tab |
@@ -38,6 +39,9 @@ actions!(
         Space9,
         NextSpace,
         PrevSpace,
+        NextAgent,
+        PrevAgent,
+        SwapAgentTerminal,
         MoveSpaceUp,
         MoveSpaceDown,
         NewSpace,
@@ -84,8 +88,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-7", Tab7, None),
         KeyBinding::new("alt-8", Tab8, None),
         KeyBinding::new("alt-9", Tab9, None),
-        KeyBinding::new("alt-d", NextSpace, None),
-        KeyBinding::new("alt-e", PrevSpace, None),
+        KeyBinding::new("alt-a", SwapAgentTerminal, None),
+        KeyBinding::new("alt-d", NextAgent, None),
+        KeyBinding::new("alt-e", PrevAgent, None),
         KeyBinding::new("alt-shift-d", MoveSpaceDown, None),
         KeyBinding::new("alt-shift-e", MoveSpaceUp, None),
         KeyBinding::new("alt-c", NewSpace, None),
@@ -148,6 +153,11 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &PrevSpace, window, cx| this.cycle_workspace(-1, window, cx)),
         )
+        .on_action(cx.listener(|this, _: &SwapAgentTerminal, window, cx| {
+            this.swap_agent_terminal(window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &NextAgent, window, cx| this.cycle_agent(1, window, cx)))
+        .on_action(cx.listener(|this, _: &PrevAgent, window, cx| this.cycle_agent(-1, window, cx)))
         .on_action(
             cx.listener(|this, _: &MoveSpaceDown, window, cx| this.shift_workspace(1, window, cx)),
         )
@@ -155,8 +165,11 @@ impl Workspace {
             cx.listener(|this, _: &MoveSpaceUp, window, cx| this.shift_workspace(-1, window, cx)),
         )
         .on_action(cx.listener(|this, _: &NewSpace, window, cx| {
+            // zterm's way: the new workspace opens with a terminal in it.
             let cwd = this.active_cwd(cx);
-            this.create_workspace(None, cwd, window, cx)
+            this.create_workspace(None, cwd, window, cx);
+            let index = this.current;
+            this.open_workspace_tab(index, PaneKind::Terminal, window, cx)
         }))
         .on_action(cx.listener(|this, _: &CloseSpace, window, cx| {
             let current = this.current;
@@ -208,6 +221,123 @@ impl Workspace {
         {
             let id = tab.id;
             self.move_tab(id, to as usize, cx);
+        }
+    }
+
+    /// The rail's stops, top to bottom, like the compact sidebar lists them:
+    /// an open workspace gives each tab (each pane of a split tab), a
+    /// folded or empty one just itself. `(space, tab, leaf)`.
+    fn agent_stops(&self) -> Vec<(usize, Option<usize>, Option<usize>)> {
+        let mut stops = Vec::new();
+        for (s, space) in self.spaces.iter().enumerate() {
+            if space.tabs.is_empty() || !self.sidebar_space_open(s) {
+                stops.push((s, None, None));
+                continue;
+            }
+            for (t, tab) in space.tabs.iter().enumerate() {
+                let leaves = match &tab.state {
+                    TabState::Built { tree, .. } => tree.leaves().len(),
+                    TabState::Unbuilt(saved) => saved.layout.len(),
+                };
+                if leaves > 1 {
+                    stops.extend((0..leaves).map(|l| (s, Some(t), Some(l))));
+                } else {
+                    stops.push((s, Some(t), None));
+                }
+            }
+        }
+        stops
+    }
+
+    /// The stop on screen: the shown workspace, its active tab, its focused pane.
+    fn agent_stop_now(&self) -> (usize, Option<usize>, Option<usize>) {
+        let s = self.current;
+        let Some(space) = self.spaces.get(s) else {
+            return (s, None, None);
+        };
+        if space.tabs.is_empty() || !self.sidebar_space_open(s) {
+            return (s, None, None);
+        }
+        let t = space.active;
+        let leaf = space.tabs.get(t).and_then(|tab| match &tab.state {
+            TabState::Built { tree, focused } => {
+                let leaves = tree.leaves();
+                (leaves.len() > 1)
+                    .then(|| leaves.iter().position(|p| p == focused))
+                    .flatten()
+            }
+            TabState::Unbuilt(saved) => {
+                (saved.layout.len() > 1).then_some(saved.focused)
+            }
+        });
+        (s, Some(t), leaf)
+    }
+
+    /// The next (`1`) or previous (`-1`) agent in the rail, wrapping around
+    /// and crossing workspaces.
+    fn cycle_agent(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let stops = self.agent_stops();
+        if stops.len() < 2 {
+            return;
+        }
+        let now = self.agent_stop_now();
+        let at = stops.iter().position(|stop| *stop == now).unwrap_or(0);
+        let len = stops.len() as isize;
+        let (s, tab, leaf) = stops[(at as isize + step).rem_euclid(len) as usize];
+        let Some(t) = tab else {
+            return self.follow_workspace(s, window, cx);
+        };
+        // A built pane: reveal it (switches workspace and tab as needed).
+        let pane = match &self.spaces[s].tabs[t].state {
+            TabState::Built { tree, focused } => match leaf {
+                Some(l) => tree.leaves().get(l).copied(),
+                None => Some(*focused),
+            },
+            TabState::Unbuilt(_) => None,
+        };
+        if let Some(pane) = pane {
+            return self.reveal_pane(pane, window, cx);
+        }
+        if let (Some(l), TabState::Unbuilt(saved)) = (leaf, &mut self.spaces[s].tabs[t].state) {
+            saved.focused = l;
+        }
+        if s == self.current {
+            self.activate(t, window, cx);
+        } else {
+            self.spaces[s].active = t;
+            self.switch_workspace(s, window, cx);
+        }
+    }
+
+    /// Alt+A: from a terminal to an agent, from an agent to a terminal. The
+    /// other kind is looked for in this tab, then in the workspace's other
+    /// tabs; none: the focused pane splits with a new one in its folder.
+    fn swap_agent_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focused) = self.focused_pane().and_then(|id| self.panes.get(&id)) else {
+            return;
+        };
+        let want = if focused.item.kind == PaneKind::Agent {
+            PaneKind::Terminal
+        } else {
+            PaneKind::Agent
+        };
+        let cwd = self.pane_cwd(focused, cx);
+        let Some(space) = self.space() else {
+            return;
+        };
+        // This tab first, then the others in order.
+        let order = std::iter::once(space.active)
+            .chain((0..space.tabs.len()).filter(|t| *t != space.active));
+        let found = order
+            .filter_map(|t| match &space.tabs[t].state {
+                TabState::Built { tree, .. } => Some(tree.leaves()),
+                TabState::Unbuilt(_) => None,
+            })
+            .flatten()
+            .find(|id| self.panes.get(id).is_some_and(|p| p.item.kind == want));
+        match found {
+            Some(pane) => self.reveal_pane(pane, window, cx),
+            None => self.tile(Some((want, cwd)), window, cx),
         }
     }
 }
