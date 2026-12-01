@@ -50,20 +50,46 @@ never sends them to Claude Code, so they work while a turn runs.
 | Variable | Meaning |
 | --- | --- |
 | `GSG_CLAUDE_BIN` | The `claude` program (default `claude`). |
-| `GSG_CLAUDE_PERMISSION_MODE` | `--permission-mode` for every launch (default `bypassPermissions`). |
+| `GSG_CLAUDE_PERMISSION_MODE` | `--permission-mode` for every launch (default: the mode the app kept, else `bypassPermissions`). |
 | `GSG_CLAUDE_ARGS` | Extra arguments, split on whitespace (e.g. `--model claude-haiku-5-5`); its `--model` is the one reported to the app. |
 | `GSG_CLAUDE_MODEL` | Model when no `--model` was given. |
 
+## Permissions: a tool that needs a yes
+
+With any mode but `bypassPermissions` (and `plan`), the launch adds
+`--permission-prompt-tool stdio`, so Claude Code stops before a tool it may not
+run and asks over the control protocol (`control_request` with
+`subtype: can_use_tool`, the same ask the Claude Agent SDK turns into its
+`canUseTool` callback). `permissions.rs` turns it into a `select` dialog the app
+draws — *Allow once* / *Always allow in this session* / *Deny* — and the app's
+`extension_ui_response` back into the `control_response` Claude Code waits for.
+An allow echoes the tool input back; *always* also keeps the rules Claude Code
+itself suggested (`permission_suggestions`). A dismissed dialog denies.
+
+The app's mode picker works too: the Desktop channel advertises
+`get_permission_mode` / `set_permission_mode`, mapped onto Claude Code's own
+vocabulary (`normal`→`default`, `auto`→`acceptEdits`,
+`yolo`/`super-yolo`→`bypassPermissions`). A pick drops the process so the next
+turn starts in the new mode (at the end of the turn when one is running), and
+`persist: true` keeps it in `<data dir>/claude-direct/permission-mode.json` as
+the mode new sessions start in.
+
+## Reopening a conversation
+
+The app filters `--session` out for a `claude` profile (it is Pi's own flag), so
+the bridge keeps the conversation itself: `resume.rs` writes the session id
+Claude Code gave each folder to `<data dir>/claude-direct/sessions.json`
+(`GENTLE_SHELL_GPUI_DATA_DIR`, else `~/.local/share/gentle-shell-gpui`), and the
+next launch resumes it with `--resume <id>`. `get_messages` reads that session's
+transcript (`~/.claude/projects/<cwd with dashes>/<id>.jsonl`) so the tab draws
+the history it had; a subagent sidechain stays out. `new_session` starts fresh
+and forgets the folder's id.
+
 ## Not done yet
 
-- **Interactive permissions**: Claude Code runs in one fixed permission mode;
-  a tool asking for permission is not forwarded to the app as an
-  `extension_ui_request`. The bridge has no permission dialog: that is the next
-  phase, and it is why `GSG_CLAUDE_PERMISSION_MODE` defaults to
-  `bypassPermissions`.
-- `get_commands` answers empty (Claude Code's slash commands are not listed),
-  and `compact`, `export_html`, `switch_session` and `abort_bash` answer
-  `success:false`.
+- `get_commands` answers only `gentle:desktop` (Claude Code's slash commands are
+  not listed), and `compact`, `export_html`, `switch_session` and `abort_bash`
+  answer `success:false`.
 - Per-message cost is reported as zero; the run's cost arrives in `agent_end`
   and `get_session_stats`.
 - `abort` asks Claude Code to interrupt and drops the process if the turn does

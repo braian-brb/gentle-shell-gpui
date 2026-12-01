@@ -10,6 +10,8 @@ mod bridge;
 mod desktop;
 mod map;
 mod models;
+mod permissions;
+mod resume;
 
 use anyhow::Result;
 
