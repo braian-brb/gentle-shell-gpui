@@ -6072,3 +6072,168 @@ fn a_tab_whose_folder_is_gone_offers_its_ways_out(cx: &mut TestAppContext) {
     // The tab itself moves nothing: the window does.
     view.read_with(cx, |view, _| assert_eq!(view.cwd(), &gone));
 }
+
+/// The bridge's own records, as `gsg-claude-direct` wrote them: captured with
+/// `target/debug/gsg-claude-direct --mode rpc` and `GSG_CLAUDE_BIN` pointing at
+/// a script that replays `crates/claude-direct/fixtures/desktop-run.jsonl` once
+/// per user message, plus one `/gentle:desktop` prompt per method after the
+/// turn. Regenerate them the same way when the bridge's output changes.
+mod bridged_records {
+    pub const EVENTS: &str = include_str!("fixtures/claude-direct-events.jsonl");
+    pub const DESKTOP: &str = include_str!("fixtures/claude-direct-desktop.json");
+}
+
+/// One captured Desktop record as the widget line the app reads it from, with
+/// `requestId` the request this tab is waiting on.
+fn bridged(record: &Value, request_id: &str) -> UiRequest {
+    let mut record = record.clone();
+    record["requestId"] = json!(request_id);
+    widget(record)
+}
+
+/// A tab fed the bridge's own output: a session turn with a subagent and a
+/// background job, then the Desktop records for both. Nothing here is invented
+/// for the app: the chat and the lists are what `gsg-claude-direct` sent.
+#[gpui::test]
+fn the_bridge_output_fills_the_chat_the_helpers_and_the_jobs(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item};
+    use pi_rpc::Incoming;
+
+    let (view, cx) = agents_host(cx);
+    let desktop: Value =
+        serde_json::from_str(bridged_records::DESKTOP).expect("captured Desktop records");
+
+    // The channel, as the bridge answers it.
+    view.update(cx, |view, _| {
+        let channel = &mut view.desktop;
+        let probe = channel.ready(true).sends.remove(0);
+        let snapshot = channel
+            .ui(&bridged(
+                &desktop["capabilities"],
+                probe.request.request_id(),
+            ))
+            .sends
+            .remove(0);
+        channel.ui(&bridged(
+            &desktop["get_snapshot"],
+            snapshot.request.request_id(),
+        ));
+        let agents = channel.supervision_seed().sends.remove(0);
+        channel.supervision_apply(&bridged(
+            &desktop["list_subagents"],
+            agents.request.request_id(),
+        ));
+        let jobs = channel.supervision_seed().sends.remove(0);
+        channel.supervision_apply(&bridged(&desktop["list_jobs"], jobs.request.request_id()));
+        assert!(channel.jobs_ready() && channel.subagents_ready());
+    });
+
+    // The turn itself.
+    let events: Vec<Incoming> = bridged_records::EVENTS
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| Incoming::Event(serde_json::from_str(line).expect("a bridge event")))
+        .collect();
+    view.update_in(cx, |view, window, cx| view.handle_batch(events, window, cx));
+    cx.run_until_parked();
+
+    // The answer and its tool calls are in the chat.
+    view.read_with(cx, |view, _| {
+        let assistant: String = view
+            .transcript
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Assistant { blocks, .. } => Some(
+                    blocks
+                        .iter()
+                        .filter_map(|block| match block {
+                            Block::Text(text) => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(assistant.contains("done"), "the answer: {assistant:?}");
+
+        let tools: Vec<(String, String)> = view
+            .transcript
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Tool { name, output, .. } => Some((name.clone(), output.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            tools.iter().any(|(name, _)| name == "Agent"),
+            "the subagent call: {tools:?}"
+        );
+        assert!(
+            tools.iter().any(|(name, _)| name == "Bash"),
+            "the background job call: {tools:?}"
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|(name, output)| name == "Bash" && output.contains("background")),
+            "the job's tool result: {tools:?}"
+        );
+    });
+
+    // The subagent has a row, and opening it reads its thread.
+    view.update(cx, |view, cx| view.open_agents_panel(AgentsTab::Agents, cx));
+    assert!(drawn(cx, "agents-overlay"));
+    // Opening the helper the bridge listed reads its thread.
+    view.update(cx, |view, cx| {
+        view.show_agent_activity("toolu_01YbKMiXRQzbBpgK3kx6fmzh".into(), cx)
+    });
+    view.update(cx, |view, _| view.desktop.output_mut().refresh_thread());
+    view.update(cx, |view, cx| {
+        let sends = view.desktop.output_pump().sends;
+        assert_eq!(sends.len(), 1, "the thread read the click owes");
+        let id = sends[0].request.request_id().to_string();
+        view.desktop
+            .output_apply(&bridged(&desktop["get_subagent_thread"], &id));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "agent-thread"));
+    view.read_with(cx, |view, _| {
+        let watch = view
+            .desktop
+            .output()
+            .thread()
+            .expect("the subagent's thread");
+        assert_eq!(watch.id, "toolu_01YbKMiXRQzbBpgK3kx6fmzh");
+        let thread = watch.thread.as_ref().expect("the thread's items");
+        assert!(
+            thread.items.iter().any(|item| matches!(
+                item,
+                gentle_core::activity::ThreadItem::Text { text }
+                    if text.contains("current directory")
+            )),
+            "the thread: {:?}",
+            thread.items.len()
+        );
+    });
+
+    // The job has a row, and opening it shows Claude Code's own output.
+    view.update(cx, |view, cx| view.open_agents_panel(AgentsTab::Jobs, cx));
+    assert!(drawn(cx, "job-row-bugogynx0"));
+    // The row's tail is the bridge's own record for it: Claude Code's output
+    // file, read through `get_job_output`.
+    let tail = &desktop["get_job_output"]["data"];
+    assert_eq!(tail["job"]["id"], "bugogynx0", "{tail}");
+    assert_eq!(tail["job"]["status"], "done", "{tail}");
+    assert!(
+        tail["output"]
+            .as_str()
+            .is_some_and(|output| output.contains("job-line-2")),
+        "{tail}"
+    );
+}

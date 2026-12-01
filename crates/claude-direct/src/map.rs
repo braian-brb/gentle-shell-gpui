@@ -106,6 +106,13 @@ pub struct Translator {
     stop: Option<String>,
     /// Tool name and arguments by `tool_use` id, for the result that closes it.
     tools: HashMap<String, (String, Value)>,
+    /// The whole message under construction, by message id: a run without
+    /// `stream_event`s has only these records, and they still have to reach
+    /// the app.
+    whole: Option<(String, Vec<Value>)>,
+    /// Messages already streamed, so the whole record that follows is not
+    /// sent a second time.
+    streamed: Vec<String>,
 }
 
 impl Translator {
@@ -114,8 +121,19 @@ impl Translator {
     pub fn feed(&mut self, record: &Value) -> Vec<Value> {
         match record["type"].as_str() {
             Some("stream_event") => self.stream_event(&record["event"]),
+            Some("assistant") => self.message(record),
+            // A subagent's tool results are its thread's, not the chat's.
+            Some("user")
+                if record["parent_tool_use_id"].is_string() || record["agent_id"].is_string() =>
+            {
+                Vec::new()
+            }
             Some("user") => self.tool_results(&record["message"]["content"]),
-            Some("result") => self.result(record),
+            Some("result") => {
+                let mut events = self.flush();
+                events.extend(self.result(record));
+                events
+            }
             _ => Vec::new(),
         }
     }
@@ -123,6 +141,10 @@ impl Translator {
     fn stream_event(&mut self, event: &Value) -> Vec<Value> {
         match event["type"].as_str() {
             Some("message_start") => {
+                let id = event["message"]["id"].as_str().unwrap_or_default();
+                if !id.is_empty() {
+                    self.streamed.push(id.to_string());
+                }
                 self.blocks.clear();
                 self.streaming = true;
                 self.stop = None;
@@ -280,6 +302,114 @@ impl Translator {
         &mut self.blocks[index]
     }
 
+    /// A whole `assistant` record: a run driven without `--include-partial-
+    /// messages` (or a message whose stream never arrived) still has to reach
+    /// the app as one message. A subagent's own messages belong to its thread,
+    /// which the desktop channel reads; the chat is the session's.
+    fn message(&mut self, record: &Value) -> Vec<Value> {
+        // A subagent's own messages belong to its thread, which the desktop
+        // channel reads; the chat is the session's.
+        if record["parent_tool_use_id"].is_string() || record["agent_id"].is_string() {
+            return Vec::new();
+        }
+        let message = &record["message"];
+        let id = message["id"].as_str().unwrap_or_default();
+        if !id.is_empty() && self.streamed.iter().any(|streamed| streamed == id) {
+            return Vec::new();
+        }
+        let parts: Vec<Value> = message["content"].as_array().cloned().unwrap_or_default();
+        if parts.is_empty() {
+            return Vec::new();
+        }
+        // One API message arrives as one record per content block: the blocks
+        // accumulate under the message id and close together.
+        let mut events = Vec::new();
+        let fresh = self.whole.as_ref().map(|(current, _)| current.as_str()) != Some(id);
+        if fresh {
+            events.extend(self.flush());
+            self.usage = usage(&message["usage"]);
+            self.stop = message["stop_reason"].as_str().map(str::to_string);
+        }
+        // What this record adds, after anything the previous message owed.
+        let mut body = Vec::new();
+        let mut content = self
+            .whole
+            .take()
+            .map(|(_, content)| content)
+            .unwrap_or_default();
+        for part in &parts {
+            let block = match part["type"].as_str() {
+                Some("text") => part["text"]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .map(|text| json!({"type": "text", "text": text})),
+                Some("thinking") => part["thinking"]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .map(|text| json!({"type": "thinking", "thinking": text})),
+                Some("tool_use") => {
+                    let call = part["id"].as_str().unwrap_or_default().to_string();
+                    let name = part["name"].as_str().unwrap_or_default().to_string();
+                    let arguments = part["input"].clone();
+                    let repeated = content.iter().any(|block: &Value| {
+                        block["type"] == "toolCall" && block["id"] == call.as_str()
+                    });
+                    if repeated {
+                        continue;
+                    }
+                    self.tools
+                        .insert(call.clone(), (name.clone(), arguments.clone()));
+                    body.push(json!({
+                        "type": "tool_execution_start",
+                        "toolCallId": call,
+                        "toolName": name,
+                        "args": arguments,
+                    }));
+                    Some(json!({
+                        "type": "toolCall", "id": call, "name": name, "arguments": arguments,
+                    }))
+                }
+                _ => None,
+            };
+            let Some(block) = block else {
+                continue;
+            };
+            if content.is_empty() {
+                body.insert(
+                    0,
+                    json!({
+                        "type": "message_start",
+                        "message": {"role": "assistant", "content": [], "usage": self.usage},
+                    }),
+                );
+            }
+            content.push(block);
+        }
+        self.whole = Some((id.to_string(), content));
+        events.extend(body);
+        events
+    }
+
+    /// Close the message whole records were building, if it has anything in it.
+    fn flush(&mut self) -> Vec<Value> {
+        let Some((_, content)) = self.whole.take() else {
+            return Vec::new();
+        };
+        if content.is_empty() {
+            return Vec::new();
+        }
+        let stop = self.stop.as_deref().map(stop_reason).unwrap_or("stop");
+        vec![json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": content,
+                "usage": self.usage,
+                "stopReason": stop,
+            },
+        })]
+    }
+
     /// A tool result closes the tool Pi was told started.
     fn tool_results(&mut self, content: &Value) -> Vec<Value> {
         content
@@ -417,6 +547,53 @@ mod tests {
         ] {
             assert!(translator.feed(&record).is_empty(), "{record}");
         }
+    }
+
+    /// A run recorded without `stream_event`s: only the whole records, which
+    /// still have to reach the app as a message with its tool calls.
+    #[test]
+    fn a_run_without_partial_messages_still_sends_its_message() {
+        let text = include_str!("../fixtures/desktop-run.jsonl");
+        let mut translator = Translator::default();
+        let mut events = Vec::new();
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            let record: Value = serde_json::from_str(line).expect("fixture record");
+            events.extend(translator.feed(&record));
+        }
+
+        // The session's own messages only: the subagent's stay in its thread.
+        // One message per API call in the session's own thread; the
+        // subagent's are its thread, not the chat.
+        let messages = of_type(&events, "message_end");
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        let blocks = messages[0]["message"]["content"].as_array().unwrap();
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block["type"] == "toolCall" && block["name"] == "Agent"),
+            "{blocks:?}"
+        );
+        assert!(
+            messages.iter().any(|message| message["message"]["content"]
+                .as_array()
+                .is_some_and(|blocks| blocks.iter().any(|block| block["text"] == "done"))),
+            "{messages:?}"
+        );
+
+        let starts = of_type(&events, "tool_execution_start");
+        assert_eq!(starts.len(), 2, "the subagent and the background job");
+        assert!(starts.iter().any(|start| start["toolName"] == "Agent"));
+        assert!(starts.iter().any(|start| start["toolName"] == "Bash"));
+
+        // The results close them with the name they started under.
+        let ends = of_type(&events, "tool_execution_end");
+        assert!(ends.iter().all(|end| end["toolName"] != ""));
+        assert!(
+            of_type(&events, "agent_end")[0]["costUsd"]
+                .as_f64()
+                .unwrap()
+                > 0.0
+        );
     }
 
     #[test]

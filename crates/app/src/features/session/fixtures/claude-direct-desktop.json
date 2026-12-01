@@ -1,0 +1,121 @@
+{
+  "capabilities": {
+    "schema": "gentle-shell.desktop-rpc/v1",
+    "kind": "response",
+    "requestId": "r1",
+    "ok": true,
+    "data": {
+      "methods": [
+        "capabilities",
+        "get_snapshot",
+        "list_subagents",
+        "get_subagent_thread",
+        "list_jobs",
+        "get_job_output"
+      ],
+      "events": [
+        "agents_update",
+        "jobs_update"
+      ],
+      "schema": "gentle-shell.desktop-rpc/v1",
+      "command": "/gentle:desktop",
+      "widget": "gentle-desktop-rpc"
+    }
+  },
+  "get_snapshot": {
+    "schema": "gentle-shell.desktop-rpc/v1",
+    "kind": "response",
+    "requestId": "r2",
+    "ok": true,
+    "data": {
+      "sequence": 0,
+      "state": {}
+    }
+  },
+  "list_subagents": {
+    "schema": "gentle-shell.desktop-rpc/v1",
+    "kind": "response",
+    "requestId": "r5",
+    "ok": true,
+    "data": {
+      "agents": [
+        {
+          "id": "toolu_01YbKMiXRQzbBpgK3kx6fmzh",
+          "agent": "general-purpose",
+          "status": "done",
+          "model": null,
+          "lastStep": "completed",
+          "turns": 1,
+          "toolCalls": 1,
+          "activeTool": null,
+          "usage": {
+            "total": 0,
+            "cost": 0.0
+          }
+        }
+      ]
+    }
+  },
+  "list_jobs": {
+    "schema": "gentle-shell.desktop-rpc/v1",
+    "kind": "response",
+    "requestId": "r6",
+    "ok": true,
+    "data": {
+      "jobs": [
+        {
+          "id": "bugogynx0",
+          "label": "Run three-line background job",
+          "status": "done",
+          "startedAt": 1796104605,
+          "endedAt": 1796104605,
+          "exitCode": 0
+        }
+      ]
+    }
+  },
+  "get_subagent_thread": {
+    "schema": "gentle-shell.desktop-rpc/v1",
+    "kind": "response",
+    "requestId": "r7",
+    "ok": true,
+    "data": {
+      "id": "toolu_01YbKMiXRQzbBpgK3kx6fmzh",
+      "version": 2,
+      "items": [
+        {
+          "kind": "text",
+          "text": "Run `ls` in the current directory and reply with just the number of files you see."
+        },
+        {
+          "kind": "tool",
+          "name": "Bash",
+          "args": "{\"command\":\"ls /tmp/cdfix/work\",\"description\":\"List files in working directory\"}",
+          "running": false,
+          "isError": false,
+          "output": "a.txt\nb.txt"
+        }
+      ],
+      "dropped": 0,
+      "truncated": false
+    }
+  },
+  "get_job_output": {
+    "schema": "gentle-shell.desktop-rpc/v1",
+    "kind": "response",
+    "requestId": "r8",
+    "ok": true,
+    "data": {
+      "job": {
+        "id": "bugogynx0",
+        "label": "Run three-line background job",
+        "status": "done",
+        "startedAt": 1796104605,
+        "endedAt": 1796104605,
+        "exitCode": 0
+      },
+      "output": "job-line-1\njob-line-2\njob-line-3",
+      "truncated": false
+    }
+  }
+}
