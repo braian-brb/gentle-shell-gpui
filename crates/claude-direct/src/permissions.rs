@@ -86,6 +86,26 @@ fn allow(pending: &Pending, keep: bool) -> Value {
     decision
 }
 
+/// Pi's permission mode as Claude Code's `--permission-mode`. `None` for a
+/// name the wire does not define.
+pub fn claude_mode(wire: &str) -> Option<&'static str> {
+    match wire {
+        "normal" => Some("default"),
+        "auto" => Some("acceptEdits"),
+        "yolo" | "super-yolo" => Some("bypassPermissions"),
+        _ => None,
+    }
+}
+
+/// Claude Code's mode as the Desktop wire names it.
+pub fn wire_mode(claude: &str) -> &'static str {
+    match claude {
+        "acceptEdits" => "auto",
+        "bypassPermissions" => "yolo",
+        _ => "normal",
+    }
+}
+
 /// The one line naming the tool and what it would touch.
 fn title(request: &Value) -> String {
     let tool = request["tool_name"].as_str().unwrap_or("A tool");
@@ -182,6 +202,17 @@ mod tests {
             assert_eq!(answer["response"]["response"]["behavior"], "deny");
             assert_eq!(answer["response"]["subtype"], "success");
         }
+    }
+
+    #[test]
+    fn the_two_mode_vocabularies_map_both_ways() {
+        assert_eq!(claude_mode("normal"), Some("default"));
+        assert_eq!(claude_mode("auto"), Some("acceptEdits"));
+        assert_eq!(claude_mode("super-yolo"), Some("bypassPermissions"));
+        assert_eq!(claude_mode("whatever"), None);
+        assert_eq!(wire_mode("default"), "normal");
+        assert_eq!(wire_mode("acceptEdits"), "auto");
+        assert_eq!(wire_mode("bypassPermissions"), "yolo");
     }
 
     #[test]

@@ -50,7 +50,7 @@ never sends them to Claude Code, so they work while a turn runs.
 | Variable | Meaning |
 | --- | --- |
 | `GSG_CLAUDE_BIN` | The `claude` program (default `claude`). |
-| `GSG_CLAUDE_PERMISSION_MODE` | `--permission-mode` for every launch (default `bypassPermissions`). |
+| `GSG_CLAUDE_PERMISSION_MODE` | `--permission-mode` for every launch (default: the mode the app kept, else `bypassPermissions`). |
 | `GSG_CLAUDE_ARGS` | Extra arguments, split on whitespace (e.g. `--model claude-haiku-5-5`); its `--model` is the one reported to the app. |
 | `GSG_CLAUDE_MODEL` | Model when no `--model` was given. |
 
@@ -66,6 +66,14 @@ draws — *Allow once* / *Always allow in this session* / *Deny* — and the app
 An allow echoes the tool input back; *always* also keeps the rules Claude Code
 itself suggested (`permission_suggestions`). A dismissed dialog denies.
 
+The app's mode picker works too: the Desktop channel advertises
+`get_permission_mode` / `set_permission_mode`, mapped onto Claude Code's own
+vocabulary (`normal`→`default`, `auto`→`acceptEdits`,
+`yolo`/`super-yolo`→`bypassPermissions`). A pick drops the process so the next
+turn starts in the new mode (at the end of the turn when one is running), and
+`persist: true` keeps it in `<data dir>/claude-direct/permission-mode.json` as
+the mode new sessions start in.
+
 ## Reopening a conversation
 
 The app filters `--session` out for a `claude` profile (it is Pi's own flag), so
@@ -79,14 +87,6 @@ and forgets the folder's id.
 
 ## Not done yet
 
-- **Interactive permissions**: Claude Code runs in one fixed permission mode;
-  a tool asking for permission is not forwarded to the app as an
-  `extension_ui_request`. The bridge has no permission dialog: that is the next
-  phase, and it is why `GSG_CLAUDE_PERMISSION_MODE` defaults to
-  `bypassPermissions`.
-- **Permission mode from the app**: the desktop channel does not advertise
-  `get_permission_mode`/`set_permission_mode`, so the app's picker uses its
-  legacy path; the mode still comes from `GSG_CLAUDE_PERMISSION_MODE`.
 - `get_commands` answers only `gentle:desktop` (Claude Code's slash commands are
   not listed), and `compact`, `export_html`, `switch_session` and `abort_bash`
   answer `success:false`.

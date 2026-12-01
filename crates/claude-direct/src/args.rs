@@ -78,11 +78,13 @@ pub fn model_in(extra: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// Claude Code's permission mode (`GSG_CLAUDE_PERMISSION_MODE`).
+/// Claude Code's permission mode: `GSG_CLAUDE_PERMISSION_MODE` when it is
+/// set, else the one the app last chose to keep, else `bypassPermissions`.
 pub fn permission_mode() -> String {
     std::env::var("GSG_CLAUDE_PERMISSION_MODE")
         .ok()
         .filter(|mode| !mode.is_empty())
+        .or_else(crate::resume::saved_mode)
         .unwrap_or_else(|| "bypassPermissions".to_string())
 }
 

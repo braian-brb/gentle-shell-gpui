@@ -61,6 +61,10 @@ pub struct Bridge {
     model: String,
     thinking: String,
     permission_mode: String,
+    /// The mode a new session would start in, as the app's picker names it.
+    default_mode: String,
+    /// The app picked a mode mid-turn: the process goes when the turn ends.
+    mode_dirty: bool,
     /// Permission asks Claude Code is waiting on, by the dialog's id.
     pending: HashMap<String, Pending>,
     /// How many permission dialogs went out, for their ids.
@@ -147,11 +151,15 @@ impl Bridge {
             .as_deref()
             .map(|session| resume::load_transcript(&cwd, session))
             .unwrap_or_default();
+        let permission_mode = args::permission_mode();
+        let default_mode = permissions::wire_mode(&permission_mode).to_string();
         Self {
             // The extras come last on the command line, so their model wins.
             model: args::model_in(&extra).unwrap_or_else(|| args::model(&options)),
             thinking: "off".to_string(),
-            permission_mode: args::permission_mode(),
+            default_mode,
+            mode_dirty: false,
+            permission_mode,
             pending: HashMap::new(),
             permission_seq: 0,
             extra,
@@ -356,6 +364,11 @@ impl Bridge {
         self.emit(&events, out)?;
         if record["type"] == "result" {
             self.answer_abort(out, true)?;
+        }
+        // A mode picked mid-turn drops the process only once the turn is out.
+        if !self.busy && self.mode_dirty {
+            self.mode_dirty = false;
+            self.restart();
         }
         Ok(())
     }
@@ -566,7 +579,11 @@ impl Bridge {
         let record = match serde_json::from_str::<Value>(payload) {
             Ok(request) => {
                 let request_id = request["requestId"].as_str().map(str::to_string);
-                desktop::response(request_id.as_deref(), self.desktop.answer(&request))
+                let answer = match self.permission_answer(&request) {
+                    Some(answer) => answer,
+                    None => self.desktop.answer(&request),
+                };
+                desktop::response(request_id.as_deref(), answer)
             }
             Err(error) => desktop::response(
                 None,
@@ -574,6 +591,49 @@ impl Bridge {
             ),
         };
         self.write_widget(out, &record)
+    }
+
+    /// The permission methods, which are the bridge's own state: what the
+    /// app's mode picker reads and writes. `None` for every other method.
+    fn permission_answer(&mut self, request: &Value) -> Option<Result<Value, (String, String)>> {
+        let params = &request["params"];
+        match request["method"].as_str()? {
+            "get_permission_mode" => Some(Ok(json!({
+                "mode": permissions::wire_mode(&self.permission_mode),
+                "default_mode": self.default_mode,
+            }))),
+            "set_permission_mode" => {
+                let wire = params["mode"].as_str().unwrap_or_default();
+                let Some(mode) = permissions::claude_mode(wire) else {
+                    return Some(Err((
+                        "invalid_request".to_string(),
+                        format!("{wire} is not a permission mode"),
+                    )));
+                };
+                let changed = mode != self.permission_mode;
+                self.permission_mode = mode.to_string();
+                if changed {
+                    // The running process keeps the mode it started with; it
+                    // goes when the turn in flight is done, if there is one.
+                    match self.busy {
+                        true => self.mode_dirty = true,
+                        false => self.restart(),
+                    }
+                }
+                let persist = params["persist"] == true;
+                let persisted = persist && resume::save_mode(mode).is_ok();
+                if persisted {
+                    self.default_mode = permissions::wire_mode(mode).to_string();
+                }
+                Some(Ok(json!({
+                    "mode": permissions::wire_mode(&self.permission_mode),
+                    "default_mode": self.default_mode,
+                    "persisted": persisted,
+                    "changed": changed,
+                })))
+            }
+            _ => None,
+        }
     }
 
     /// Tell the app its lists moved, so the rail and the jobs chip follow the
@@ -728,7 +788,6 @@ impl Bridge {
     fn prompts_for_permission(&self) -> bool {
         !matches!(self.permission_mode.as_str(), "bypassPermissions" | "plan")
     }
-
     /// One `can_use_tool` ask, as the dialog the app shows.
     fn permission_request(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
         self.permission_seq += 1;

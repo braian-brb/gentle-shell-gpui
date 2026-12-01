@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 /// The file that remembers the session of each folder, inside the data dir.
 const FILE: &str = "claude-direct/sessions.json";
 
+/// The file that keeps the permission mode a choice in the app saved.
+const MODE_FILE: &str = "claude-direct/permission-mode.json";
+
 /// The folder this bridge's state lives in: the app's own data folder when it
 /// gave us one (`GENTLE_SHELL_GPUI_DATA_DIR`, which an isolated copy sets),
 /// else the app's default one.
@@ -83,6 +86,27 @@ pub fn forget(cwd: &Path) {
         object.remove(cwd.to_string_lossy().as_ref());
         let _ = std::fs::write(&file, serde_json::to_vec_pretty(&map).unwrap_or_default());
     }
+}
+
+/// The permission mode to start in when the environment does not pick one:
+/// the one the app last chose to keep, else none.
+pub fn saved_mode() -> Option<String> {
+    let file = data_dir()?.join(MODE_FILE);
+    let text = std::fs::read_to_string(file).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    value["mode"].as_str().map(str::to_string)
+}
+
+/// Keep `mode` as the mode new sessions start in.
+pub fn save_mode(mode: &str) -> Result<()> {
+    let Some(file) = data_dir().map(|dir| dir.join(MODE_FILE)) else {
+        return Ok(());
+    };
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    }
+    std::fs::write(&file, serde_json::to_vec_pretty(&json!({"mode": mode}))?)
+        .with_context(|| format!("cannot write {}", file.display()))
 }
 
 /// Where Claude Code keeps a session's transcript: under its projects folder,

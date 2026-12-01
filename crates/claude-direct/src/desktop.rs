@@ -33,6 +33,8 @@ pub const METHODS: &[&str] = &[
     "get_subagent_thread",
     "list_jobs",
     "get_job_output",
+    "get_permission_mode",
+    "set_permission_mode",
 ];
 
 /// Events this bridge publishes.
@@ -545,7 +547,8 @@ impl Desktop {
     }
 
     /// `get_snapshot`: the channel's baseline. Only what this bridge serves:
-    /// no session sections, no permission state.
+    /// no session sections (the permission state is the bridge's own, and the
+    /// two permission methods are answered by `bridge.rs`).
     pub fn snapshot(&mut self) -> Value {
         json!({"sequence": self.seq, "state": {}})
     }
