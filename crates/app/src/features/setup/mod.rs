@@ -222,15 +222,35 @@ pub fn run_checks() -> Vec<Check> {
     if choice != gentle_core::backend::Backend::Local {
         return remote::run_checks(&choice);
     }
-    let launcher = gentle::launcher();
+    // zanagsu: a claude profile runs an agent that isn't Gentle Shell, so
+    // nothing here probes the launcher's `--version` or Pi's homes.
+    let pi = crate::features::app_profile::pi_agent();
+    let launcher = if pi {
+        gentle::launcher()
+    } else {
+        Err("this app profile runs an agent that isn't Gentle Shell".to_string())
+    };
     let managed = launcher
         .as_ref()
         .is_ok_and(|launcher| launcher.spec.managed_by_gentle_ai());
-    let agent = pi_rpc::resolve_homes().agent;
-    let claude = pi_rpc::find_program("claude");
-    let signed_in = claude.as_deref().and_then(gentle::claude_signed_in);
+    let (agent, signed_in) = if pi {
+        let agent = pi_rpc::resolve_homes().agent;
+        let signed_in = pi_rpc::find_program("claude")
+            .as_deref()
+            .and_then(gentle::claude_signed_in);
+        (agent, signed_in)
+    } else {
+        (PathBuf::new(), None)
+    };
     check_order(std::env::consts::OS)
         .into_iter()
+        // zanagsu: a claude profile runs no Gentle Shell and no pi provider.
+        .filter(|id| {
+            pi || !matches!(
+                id,
+                CheckId::GentleShell | CheckId::Setup | CheckId::Provider
+            )
+        })
         .map(|id| {
             let (status, fix) = match id {
                 CheckId::Node => extras::check_node(DEADLINE),

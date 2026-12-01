@@ -1,8 +1,10 @@
 //! zanagsu: app profiles, a layer patched over upstream (see ZANAGSU.md).
 //!
 //! A profile picks the app's data folder, the agent's command, the tab a new
-//! workspace starts with and extra environment. Two are built in: `raw`
-//! (upstream as is) and `zanagsu` (the default). `app-profiles.json` in the
+//! workspace starts with and extra environment. Three are built in: `raw`
+//! (upstream as is), `zanagsu` (the default) and `claude` (Claude Code
+//! straight through a `gsg-claude-direct` RPC bridge, `agent_kind: claude`).
+//! `app-profiles.json` in the
 //! app's config folder overrides or adds profiles. Not to be confused with
 //! `features::profiles` (Gentle Shell's model routing profiles).
 //!
@@ -31,6 +33,10 @@ pub fn bind_keys(cx: &mut App) {
 
 pub const RAW: &str = "raw";
 pub const ZANAGSU: &str = "zanagsu";
+/// Claude Code directly: the app talks to its RPC bridge, not to Pi.
+pub const CLAUDE: &str = "claude";
+/// The bridge the `claude` profile runs (`crates/claude-direct`).
+pub const CLAUDE_AGENT: &str = "gsg-claude-direct";
 /// The flag that picks a profile for one launch.
 pub const FLAG: &str = "--profile";
 /// The variable that picks a profile; set to the active one for children.
@@ -39,6 +45,9 @@ pub const ENV: &str = "GSG_PROFILE";
 const UPSTREAM_AGENT: &str = "gentle-shell";
 const DATA_DIR_ENV: &str = "GENTLE_SHELL_GPUI_DATA_DIR";
 const AGENT_BIN_ENV: &str = "GENTLE_SHELL_BIN";
+/// `pi` or `claude`, for the crates below the app that must skip Pi-only
+/// things (pi-rpc's launch args): they don't depend on this module.
+pub const KIND_ENV: &str = "GSG_AGENT_KIND";
 /// The keys the active profile set, so a child app can tell them apart
 /// from the user's own.
 const SET_ENV: &str = "GSG_PROFILE_SET";
@@ -74,12 +83,33 @@ pub enum Frame {
     Flat,
 }
 
+/// Which agent a profile runs. `Claude` is not Pi: it skips everything only
+/// Pi understands (its launcher `--version`, its system prompt and extension
+/// flags, its setup and provider checks, its session files).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    #[default]
+    Pi,
+    Claude,
+}
+
+impl AgentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentKind::Pi => "pi",
+            AgentKind::Claude => "claude",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppProfile {
     pub name: String,
     /// `None`: upstream's data folder.
     pub data_dir: Option<PathBuf>,
     pub agent_command: String,
+    pub agent_kind: AgentKind,
     pub startup_tab: StartupTab,
     pub frame: Frame,
     pub env: BTreeMap<String, String>,
@@ -92,6 +122,7 @@ pub struct ProfileEntry {
     /// `""` means upstream's data folder.
     pub data_dir: Option<String>,
     pub agent_command: Option<String>,
+    pub agent_kind: Option<AgentKind>,
     pub startup_tab: Option<StartupTab>,
     pub frame: Option<Frame>,
     #[serde(default)]
@@ -116,16 +147,25 @@ fn expand(path: &str, home: Option<&Path>) -> PathBuf {
 /// The built-in profile `name`, or a new one with its own data folder
 /// (`<data>/gentle-shell-gpui-<name>`).
 fn builtin(name: &str, data: Option<&Path>) -> AppProfile {
+    let claude = name == CLAUDE;
     AppProfile {
         name: name.to_string(),
         data_dir: (name != RAW)
             .then(|| data.map(|d| d.join(format!("gentle-shell-gpui-{name}"))))
             .flatten(),
-        agent_command: UPSTREAM_AGENT.to_string(),
-        startup_tab: if name == RAW {
-            StartupTab::Agent
+        agent_command: if claude {
+            CLAUDE_AGENT.to_string()
         } else {
-            StartupTab::Terminal
+            UPSTREAM_AGENT.to_string()
+        },
+        agent_kind: if claude {
+            AgentKind::Claude
+        } else {
+            AgentKind::Pi
+        },
+        startup_tab: match name {
+            RAW | CLAUDE => StartupTab::Agent,
+            _ => StartupTab::Terminal,
         },
         frame: if name == RAW {
             Frame::Cards
@@ -138,7 +178,7 @@ fn builtin(name: &str, data: Option<&Path>) -> AppProfile {
 
 /// The names to offer: the built-in ones, then the file's.
 pub fn names(file: Option<&ProfilesFile>) -> Vec<String> {
-    let mut names = vec![ZANAGSU.to_string(), RAW.to_string()];
+    let mut names = vec![ZANAGSU.to_string(), CLAUDE.to_string(), RAW.to_string()];
     for name in file.into_iter().flat_map(|f| f.profiles.keys()) {
         if !names.contains(name) {
             names.push(name.clone());
@@ -169,6 +209,9 @@ pub fn resolve(
         }
         if let Some(command) = entry.agent_command.as_ref().filter(|c| !c.is_empty()) {
             profile.agent_command = command.clone();
+        }
+        if let Some(kind) = entry.agent_kind {
+            profile.agent_kind = kind;
         }
         if let Some(tab) = entry.startup_tab {
             profile.startup_tab = tab;
@@ -242,6 +285,18 @@ pub fn available() -> Vec<String> {
     names(read_file().as_ref())
 }
 
+/// The active profile's agent kind.
+pub fn agent_kind() -> AgentKind {
+    active().agent_kind
+}
+
+/// The active agent is Pi: its launcher `--version`, system prompt and
+/// extension flags, setup checks and session files apply. A `claude` profile
+/// says no and the app skips them (ZANAGSU.md).
+pub fn pi_agent() -> bool {
+    agent_kind() == AgentKind::Pi
+}
+
 /// A bare command name found on the PATH; a path is kept as is.
 fn agent_bin(command: &str, home: Option<&Path>) -> PathBuf {
     let path = expand(command, home);
@@ -277,7 +332,10 @@ pub fn apply() {
         home.as_deref(),
         dirs::data_dir().as_deref(),
     );
-    let mut vars: Vec<(String, OsString)> = vec![(ENV.into(), profile.name.clone().into())];
+    let mut vars: Vec<(String, OsString)> = vec![
+        (ENV.into(), profile.name.clone().into()),
+        (KIND_ENV.into(), profile.agent_kind.as_str().into()),
+    ];
     if let Some(dir) = &profile.data_dir
         && std::env::var_os(DATA_DIR_ENV).is_none_or(|d| d.is_empty())
     {
@@ -428,6 +486,36 @@ mod tests {
         assert_eq!(raw.data_dir, None);
         assert_eq!(raw.startup_tab, StartupTab::Agent);
         assert_eq!(raw.agent_command, "gentle-shell");
+        assert_eq!(raw.agent_kind, AgentKind::Pi);
+    }
+
+    #[test]
+    fn claude_is_builtin_and_runs_the_bridge() {
+        let claude = pick(Some(CLAUDE), None, None);
+        assert_eq!(claude.name, CLAUDE);
+        assert_eq!(
+            claude.data_dir,
+            Some(PathBuf::from("/data/gentle-shell-gpui-claude"))
+        );
+        assert_eq!(claude.agent_command, CLAUDE_AGENT);
+        assert_eq!(claude.agent_kind, AgentKind::Claude);
+        assert_eq!(claude.startup_tab, StartupTab::Agent);
+        assert_eq!(claude.frame, Frame::Flat);
+        // Offered in the chip and the palette, and `--profile claude` works.
+        assert!(names(None).contains(&CLAUDE.to_string()));
+        assert_eq!(pick(Some(CLAUDE), Some(ZANAGSU), None).name, CLAUDE);
+        // `claude` is not `raw`: the patches that skip upstream keep applying.
+        assert!(claude.data_dir.is_some());
+    }
+
+    #[test]
+    fn a_file_entry_picks_the_agent_kind() {
+        let f = file(r#"{ "profiles": { "local": { "agent_kind": "claude" } } }"#);
+        assert_eq!(
+            pick(Some("local"), None, Some(&f)).agent_kind,
+            AgentKind::Claude
+        );
+        assert_eq!(pick(None, None, Some(&f)).agent_kind, AgentKind::Pi);
     }
 
     #[test]
@@ -465,7 +553,7 @@ mod tests {
         let plain = pick(Some("plain"), None, Some(&f));
         assert_eq!(plain.data_dir, None);
         assert_eq!(plain.startup_tab, StartupTab::Terminal);
-        assert_eq!(names(Some(&f)), [ZANAGSU, RAW, "plain"]);
+        assert_eq!(names(Some(&f)), [ZANAGSU, CLAUDE, RAW, "plain"]);
     }
 
     #[test]

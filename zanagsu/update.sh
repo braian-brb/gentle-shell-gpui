@@ -35,5 +35,24 @@ if ! cargo build --profile dist --locked -p gentle-shell-gpui; then
   git reset -q --hard "$old"
   fail "build failed on $(git rev-parse --short origin/main); branch back to ${old%${old#???????}}, previous binary kept"
 fi
+# The claude profile's bridge, under the name the profile spawns. Optional:
+# a checkout without the crate just says so.
+if [ -f crates/claude-direct/Cargo.toml ]; then
+  if ! cargo build --profile dist --locked -p claude-direct; then
+    echo "update.sh: claude-direct failed to build; previous bridge kept" >&2
+  else
+    dst=target/dist/gsg-claude-direct
+    src=$dst
+    [ -f "$src" ] || src=target/dist/claude-direct
+    if [ -f "$src" ]; then
+      [ "$src" = "$dst" ] || cp "$src" "$dst"
+      echo "update.sh: built $dst"
+    else
+      echo "update.sh: claude-direct built no binary; the claude profile has none" >&2
+    fi
+  fi
+else
+  echo "update.sh: no crates/claude-direct, the claude profile has no bridge"
+fi
 back
 echo "update.sh: built target/dist/gentle-shell-gpui on $(git rev-parse --short origin/main)"

@@ -476,6 +476,10 @@ const RECHECK: Duration = Duration::from_secs(10 * 60);
 /// The version of the `gentle-shell` `spec` runs on `choice`: cached per
 /// launcher here, per backend there (Setup's checks ask again).
 pub fn shell_version(choice: &Backend, spec: &pi_rpc::LaunchSpec) -> Option<String> {
+    // zanagsu: a claude profile's agent has no `gentle-shell --version`.
+    if !crate::features::app_profile::pi_agent() {
+        return None;
+    }
     if *choice == Backend::Local {
         return pi_rpc::backend_version(spec);
     }
@@ -495,6 +499,10 @@ pub fn shell_version(choice: &Backend, spec: &pi_rpc::LaunchSpec) -> Option<Stri
 /// keeps this to a few file reads until it changes; a backend is asked
 /// again once its answer is [`RECHECK`] old. Blocking.
 pub fn installed_shell_version(choice: &Backend, cwd: &Path) -> Option<String> {
+    // zanagsu: nothing to notice updating when the agent isn't Gentle Shell.
+    if !crate::features::app_profile::pi_agent() {
+        return None;
+    }
     if *choice != Backend::Local {
         let mut versions = VERSIONS.lock().ok()?;
         if versions

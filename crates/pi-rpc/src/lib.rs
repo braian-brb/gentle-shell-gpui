@@ -22,6 +22,7 @@ pub use login::{AuthEvent, AuthPrompt, LoginHelper, LoginMessage, PromptOption, 
 pub use job::contain;
 #[cfg(windows)]
 pub use launch::neutral_dir;
+pub use launch::pi_agent;
 pub use launch::{
     BundledInstall, LaunchSpec, PathProbe, backend_version, child_path, command, find_program,
     forget_cached, forget_versions, managed_install_root, output_within, path_probe,

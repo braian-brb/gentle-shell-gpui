@@ -10,14 +10,16 @@ Not related to upstream's `features/profiles` (model routing profiles).
 | Profile | Data folder | Agent | New workspace starts with |
 | --- | --- | --- | --- |
 | `zanagsu` (default) | `~/.local/share/gentle-shell-gpui-zanagsu` | `gentle-shell` | a terminal |
+| `claude` | `~/.local/share/gentle-shell-gpui-claude` | `gsg-claude-direct` | the agent, talking to Claude Code |
 | `raw` | upstream's (`~/.local/share/gentle-shell-gpui`) | `gentle-shell` | the agent, as upstream |
 
 Which one runs: `--profile NAME` > `GSG_PROFILE` > `default` in
 `~/.config/gentle-shell-gpui/app-profiles.json` > `zanagsu`. An unknown name
-falls through to the next choice. Without the file only the two above exist.
+falls through to the next choice. Without the file only the three above exist.
 `zanagsu/app-profiles.example.json` shows every field: `data_dir` (`""` =
 upstream's), `agent_command` (a name on the PATH or a path; anything but
-`gentle-shell` goes in `GENTLE_SHELL_BIN`), `startup_tab`
+`gentle-shell` goes in `GENTLE_SHELL_BIN`), `agent_kind` (`pi`, the default, or
+`claude`), `startup_tab`
 (`terminal` | `agent` | `claude`), `frame` (`flat` | `cards`) and `env`. A profile named like a built-in
 one is laid over it; a new name gets `~/.local/share/gentle-shell-gpui-NAME`.
 An explicit `GENTLE_SHELL_GPUI_DATA_DIR` still wins (upstream's isolated
@@ -33,6 +35,16 @@ with `--profile` (dropping Linux's ` (deleted)` from a replaced binary) and
 quits this one once the new app is still running a second later. Each data
 folder has its own `instance.json`, so two profiles never forward to each
 other; a profile with this same folder only gets a notice.
+
+The `claude` profile is Claude Code straight from the app: instead of
+`gentle-shell` (Pi) its agent is `gsg-claude-direct`, a small stdio bridge in
+`crates/claude-direct` that speaks Claude Code's own RPC. `agent_kind: claude`
+is what tells the crates below the app to leave Pi behind: no
+`--append-system-prompt` or `--extension` arguments, no `--version` probe of
+the launcher, no Pi setup or provider checks. It keeps its own data folder,
+starts on the agent tab and uses the flat frame, like `zanagsu`. Pick it with
+`--profile claude`, the chip after the workspace name, or "Switch app
+profile" in ⌘K.
 
 Upstream's self-update would install the official release over the patched
 build: here the update pill and Install point at `zanagsu/update.sh`
@@ -163,6 +175,10 @@ startup-tab hooks (a split with no focused pane too).
 `zanagsu` on it and builds `target/dist/gentle-shell-gpui`. On a conflict it
 aborts the rebase; on a failed build it puts the branch back; it always returns to the branch it started on and builds with `--locked`; either way the
 previous binary stays and `notify-send` says what broke. It never pushes.
+When `crates/claude-direct` is in the checkout it builds the `claude`
+profile's bridge too and leaves it beside the app binary as
+`target/dist/gsg-claude-direct`; a checkout without the crate prints one line
+and moves on, and the app build's result doesn't depend on the bridge.
 
 A conflict is almost always one hook line: keep upstream's version, put the
 `// zanagsu:` line back where it fits, `git rebase --continue`, then
