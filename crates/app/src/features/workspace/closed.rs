@@ -340,6 +340,7 @@ mod tests {
                     spaces: vec![source, target],
                     current: 0,
                     panes: HashMap::new(),
+                    zterm_link: Default::default(), // zanagsu: no zterm session here
                     next_id: 3,
                     overlay: None,
                     web_shown: Default::default(),

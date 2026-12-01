@@ -113,6 +113,8 @@ pub struct AppProfile {
     pub startup_tab: StartupTab,
     pub frame: Frame,
     pub env: BTreeMap<String, String>,
+    /// zanagsu: the zterm session whose panes the sidebar shows, if any.
+    pub zterm_session: Option<String>,
 }
 
 /// One profile as written in `app-profiles.json`: every field optional, laid
@@ -127,6 +129,8 @@ pub struct ProfileEntry {
     pub frame: Option<Frame>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// zanagsu: `zterm_session`, e.g. `"default"`; absent, no zterm link.
+    pub zterm_session: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -173,6 +177,8 @@ fn builtin(name: &str, data: Option<&Path>) -> AppProfile {
             Frame::Flat
         },
         env: BTreeMap::new(),
+        // zanagsu: the default session, as raw has no zterm link.
+        zterm_session: (name != RAW).then(|| "default".to_string()),
     }
 }
 
@@ -218,6 +224,10 @@ pub fn resolve(
         }
         if let Some(frame) = entry.frame {
             profile.frame = frame;
+        }
+        // zanagsu: an empty value turns the zterm link off.
+        if let Some(session) = entry.zterm_session.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            profile.zterm_session = Some(session.to_string());
         }
         profile.env = entry.env.clone();
     }

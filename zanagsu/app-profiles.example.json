@@ -8,7 +8,8 @@
       "agent_command": "gentle-shell",
       "startup_tab": "terminal",
       "frame": "flat",
-      "env": {}
+      "env": {},
+      "zterm_session": "default"
     },
     "claude": {
       "//": "The app talking to Claude Code itself, through the gsg-claude-direct bridge (zanagsu/update.sh builds it from crates/claude-direct).",

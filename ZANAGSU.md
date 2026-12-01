@@ -176,6 +176,23 @@ instead (`app_profile::PATCHED_BUILD`).
    at an Anthropic-compatible `base_url`; adding a model is one entry, no
    rebuild. `crates/claude-direct/README.md` has the shape.
 
+14. **zterm's panes in the sidebar** — a profile with `zterm_session` (the
+   `zanagsu` one defaults to `default`; `raw` has none) gets a `zterm` section
+   under the workspaces built from `zterm ls` (one JSON per pane), grouped by
+   space and tab like zterm, each agent in its state's colour and kept live by
+   a `zterm events --agents` child (reopened when it ends). A row opens a
+   desktop terminal running `zterm pane-attach PANE` — or brings back the one
+   already showing it — so the same pane is worked on from either side; the
+   space's `+` runs `zterm tab new --space N`, the section's `+` a
+   `zterm space new`, and a row's `×` a `zterm close`. Without zterm or
+   without the session the section says so and nothing else. New files:
+   `features/zterm_link/mod.rs` (the threads, the parsing, headless tests),
+   `features/workspace/zterm_link.rs` (the section, the click, the actions).
+   Hooks: `features/mod.rs`, `workspace/mod.rs` (module, the field, two calls),
+   `workspace/sidebars/accordion.rs` (the section), `app/integration.rs` (the
+   terminal factory's next program), `terminal/mod.rs` (`new_command`,
+   `spawn_pty`'s program), `app_profile/mod.rs` (the field).
+
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so
 upstream's own additions rarely touch the same lines. `panes.rs` has three

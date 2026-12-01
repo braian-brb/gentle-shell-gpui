@@ -29,7 +29,11 @@ pub fn register(cx: &mut App) {
     crate::features::files::init(cx);
     let terminal: crate::shared::pane::PaneFactory =
         Rc::new(|cwd: PathBuf, window: &mut Window, cx: &mut App| {
-            let view = cx.new(|cx| TerminalView::new(cwd, window, cx));
+            // zanagsu: a pane of zterm, bridged by `zterm pane-attach`.
+            let view = match crate::features::zterm_link::take_next_program() {
+                Some(argv) => cx.new(|cx| TerminalView::new_command(cwd, argv, window, cx)),
+                None => cx.new(|cx| TerminalView::new(cwd, window, cx)),
+            };
             let focus = view.focus_handle(cx);
             let title_view = view.clone();
             PaneItem {

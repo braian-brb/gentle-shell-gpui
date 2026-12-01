@@ -1184,6 +1184,7 @@ mod tests {
                     spaces: vec![Space::new("Pages".into(), root)],
                     current: 0,
                     panes: HashMap::new(),
+                    zterm_link: Default::default(), // zanagsu: no zterm session here
                     next_id: 1,
                     overlay: None,
                     web_shown: Default::default(),

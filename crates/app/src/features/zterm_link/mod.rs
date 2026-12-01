@@ -1,0 +1,392 @@
+//! zanagsu: the zterm link (ZANAGSU.md, patch 14).
+//!
+//! A profile with `zterm_session` shows that zterm session's spaces, tabs and
+//! panes in the sidebar: `zterm ls` (one JSON per pane) is read once and again,
+//! and `zterm events --agents` (a child process, one JSON per line) keeps it
+//! live and is reopened when it ends. A row opens a desktop terminal running
+//! `zterm pane-attach PANE`, so the same pane is worked on from either side.
+//! Without zterm or without the session there is one line saying so.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+/// The program the link shells out to.
+pub const BIN: &str = "zterm";
+/// The session used when a profile names none.
+pub const DEFAULT_SESSION: &str = "default";
+
+/// One pane of the session, as `zterm ls` reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Row {
+    pub pane: u64,
+    pub space: u64,
+    pub space_name: String,
+    pub tab: u64,
+    pub agent: Option<String>,
+    pub state: Option<String>,
+    pub title: String,
+    pub cwd: String,
+    pub label: String,
+    pub branch: String,
+}
+
+impl Row {
+    /// A line of `zterm ls`; `None` for anything else (a notice, a blank).
+    pub fn parse(line: &str) -> Option<Row> {
+        let value: Value = serde_json::from_str(line.trim()).ok()?;
+        if !value.get("pane").is_some() {
+            return None;
+        }
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let num = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let agent = value
+            .get("agent")
+            .and_then(Value::as_str)
+            .filter(|a| !a.is_empty())
+            .map(str::to_string);
+        Some(Row {
+            pane: num("pane"),
+            space: num("space"),
+            space_name: text("space_name"),
+            tab: num("tab"),
+            state: value
+                .get("state")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            agent,
+            title: text("title"),
+            label: text("label"),
+            cwd: text("cwd"),
+            branch: text("branch"),
+        })
+    }
+
+    /// What the row says: the agent's own title, else the plain one.
+    pub fn name(&self) -> &str {
+        if !self.label.is_empty() {
+            &self.label
+        } else if !self.title.is_empty() {
+            &self.title
+        } else {
+            &self.space_name
+        }
+    }
+}
+
+/// What a thread reports back to the UI.
+enum Msg {
+    Rows(Vec<Row>),
+    /// The pane's agent changed state (`zterm events`).
+    State(u64, String),
+    Error,
+}
+
+/// The link's live state, owned by the workspace.
+#[derive(Default)]
+pub struct Link {
+    session: Option<String>,
+    rows: Vec<Row>,
+    error: Option<String>,
+    /// The desktop pane showing each zterm pane.
+    pub panes: HashMap<u64, crate::shared::pane::PaneId>,
+    rx: Option<Receiver<Msg>>,
+    /// A thread may read `zterm ls` again now.
+    dirty: Option<Arc<AtomicBool>>,
+    /// Where it polls and drops the finished work; set by the workspace.
+    pub poll: Option<gpui_kit::Task<()>>,
+}
+
+impl Link {
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Start reading the session. Two threads: `events` (reopened when it
+    /// ends) only says there is news, and the reader runs `ls` then; it also
+    /// re-reads every few seconds in case a change was missed.
+    pub fn start(&mut self, session: &str) {
+        self.session = Some(session.to_string());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.rx = Some(rx);
+        let dirty = Arc::new(AtomicBool::new(true));
+        self.dirty = Some(dirty.clone());
+
+        let events_session = session.to_string();
+        let events_tx = tx.clone();
+        let events_dirty = dirty.clone();
+        std::thread::spawn(move || {
+            // A zterm that goes away (or the session's socket) must not spin.
+            let mut backoff = Duration::from_millis(200);
+            loop {
+                let child = std::process::Command::new(BIN)
+                    .args(["events", "--agents", "--session", &events_session])
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                let Ok(mut child) = child else {
+                    if events_tx.send(Msg::Error).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(backoff);
+                    backoff = (backoff * 2).min(Duration::from_secs(5));
+                    continue;
+                };
+                if let Some(out) = child.stdout.take() {
+                    for line in BufReader::new(out).lines() {
+                        let Ok(line) = line else { break };
+                        events_dirty.store(true, Ordering::Relaxed);
+                        if let Some((pane, state)) = parse_event(&line)
+                            && events_tx.send(Msg::State(pane, state)).is_err()
+                        {
+                            let _ = child.kill();
+                            return;
+                        }
+                    }
+                }
+                let _ = child.wait();
+                // `events` exits when the server goes away: reopen shortly.
+                backoff = Duration::from_millis(200);
+                std::thread::sleep(backoff);
+            }
+        });
+
+        let ls_session = session.to_string();
+        std::thread::spawn(move || {
+            let mut last = Instant::now() - Duration::from_secs(10);
+            loop {
+                let wanted = dirty.swap(false, Ordering::Relaxed);
+                if !wanted && last.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                last = Instant::now();
+                let msg = match list(&ls_session) {
+                    Ok(rows) => Msg::Rows(rows),
+                    Err(_) => Msg::Error,
+                };
+                if tx.send(msg).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Take what the threads reported; `true` when the sidebar must redraw.
+    pub fn poll_once(&mut self) -> bool {
+        let Some(rx) = self.rx.as_ref() else { return false };
+        let mut changed = false;
+        loop {
+            match rx.try_recv() {
+                Ok(Msg::Rows(rows)) => {
+                    self.rows = rows;
+                    self.error = None;
+                    changed = true;
+                }
+                Ok(Msg::State(pane, state)) => {
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.pane == pane) {
+                        if row.state.as_deref() != Some(state.as_str()) {
+                            row.state = Some(state);
+                            changed = true;
+                        }
+                    }
+                }
+                Ok(Msg::Error) => {
+                    if !self.rows.is_empty() || self.error.is_none() {
+                        self.rows.clear();
+                        changed = true;
+                    }
+                    let text = "zterm is not running this session".to_string();
+                    if self.error.as_deref() != Some(text.as_str()) {
+                        self.error = Some(text);
+                        changed = true;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        changed
+    }
+
+    /// Read the session again now (after a command of ours).
+    pub fn refresh_now(&self) {
+        if let Some(dirty) = &self.dirty {
+            dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The rows grouped as zterm shows them: spaces, then tabs.
+    pub fn groups(&self) -> Vec<(u64, String, Vec<(u64, Vec<&Row>)>)> {
+        let mut spaces: Vec<(u64, String, Vec<(u64, Vec<&Row>)>)> = Vec::new();
+        for row in &self.rows {
+            let space = match spaces.iter_mut().find(|(idx, _, _)| *idx == row.space) {
+                Some(space) => space,
+                None => {
+                    spaces.push((row.space, row.space_name.clone(), Vec::new()));
+                    spaces.last_mut().expect("just pushed")
+                }
+            };
+            let tab = match space.2.iter_mut().find(|(idx, _)| *idx == row.tab) {
+                Some(tab) => tab,
+                None => {
+                    space.2.push((row.tab, Vec::new()));
+                    space.2.last_mut().expect("just pushed")
+                }
+            };
+            tab.1.push(row);
+        }
+        spaces
+    }
+}
+
+/// A line of `zterm events`: the pane whose agent changed state.
+pub fn parse_event(line: &str) -> Option<(u64, String)> {
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    if value.get("ev")?.as_str()? != "state" {
+        return None;
+    }
+    let pane = value.get("pane")?.as_u64()?;
+    let state = value.get("state")?.as_str()?.to_string();
+    Some((pane, state))
+}
+
+/// `zterm ls --session S`, parsed. The error is the line to show.
+fn list(session: &str) -> Result<Vec<Row>, String> {
+    let out = std::process::Command::new(BIN)
+        .args(["ls", "--session", session])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_err(|_| "zterm is not installed".to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let rows: Vec<Row> = text.lines().filter_map(Row::parse).collect();
+    if rows.is_empty() {
+        return Err("no zterm session".to_string());
+    }
+    Ok(rows)
+}
+
+/// A command of the link (`tab new`, `space new`, `close`, `pane-attach`),
+/// run off the UI thread; the session is added when it is not the default.
+pub fn command(session: &str, args: &[String]) {
+    let mut all = args.to_vec();
+    if session != DEFAULT_SESSION {
+        all.push("--session".to_string());
+        all.push(session.to_string());
+    }
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new(BIN)
+            .args(&all)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    });
+}
+
+/// The argv of the desktop terminal that shows pane `pane`.
+pub fn attach_argv(session: &str, pane: u64) -> Vec<String> {
+    let mut argv = vec![BIN.to_string(), "pane-attach".to_string(), pane.to_string()];
+    if session != DEFAULT_SESSION {
+        argv.push("--session".to_string());
+        argv.push(session.to_string());
+    }
+    argv
+}
+
+thread_local! {
+    /// The program the next terminal pane starts with instead of the shell.
+    static NEXT_PROGRAM: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The next terminal pane runs `argv` (read by the terminal factory).
+pub fn set_next_program(argv: Vec<String>) {
+    NEXT_PROGRAM.with(|next| *next.borrow_mut() = Some(argv));
+}
+
+/// That program, once.
+pub fn take_next_program() -> Option<Vec<String>> {
+    NEXT_PROGRAM.with(|next| next.borrow_mut().take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ls_lines_are_rows() {
+        let line = r#"{"pane":7,"space":2,"space_name":"gs","tab":1,"agent":"claude","state":"working","title":"zterm","cwd":"/home/x/dev","label":"fix tabs","branch":"feat/gs-tabs"}"#;
+        let row = Row::parse(line).expect("a row");
+        assert_eq!(row.pane, 7);
+        assert_eq!(row.space, 2);
+        assert_eq!(row.space_name, "gs");
+        assert_eq!(row.tab, 1);
+        assert_eq!(row.agent.as_deref(), Some("claude"));
+        assert_eq!(row.state.as_deref(), Some("working"));
+        assert_eq!(row.name(), "fix tabs");
+        assert_eq!(row.branch, "feat/gs-tabs");
+        // A shell pane without an agent or a label.
+        let plain = r#"{"pane":3,"space":1,"space_name":"dev","tab":2,"title":"~","cwd":"/tmp"}"#;
+        let row = Row::parse(plain).expect("a row");
+        assert_eq!(row.agent, None);
+        assert_eq!(row.state, None);
+        assert_eq!(row.name(), "~");
+        // Anything else is not a pane.
+        assert!(Row::parse("{\"ev\":\"ready\"}").is_none());
+        assert!(Row::parse("not json").is_none());
+    }
+
+    #[test]
+    fn events_carry_the_state() {
+        let line = r#"{"ev":"state","pane":7,"agent":"claude","state":"ask","prev":"working"}"#;
+        assert_eq!(parse_event(line), Some((7, "ask".to_string())));
+        // open/close are not states.
+        assert!(parse_event(r#"{"ev":"close","pane":7}"#).is_none());
+        assert!(parse_event("{\"ev\":\"ready\"}").is_none());
+        assert!(parse_event("garbage").is_none());
+    }
+
+    #[test]
+    fn groups_keep_spaces_then_tabs() {
+        let mut link = Link::default();
+        let row = |pane: u64, space: u64, space_name: &str, tab: u64| Row {
+            pane,
+            space,
+            space_name: space_name.to_string(),
+            tab,
+            ..Default::default()
+        };
+        link.rows = vec![row(1, 1, "dev", 1), row(2, 1, "dev", 2), row(3, 2, "gs", 1)];
+        let groups = link.groups();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].1, "dev");
+        assert_eq!(groups[0].2.len(), 2);
+        assert_eq!(groups[0].2[0].1[0].pane, 1);
+        assert_eq!(groups[1].2[0].1[0].pane, 3);
+    }
+
+    #[test]
+    fn the_attach_argv_names_the_pane() {
+        assert_eq!(attach_argv("default", 12), ["zterm", "pane-attach", "12"]);
+        assert_eq!(
+            attach_argv("otra", 12),
+            ["zterm", "pane-attach", "12", "--session", "otra"]
+        );
+    }
+}

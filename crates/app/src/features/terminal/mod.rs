@@ -194,11 +194,23 @@ fn spawn_pty(
     term: Arc<FairMutex<Term<Listener>>>,
     listener: Listener,
     size: WindowSize,
+    // zanagsu: a program instead of the login shell (`zterm pane-attach`).
+    command: Option<Vec<String>>,
 ) -> anyhow::Result<(EventLoopSender, Option<ShellIdle>)> {
     // Where the project's agents run, the backend's login shell in the
     // project folder; there the folder is the backend's, so the PTY starts
     // from the user's home here.
-    let (shell, working_directory, local) = match crate::features::backend::terminal(cwd) {
+    let (shell, working_directory, local) = match command.filter(|argv| !argv.is_empty()) {
+        Some(argv) => (
+            tty::Shell::new(argv[0].clone(), argv[1..].to_vec()),
+            if cwd.is_dir() {
+                cwd.to_path_buf()
+            } else {
+                dirs::home_dir().unwrap_or_else(|| cwd.to_path_buf())
+            },
+            None,
+        ),
+        None => match crate::features::backend::terminal(cwd) {
         Some(argv) => (
             tty::Shell::new(argv[0].clone(), argv[1..].to_vec()),
             dirs::home_dir().unwrap_or_else(std::env::temp_dir),
@@ -217,6 +229,7 @@ fn spawn_pty(
                 Some(program),
             )
         }
+        },
     };
     let env = HashMap::from([
         ("TERM".to_string(), "xterm-256color".to_string()),
@@ -259,6 +272,26 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 impl TerminalView {
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_command(cwd, None, window, cx)
+    }
+
+    /// zanagsu: a terminal whose PTY runs `argv` instead of the login shell
+    /// (the zterm link's `zterm pane-attach PANE`).
+    pub fn new_command(
+        cwd: PathBuf,
+        argv: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_command(cwd, Some(argv), window, cx)
+    }
+
+    fn with_command(
+        cwd: PathBuf,
+        command: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, rx) = async_channel::unbounded::<TermEvent>();
         let listener = Listener(tx);
         let dims = TermDims {
@@ -278,7 +311,7 @@ impl TerminalView {
             dims,
         };
         let (pty, shell_idle, error) =
-            match spawn_pty(&cwd, term.clone(), listener, geometry.window_size()) {
+            match spawn_pty(&cwd, term.clone(), listener, geometry.window_size(), command) {
                 Ok((sender, shell_idle)) => (Some(sender), shell_idle, None),
                 Err(err) => (
                     None,

@@ -53,6 +53,10 @@ impl Workspace {
         if searching && matches == 0 {
             list = list.child(Self::quiet_row("No matching workspaces or sessions", 0.));
         }
+        // zanagsu: the profile's zterm session, under the workspaces.
+        if !searching {
+            list = list.child(self.render_zterm_section(cx));
+        }
         v_flex()
             .size_full()
             .pt_2()

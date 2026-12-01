@@ -1202,6 +1202,7 @@ pub(super) mod tests {
                         spaces,
                         current,
                         panes: HashMap::new(),
+                        zterm_link: Default::default(), // zanagsu: no zterm session here
                         next_id: 100,
                         overlay: None,
                         web_shown: Default::default(),

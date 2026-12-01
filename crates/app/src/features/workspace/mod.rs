@@ -74,6 +74,7 @@ mod tabs;
 mod view;
 pub mod zterm_keys; // zanagsu: zterm's keys
 mod follow_cwd; // zanagsu: the Files sidebar follows the focused terminal
+mod zterm_link; // zanagsu: zterm's spaces and tabs in the sidebar
 mod hot_reload; // zanagsu: live reload when the binary is rebuilt
 
 use menu::{OpenMenu, WorkspaceRename};
@@ -549,6 +550,8 @@ pub struct Workspace {
     surge: Option<(u64, std::time::Instant, crate::shared::surge::Level)>,
     surge_runs: u64,
     _surge_end: Option<Task<()>>,
+    /// zanagsu: the profile's zterm session, watched in `zterm_link.rs`.
+    zterm_link: crate::features::zterm_link::Link,
     /// Web and device stages, in creation order: shown ones float and tile,
     /// the rest wait in the title bar's instance tray.
     stages: Vec<Stage>,
@@ -751,6 +754,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             shell_check: Default::default(),
             zoom: None, // zanagsu: Alt+A fills the tab; nothing to fill yet
+            zterm_link: Default::default(), // zanagsu: the profile's zterm session
             _surge_end: None,
             _title_poll: cx.spawn(async move |this, cx| {
                 loop {
@@ -765,6 +769,7 @@ impl Workspace {
         };
         this.shell_check.watch = Some(Self::watch_shell(window, cx));
         this.follow_cwd(cx); // zanagsu: the Files sidebar follows the focused terminal
+        this.zterm_start(cx); // zanagsu: the profile's zterm session in the sidebar
         this.watch_own_binary(cx); // zanagsu: live reload
         // Restore every workspace's tab list as cheap unbuilt placeholders now,
         // so the sidebar, counts, search and menus see one model everywhere.
