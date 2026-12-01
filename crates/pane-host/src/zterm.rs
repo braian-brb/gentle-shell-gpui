@@ -79,7 +79,9 @@ impl PaneHost for ZtermHost {
     }
 
     fn list(&self) -> Result<Vec<PaneInfo>> {
-        let argv = self.argv(&["ls", "--agents"]);
+        // Every pane, shells too: the rail mirrors all of zterm's spaces
+        // (`--agents` keeps only the panes an agent runs in).
+        let argv = self.argv(&["ls"]);
         let output = Command::new(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
