@@ -8,6 +8,10 @@ use super::*;
 
 impl Workspace {
     pub(in super::super) fn render_accordion_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        // zanagsu: a profile with a zterm session shows zterm's spaces only.
+        if self.zterm_mirror() {
+            return self.render_zterm_accordion(cx);
+        }
         let searching = self.searching(cx);
         let mut list = v_flex()
             .id("accordion-list")
@@ -52,10 +56,6 @@ impl Workspace {
         }
         if searching && matches == 0 {
             list = list.child(Self::quiet_row("No matching workspaces or sessions", 0.));
-        }
-        // zanagsu: the profile's zterm session, under the workspaces.
-        if !searching {
-            list = list.child(self.render_zterm_section(cx));
         }
         v_flex()
             .size_full()

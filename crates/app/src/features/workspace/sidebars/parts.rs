@@ -14,7 +14,7 @@ pub(super) const INDENT: f32 = 22.;
 
 impl Workspace {
     /// The navigator's own compact/expand control, mirroring the right rail.
-    pub(super) fn sidebar_compact_button(
+    pub(in crate::features) fn sidebar_compact_button(
         &self,
         compact: bool,
         cx: &mut Context<Self>,

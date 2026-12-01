@@ -58,6 +58,10 @@ impl Workspace {
         can_expand: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // zanagsu: a profile with a zterm session mirrors zterm's rail.
+        if self.zterm_mirror() {
+            return self.render_compact_zterm(can_expand, cx);
+        }
         let mut list = v_flex()
             .id("compact-workspaces")
             .flex_1()

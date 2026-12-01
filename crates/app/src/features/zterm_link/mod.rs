@@ -47,6 +47,32 @@ pub struct Row {
     pub cwd: String,
     pub label: String,
     pub branch: String,
+    /// The pane that opened this one (`zterm space new` / `tab new`): a task,
+    /// not the space's own agent.
+    pub parent: Option<u64>,
+}
+
+/// The agent's glyph, like zterm's rail: each agent keeps its mark.
+pub fn agent_glyph(agent: &str) -> char {
+    match agent {
+        "claude" | "claude-code" | "cc" => '\u{2733}',
+        "pi" => '\u{3c0}',
+        "gs" | "gentle" | "gentle-shell" => '\u{273f}',
+        "codex" => '\u{058e}',
+        _ => '\u{25cf}',
+    }
+}
+
+/// How much an agent state asks for the eye: the same order zterm's rail
+/// picks a space's mark with.
+fn rank(state: Option<&str>) -> u8 {
+    match state {
+        Some("ask") => 4,
+        Some("working") => 3,
+        Some("done") => 2,
+        Some(_) => 1,
+        None => 0,
+    }
 }
 
 impl Row {
@@ -69,6 +95,7 @@ impl Row {
             .and_then(Value::as_str)
             .filter(|a| !a.is_empty())
             .map(str::to_string);
+        let parent = value.get("parent").and_then(Value::as_u64);
         Some(Row {
             pane: num("pane"),
             space: num("space"),
@@ -84,6 +111,7 @@ impl Row {
             label: text("label"),
             cwd: text("cwd"),
             branch: text("branch"),
+            parent,
         })
     }
 
@@ -115,6 +143,10 @@ pub struct Link {
     error: Option<String>,
     /// The desktop pane showing each zterm pane.
     pub panes: HashMap<u64, crate::shared::pane::PaneId>,
+    /// The spaces the rail shows open; the first one opens by itself.
+    pub open: std::collections::HashSet<u64>,
+    /// The first read already chose the space to open.
+    seeded: bool,
     rx: Option<Receiver<Msg>>,
     /// A thread may read `zterm ls` again now.
     dirty: Option<Arc<AtomicBool>>,
@@ -203,13 +235,21 @@ impl Link {
 
     /// Take what the threads reported; `true` when the sidebar must redraw.
     pub fn poll_once(&mut self) -> bool {
-        let Some(rx) = self.rx.as_ref() else { return false };
+        let Some(rx) = self.rx.as_ref() else {
+            return false;
+        };
         let mut changed = false;
         loop {
             match rx.try_recv() {
                 Ok(Msg::Rows(rows)) => {
                     self.rows = rows;
                     self.error = None;
+                    if !self.seeded
+                        && let Some(first) = self.rows.first()
+                    {
+                        self.open.insert(first.space);
+                        self.seeded = true;
+                    }
                     changed = true;
                 }
                 Ok(Msg::State(pane, state)) => {
@@ -236,6 +276,43 @@ impl Link {
             }
         }
         changed
+    }
+
+    /// Whether the rail shows space `space`'s tabs.
+    pub fn space_open(&self, space: u64) -> bool {
+        self.open.contains(&space)
+    }
+
+    /// Open or fold space `space`.
+    pub fn toggle_space(&mut self, space: u64) {
+        if !self.open.remove(&space) {
+            self.open.insert(space);
+        }
+    }
+
+    /// The row that speaks for space `space`: its own agent (a pane no other
+    /// pane opened) in the heaviest state, like zterm's rail; a space of only
+    /// tasks falls back to any of them.
+    pub fn space_row(&self, space: u64) -> Option<&Row> {
+        let of_space = || self.rows.iter().filter(move |r| r.space == space);
+        of_space()
+            .filter(|r| r.agent.is_some() && r.parent.is_none())
+            .max_by_key(|r| rank(r.state.as_deref()))
+            .or_else(|| {
+                of_space()
+                    .filter(|r| r.agent.is_some())
+                    .max_by_key(|r| rank(r.state.as_deref()))
+            })
+            .or_else(|| of_space().min_by_key(|r| r.pane))
+    }
+
+    /// The row that speaks for tab `tab` of `space`: its pane in the heaviest
+    /// state, else its first one.
+    pub fn tab_row(&self, space: u64, tab: u64) -> Option<&Row> {
+        self.rows
+            .iter()
+            .filter(|r| r.space == space && r.tab == tab)
+            .max_by_key(|r| (rank(r.state.as_deref()), std::cmp::Reverse(r.pane)))
     }
 
     /// Read the session again now (after a command of ours).
@@ -392,6 +469,58 @@ mod tests {
         assert_eq!(groups[0].2.len(), 2);
         assert_eq!(groups[0].2[0].1[0].pane, 1);
         assert_eq!(groups[1].2[0].1[0].pane, 3);
+    }
+
+    #[test]
+    fn a_space_speaks_through_its_own_agent() {
+        let row = |pane: u64, space: u64, agent: Option<&str>, state: Option<&str>, parent| Row {
+            pane,
+            space,
+            tab: 1,
+            agent: agent.map(str::to_string),
+            state: state.map(str::to_string),
+            parent,
+            ..Default::default()
+        };
+        let link = Link {
+            rows: vec![
+                row(1, 1, Some("claude"), Some("working"), None),
+                // A task of that pane, asking: the space is still its agent's.
+                row(2, 1, Some("claude"), Some("ask"), Some(1)),
+                row(3, 1, None, None, None),
+                // A space of tasks only falls back to any of them.
+                row(4, 2, Some("pi"), Some("done"), Some(9)),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(link.space_row(1).map(|r| r.pane), Some(1));
+        assert_eq!(link.space_row(2).map(|r| r.pane), Some(4));
+        assert!(link.space_row(3).is_none());
+        // A tab picks its heaviest pane.
+        assert_eq!(link.tab_row(1, 1).map(|r| r.pane), Some(2));
+        assert_eq!(agent_glyph("claude"), '\u{2733}');
+        assert_eq!(agent_glyph("gs"), '\u{273f}');
+        assert_eq!(agent_glyph("algo"), '\u{25cf}');
+    }
+
+    #[test]
+    fn the_first_read_opens_its_space_once() {
+        let mut link = Link {
+            rows: vec![Row {
+                pane: 1,
+                space: 3,
+                ..Default::default()
+            }],
+            seeded: true,
+            ..Default::default()
+        };
+        link.open.insert(3);
+        assert!(link.space_open(3));
+        assert!(!link.space_open(1));
+        link.toggle_space(3);
+        assert!(!link.space_open(3));
+        link.toggle_space(3);
+        assert!(link.space_open(3));
     }
 
     #[test]
