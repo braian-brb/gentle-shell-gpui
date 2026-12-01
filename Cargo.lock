@@ -1078,6 +1078,7 @@ name = "claude-direct"
 version = "0.1.30"
 dependencies = [
  "anyhow",
+ "pane-host",
  "serde",
  "serde_json",
  "toml 0.8.23",
@@ -2438,6 +2439,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "pane-host",
  "pi-rpc",
  "raw-window-handle",
  "regex",
@@ -5404,6 +5406,14 @@ checksum = "30d5b2194ed13191c1999ae0704b7839fb18384fa22e49b57eeaa97d79ce40da"
 dependencies = [
  "libc",
  "winapi",
+]
+
+[[package]]
+name = "pane-host"
+version = "0.1.30"
+dependencies = [
+ "anyhow",
+ "serde_json",
 ]
 
 [[package]]

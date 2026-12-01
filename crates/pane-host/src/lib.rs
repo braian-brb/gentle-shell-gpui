@@ -1,0 +1,322 @@
+//! zanagsu: the one interface to the terminal that hosts the panes.
+//!
+//! The desktop's sidebar and the Claude bridge in follow mode both speak to
+//! the panes through [`PaneHost`] and never to a terminal's own command line:
+//! adding another host (tmux, wezterm) is writing one implementation of the
+//! trait and naming it in the profile (`pane_host`), not another branch in
+//! each caller. `zterm` is the only implementation today (`zterm.rs`).
+//!
+//! A host gives: the panes it has ([`PaneHost::list`]), its changes as a
+//! stream ([`PaneHost::events`]: open, close, state, cwd, with the agent's
+//! Claude transcript when it knows it), how to type into a pane
+//! ([`PaneHost::send`]) and press keys ([`PaneHost::keys`]), how to answer a
+//! permission ask ([`PaneHost::answer`]), the argv that shows a pane in a
+//! terminal of this desktop ([`PaneHost::attach_command`]) and, when it can,
+//! creating and closing panes.
+
+use std::io::{BufRead, BufReader};
+use std::process::{Child, ChildStdout};
+
+use anyhow::{Result, anyhow};
+use serde_json::Value;
+
+pub mod zterm;
+
+/// One pane, as the host lists it. The extra fields past the required ones
+/// are what the desktop's rail shows; a host without them leaves them empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaneInfo {
+    pub id: u64,
+    pub space: u64,
+    pub tab: u64,
+    pub title: String,
+    pub cwd: String,
+    /// `Some` for a pane an agent runs in, as the host names it (`claude`,
+    /// `pi`, …).
+    pub agent: Option<String>,
+    /// `working`, `ask`, `done`, `idle`; `None` when the host does not know.
+    pub state: Option<String>,
+    /// The `.jsonl` of the Claude Code session running in the pane, when the
+    /// host knows it: what the follow mode reads.
+    pub transcript: Option<String>,
+    /// Claude Code's own session id, when the host knows it.
+    pub session_id: Option<String>,
+    // What the desktop rail shows on top of the above.
+    pub space_name: String,
+    pub label: String,
+    pub branch: String,
+    /// The pane that opened this one: a task, not the space's own agent.
+    pub parent: Option<u64>,
+}
+
+/// What an agent is waiting for: zterm's ask detail (`kind`, `tool`, `text`,
+/// `options`, `input`). Other hosts may fill fewer fields; `kind` says how to
+/// answer it (`permission`, `question`, `plan`, `input`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ask {
+    pub kind: String,
+    pub tool: String,
+    pub text: String,
+    pub options: Vec<String>,
+    pub input: String,
+}
+
+/// One line of [`PaneHost::events`].
+#[derive(Clone, Debug, Default)]
+pub struct PaneEvent {
+    /// `open`, `close`, `state`, `cwd` or `ready`.
+    pub ev: String,
+    pub pane: u64,
+    /// Everything the event knows about the pane (state, agent, transcript).
+    pub info: PaneInfo,
+    /// The ask the pane is waiting on, for a `state` of `ask`.
+    pub ask: Option<Ask>,
+    /// The first snapshot a subscriber gets, not a change.
+    pub initial: bool,
+}
+
+impl PaneEvent {
+    /// The pane's new state, for a `state` event.
+    pub fn state(&self) -> Option<&str> {
+        match self.ev.as_str() {
+            "state" => self.info.state.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// The panes of one session of a host.
+pub trait PaneHost: Send + Sync {
+    /// The host's name, as a profile writes it (`zterm`).
+    fn kind(&self) -> &'static str;
+
+    /// The session this host speaks to.
+    fn session(&self) -> &str;
+
+    /// Every pane of the session.
+    fn list(&self) -> Result<Vec<PaneInfo>>;
+
+    /// A live stream of the session's events, one [`PaneEvent`] per line. It
+    /// ends when the host does; the caller opens another.
+    fn events(&self, panes: &[u64]) -> Result<EventStream>;
+
+    /// Type `text` into `pane`, with Enter when `submit`.
+    fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()>;
+
+    /// Press loose keys (`esc`, `enter`, `1`, …) in `pane`.
+    fn keys(&self, pane: u64, keys: &[&str]) -> Result<()>;
+
+    /// Answer the pane's ask: `accept`, `session`, `decline` or the number of
+    /// an option, or `text` for an `input` ask (which takes no choice).
+    fn answer(&self, pane: u64, choice: Option<&str>, text: Option<&str>) -> Result<()>;
+
+    /// The argv a terminal runs to show `pane` here.
+    fn attach_command(&self, pane: u64) -> Vec<String>;
+
+    /// A new tab, in `space` when named, working in `cwd`.
+    fn create_tab(&self, _space: Option<u64>, _cwd: &str) -> Result<()> {
+        Err(unsupported(self.kind(), "creating a tab"))
+    }
+
+    /// A new space working in `cwd`.
+    fn create_space(&self, _cwd: &str) -> Result<()> {
+        Err(unsupported(self.kind(), "creating a space"))
+    }
+
+    /// Close `pane`.
+    fn close(&self, _pane: u64) -> Result<()> {
+        Err(unsupported(self.kind(), "closing a pane"))
+    }
+}
+
+/// The error of a host that cannot do something: a caller shows it, never
+/// pretends it worked.
+pub fn unsupported(kind: &str, feature: &str) -> anyhow::Error {
+    anyhow!("the {kind} pane host does not support {feature}")
+}
+
+/// The host a profile names (`pane_host: { kind, session }`). An unknown
+/// kind is an error saying so, not a silence.
+pub fn from_config(kind: &str, session: &str) -> Result<Box<dyn PaneHost>> {
+    match kind {
+        "" | zterm::KIND => Ok(Box::new(zterm::ZtermHost::new(session))),
+        other => Err(anyhow!("unknown pane host {other:?}")),
+    }
+}
+
+/// A host's events while it runs: one JSON line at a time, and the child
+/// dies with it.
+pub struct EventStream {
+    child: Child,
+    reader: BufReader<ChildStdout>,
+}
+
+impl EventStream {
+    /// From a child whose stdout was taken by the host implementation.
+    pub fn from_parts(child: Child, stdout: ChildStdout) -> Self {
+        Self {
+            child,
+            reader: BufReader::new(stdout),
+        }
+    }
+
+    /// The next event, `None` when the host ended.
+    pub fn next_event(&mut self) -> Option<std::io::Result<PaneEvent>> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match self.reader.read_line(&mut line) {
+                Ok(0) => return None,
+                Ok(_) => {
+                    if let Some(event) = parse_event(&line) {
+                        return Some(Ok(event));
+                    }
+                }
+                Err(error) => return Some(Err(error)),
+            }
+        }
+    }
+}
+
+impl Drop for EventStream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The panes a host listed (`list` prints one JSON per pane).
+pub fn parse_panes(text: &str) -> Vec<PaneInfo> {
+    text.lines().filter_map(parse_pane).collect()
+}
+
+/// One listed pane; `None` for a notice or a blank line.
+pub fn parse_pane(line: &str) -> Option<PaneInfo> {
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    value.get("pane")?;
+    Some(pane_info(&value))
+}
+
+fn pane_info(value: &Value) -> PaneInfo {
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let num = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let optional = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    PaneInfo {
+        id: num("pane"),
+        space: num("space"),
+        tab: num("tab"),
+        title: text("title"),
+        cwd: text("cwd"),
+        agent: optional("agent"),
+        state: optional("state"),
+        transcript: optional("transcript"),
+        session_id: optional("session_id"),
+        space_name: text("space_name"),
+        label: text("label"),
+        branch: text("branch"),
+        parent: value.get("parent").and_then(Value::as_u64),
+    }
+}
+
+/// One line of a host's events.
+pub fn parse_event(line: &str) -> Option<PaneEvent> {
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    let ev = value.get("ev")?.as_str()?.to_string();
+    if ev == "ready" {
+        return Some(PaneEvent {
+            ev,
+            ..PaneEvent::default()
+        });
+    }
+    let pane = value.get("pane")?.as_u64()?;
+    let ask = value
+        .get("ask")
+        .filter(|ask| ask.is_object())
+        .map(|ask| Ask {
+            kind: ask["kind"].as_str().unwrap_or("permission").to_string(),
+            tool: ask["tool"].as_str().unwrap_or_default().to_string(),
+            text: ask["text"].as_str().unwrap_or_default().to_string(),
+            options: ask["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|option| option.as_str().map(str::to_string))
+                .collect(),
+            input: match &ask["input"] {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            },
+        });
+    Some(PaneEvent {
+        ev,
+        pane,
+        info: pane_info(&value),
+        ask,
+        initial: value.get("initial") == Some(&Value::Bool(true)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listed_pane_keeps_what_the_rail_shows() {
+        let line = r#"{"pane":7,"space":2,"space_name":"gs","tab":1,"agent":"claude","state":"working","title":"zterm","cwd":"/home/x/dev","label":"fix tabs","branch":"feat/gs-tabs","transcript":"/tmp/a.jsonl","session_id":"abc"}"#;
+        let pane = parse_pane(line).expect("a pane");
+        assert_eq!(pane.id, 7);
+        assert_eq!(pane.agent.as_deref(), Some("claude"));
+        assert_eq!(pane.state.as_deref(), Some("working"));
+        assert_eq!(pane.transcript.as_deref(), Some("/tmp/a.jsonl"));
+        assert_eq!(pane.branch, "feat/gs-tabs");
+        assert!(parse_pane("{\"ev\":\"ready\"}").is_none());
+        assert!(parse_pane("not json").is_none());
+    }
+
+    #[test]
+    fn a_state_event_carries_the_ask_it_waits_on() {
+        let line = r#"{"ev":"state","pane":7,"agent":"claude","state":"ask","ask":{"kind":"permission","tool":"Bash","text":"permission to use Bash","input":"ls"},"transcript":"/tmp/a.jsonl"}"#;
+        let event = parse_event(line).expect("an event");
+        assert_eq!(event.state(), Some("ask"));
+        assert_eq!(event.info.transcript.as_deref(), Some("/tmp/a.jsonl"));
+        let ask = event.ask.expect("an ask");
+        assert_eq!(ask.kind, "permission");
+        assert_eq!(ask.tool, "Bash");
+        assert_eq!(ask.input, "ls");
+        // A question lists its options.
+        let line = r#"{"ev":"state","pane":7,"state":"ask","ask":{"kind":"question","text":"Which?","options":["a","b"]}}"#;
+        let event = parse_event(line).expect("an event");
+        assert_eq!(
+            event.ask.expect("an ask").options,
+            vec!["a".to_string(), "b".to_string()]
+        );
+        // ready, open and close are events without a state.
+        assert_eq!(parse_event(r#"{"ev":"ready"}"#).unwrap().ev, "ready");
+        assert!(
+            parse_event(r#"{"ev":"close","pane":7}"#)
+                .unwrap()
+                .state()
+                .is_none()
+        );
+        assert!(parse_event("garbage").is_none());
+    }
+
+    #[test]
+    fn an_unknown_host_is_an_error_not_a_silence() {
+        assert!(from_config("tmux", "x").is_err());
+        assert_eq!(from_config("zterm", "x").unwrap().kind(), "zterm");
+    }
+}

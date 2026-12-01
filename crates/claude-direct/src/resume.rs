@@ -146,6 +146,17 @@ pub fn load_transcript(cwd: &Path, session: &str) -> Vec<Value> {
 /// Claude Code's transcript records as Pi messages: the session's own
 /// messages only (a subagent's sidechain is not the conversation) and in the
 /// order they were written.
+pub fn load_file(path: &Path) -> Vec<Value> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let records = std::io::BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok());
+    messages_in(records)
+}
+
 pub fn messages_in(records: impl IntoIterator<Item = Value>) -> Vec<Value> {
     let mut messages = Vec::new();
     for record in records {
@@ -161,7 +172,7 @@ pub fn messages_in(records: impl IntoIterator<Item = Value>) -> Vec<Value> {
     messages
 }
 
-fn user_message(record: &Value, messages: &mut Vec<Value>) {
+pub(crate) fn user_message(record: &Value, messages: &mut Vec<Value>) {
     let content = &record["message"]["content"];
     // A user record carrying tool results is the session's tools answering,
     // not the person typing.

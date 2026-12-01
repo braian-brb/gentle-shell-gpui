@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/pi-rpc", "crates/app", "crates/claude-direct", "crates/rpc-check"]
+members = [
+    "crates/core",
+    "crates/pi-rpc",
+    "crates/pane-host",
+    "crates/app",
+    "crates/claude-direct",
+    "crates/rpc-check",
+]
 
 [workspace.package]
 version = "0.1.30"

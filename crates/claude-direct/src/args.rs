@@ -12,16 +12,27 @@ pub struct Options {
     pub cwd: Option<PathBuf>,
     /// Print the version and exit: the app probes every launcher that way.
     pub version: bool,
+    /// The pane a follow tab shows (`--follow-pane`): the transcript comes
+    /// from the pane host, never from a Claude Code process of our own.
+    pub follow_pane: Option<u64>,
+    /// Which pane host speaks (`--host`): `zterm` when absent.
+    pub host: Option<String>,
+    /// The host's session (`--host-session`).
+    pub host_session: Option<String>,
 }
 
 /// Flags whose value always follows them, so the value is not read as a folder.
-const VALUE_FLAGS: [&str; 12] = [
+const VALUE_FLAGS: [&str; 16] = [
     "--model",
     "--provider",
     "--mode",
     "--append-system-prompt",
     "--extension",
+    "--session",
     "--session-dir",
+    "--follow-pane",
+    "--host",
+    "--host-session",
     "--name",
     "--thinking",
     "--permission-mode",
@@ -44,6 +55,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Options {
         match arg.as_str() {
             "--version" | "-v" | "--help" | "-h" => options.version = true,
             "--model" => options.model = args.next().filter(|value| !value.is_empty()),
+            "--follow-pane" => options.follow_pane = args.next().and_then(|pane| pane.parse().ok()),
+            "--host" => options.host = args.next().filter(|value| !value.is_empty()),
+            "--host-session" => {
+                options.host_session = args.next().filter(|value| !value.is_empty())
+            }
             folder if folder.starts_with('-') => wants_value = VALUE_FLAGS.contains(&folder),
             folder => {
                 if options.cwd.is_none() {
@@ -135,5 +151,27 @@ mod tests {
         let options = parse(["--something-new".to_string(), "--mode".into(), "rpc".into()]);
         assert_eq!(options.cwd, None);
         assert_eq!(model(&options), crate::models::default_model());
+    }
+
+    #[test]
+    fn a_follow_tab_names_its_pane_and_its_host() {
+        let options = parse(
+            [
+                "--mode",
+                "rpc",
+                "--host",
+                "zterm",
+                "--host-session",
+                "work",
+                "--follow-pane",
+                "7",
+            ]
+            .map(str::to_string),
+        );
+        assert_eq!(options.follow_pane, Some(7));
+        assert_eq!(options.host.as_deref(), Some("zterm"));
+        assert_eq!(options.host_session.as_deref(), Some("work"));
+        // Their values are never read as the folder.
+        assert_eq!(options.cwd, None);
     }
 }

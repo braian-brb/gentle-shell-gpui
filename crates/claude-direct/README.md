@@ -142,3 +142,29 @@ and forgets the folder's id.
   and `get_session_stats`.
 - `abort` asks Claude Code to interrupt and drops the process if the turn does
   not close within 4 s.
+
+## Following a pane (`--follow-pane`)
+
+`gsg-claude-direct --mode rpc --host zterm --host-session default
+--follow-pane 7` is the agent command of a tab that shows a zterm pane already
+running Claude Code: nothing is launched here. The transcript comes from the
+pane host (`PaneHost::events`/`list`, the same interface the desktop's sidebar
+uses; `crates/pane-host`), `get_messages` is its history through `resume.rs`,
+and every record appended afterwards goes through `follow.rs`'s translator
+into Pi's streaming events, so the desktop draws the turn in course as its
+own. A prompt is typed into the pane (`PaneHost::send`), an abort presses Esc
+(`PaneHost::keys`), and a pane waiting on a permission or a question is a
+Pi `select` dialog answered with `PaneHost::answer` (`accept`, `session`,
+`decline`, or the number of an option). A transcript has no `result` record:
+the turn ends with a `system` `turn_duration` (or `stop_hook_summary`) or with
+the pane's state going `done`.
+
+The transcript's shape is the session's own: `user` records carry the
+person's message (a subagent's `isSidechain` and `isMeta` records are another
+thread and stay out) and the tool results, and `assistant` records arrive one
+per content block under one message id, so each block is streamed and closed
+by itself. When the pane names another transcript (`/clear`, a compaction) the
+history is read again from that file.
+
+The desktop channel is off in this mode (`get_commands` lists nothing): a
+`/gentle:desktop` request would belong to the pane, never to the bridge.

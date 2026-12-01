@@ -9,6 +9,7 @@ mod args;
 mod bridge;
 mod catalog;
 mod desktop;
+mod follow;
 mod map;
 mod models;
 mod permissions;
@@ -23,5 +24,10 @@ fn main() -> Result<()> {
         println!("gsg-claude-direct {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    bridge::Bridge::run(options)
+    // A follow tab speaks for a pane that already runs Claude Code: nothing is
+    // launched, the pane's transcript is read.
+    match options.follow_pane {
+        Some(_) => follow::run(options),
+        None => bridge::Bridge::run(options),
+    }
 }
