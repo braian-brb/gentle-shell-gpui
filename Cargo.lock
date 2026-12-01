@@ -6548,6 +6548,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpc-check"
+version = "0.1.30"
+dependencies = [
+ "pi-rpc",
+ "serde_json",
+]
+
+[[package]]
 name = "rquickjs"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
