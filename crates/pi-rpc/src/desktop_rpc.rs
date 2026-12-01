@@ -1515,6 +1515,15 @@ fn string_field(data: &Value, field: &'static str) -> Result<String, DesktopRpcE
         .ok_or_else(|| DesktopRpcError::MalformedPayload(format!("{field} must be a string")))
 }
 
+/// An optional string field: absent or `null` reads as the empty string (a
+/// usage window the server does not name).
+fn optional_string_field(data: &Value, field: &'static str) -> Result<String, DesktopRpcError> {
+    match data.get(field) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(_) => string_field(data, field),
+    }
+}
+
 /// An optional `{ code, message }` error object of a data document, such as
 /// the `persist_error` of a `set_permission_mode` response.
 fn optional_error_field(
@@ -2381,7 +2390,7 @@ pub struct UsageWindow {
 impl UsageWindow {
     fn from_data(data: &Value) -> Result<Self, DesktopRpcError> {
         Ok(Self {
-            label: string_field(data, "label")?,
+            label: optional_string_field(data, "label")?,
             used_percent: finite_number_field(data, "usedPercent")?,
             window_seconds: finite_number_field(data, "windowSeconds")?,
             reset_at: usage_reset_at_field(data, "resetAt")?,

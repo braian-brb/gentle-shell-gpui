@@ -2148,6 +2148,23 @@ fn subscription_usage_accepts_a_window_without_a_label() {
     assert_eq!(window.used_percent, 1.35);
     assert_eq!(window.used, Some(13_500_000.0));
     assert_eq!(window.budget, Some(1_000_000_000.0));
+
+    // A server that leaves the field out entirely names no window at all,
+    // which is the same empty label and not a malformed answer.
+    let provider = single_usage_provider(json!({
+        "provider": "nan",
+        "status": "ok",
+        "limits": [{
+            "name": "deepseek-v4-flash",
+            "limitReached": false,
+            "windows": [{
+                "usedPercent": 1.35,
+                "windowSeconds": 0,
+                "resetAt": null,
+            }],
+        }],
+    }));
+    assert_eq!(provider.limits[0].windows[0].label, "");
 }
 
 #[test]
