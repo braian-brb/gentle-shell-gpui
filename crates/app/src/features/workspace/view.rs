@@ -151,7 +151,12 @@ impl Workspace {
         )
     }
 
-    pub(super) fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        // zanagsu: in mirror mode the strip is zterm's own: the chosen space's
+        // tabs, not the desktop's.
+        if self.zterm_mirror() {
+            return self.render_zterm_tabs(cx);
+        }
         let (tabs, shown) = self
             .space()
             .map_or((&[][..], 0), |space| (&space.tabs[..], space.active));
@@ -384,6 +389,7 @@ impl Workspace {
                     this.open_empty_area_menu(event.position, window, cx);
                 }),
             )
+            .into_any_element()
     }
 
     /// Pane `id`'s drop zone under a drag (`None`: the pointer left it or

@@ -83,6 +83,156 @@ impl Workspace {
         )
     }
 
+    // ---- the top strip ---------------------------------------------------
+
+    /// The tab of `space` the desktop is showing: the focused tab's pane,
+    /// when it follows or is attached to one of the host's panes.
+    fn zterm_shown_tab(&self, space: u64) -> Option<u64> {
+        let focused = self.focused_pane()?;
+        let number = self
+            .zterm_link
+            .panes
+            .iter()
+            .chain(self.zterm_link.terminals.iter())
+            .find(|(_, pane)| **pane == focused)
+            .map(|(number, _)| *number)?;
+        self.zterm_link
+            .rows()
+            .iter()
+            .find(|row| row.id == number && row.space == space)
+            .map(|row| row.tab)
+    }
+
+    /// The top strip in mirror mode: the tabs of the space the rail chose, as
+    /// zterm's own strip — one per tab with its agent's glyph in its state's
+    /// colour and its name, the one on screen marked. A click shows that tab
+    /// here (reusing the desktop tab already following it), `+` opens a tab in
+    /// the space and a `×` on hover closes it, both in the host.
+    pub(in crate::features) fn render_zterm_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut strip = h_flex().id("horizontal-tab-strip").gap(px(2.)).min_w_0();
+        let Some(space) = self.zterm_link.current_space() else {
+            return strip.into_any_element();
+        };
+        let active = self.zterm_shown_tab(space);
+        for tab in self.zterm_link.space_tabs(space, active) {
+            strip = strip.child(self.zterm_top_tab(space, tab, cx));
+        }
+        strip
+            .child(
+                div()
+                    .id("zterm-new-tab")
+                    .flex_none()
+                    .ml(px(2.))
+                    .size(rems(20. / 16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(rems(5. / 16.))
+                    .cursor_pointer()
+                    .text_color(ui::muted())
+                    .hover(|d| d.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(!self.popups_open(), |d| {
+                        d.tooltip(|window, cx| Tooltip::new("New tab in zterm").build(window, cx))
+                    })
+                    .child(Icon::new(IconName::Plus).xsmall())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.zterm_new_tab(space);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// One tab of the top strip: its agent's glyph in its state's colour, its
+    /// name and, on hover, the `×` that closes it in the host.
+    fn zterm_top_tab(
+        &self,
+        space: u64,
+        tab: zterm_link::SpaceTab<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let number = tab.tab;
+        let active = tab.active;
+        let r = tab.row.clone();
+        let (glyph, color) = mark(Some(&r));
+        let name: SharedString = pane_name(&r).to_string().into();
+        let tip: SharedString = format!("tab {number} · {name}").into();
+        h_flex()
+            .id(("zterm-top-tab", number))
+            .group("zterm-top-tab")
+            .relative()
+            .min_w_0()
+            .h(rems(view::TITLE_ITEM / 16.))
+            .pl(rems(10. / 16.))
+            .pr(rems(4. / 16.))
+            .gap(rems(7. / 16.))
+            .items_center()
+            .rounded(rems(8. / 16.))
+            .border_1()
+            .text_size(rems(12.5 / 16.))
+            .cursor_pointer()
+            .occlude()
+            .when(active, |d| {
+                d.bg(ui::popover_bg().opacity(0.92))
+                    .border_color(ui::border())
+                    .shadow_sm()
+                    .text_color(ui::fg())
+            })
+            .when(!active, |d| {
+                d.border_color(gpui_kit::transparent_black())
+                    .text_color(ui::muted())
+                    .hover(|s| s.bg(ui::surface_hover().opacity(0.6)).text_color(ui::fg()))
+            })
+            .when(!self.popups_open(), |d| {
+                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(glyph.map(|glyph| {
+                div()
+                    .flex_none()
+                    .text_size(rems(12. / 16.))
+                    .line_height(relative(1.))
+                    .text_color(color)
+                    .child(glyph.to_string())
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(rems(180. / 16.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+                    .child(name),
+            )
+            .child(
+                div()
+                    .id(("zterm-top-tab-close", number))
+                    .flex_none()
+                    .size(rems(1.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(rems(5. / 16.))
+                    .text_color(ui::faint())
+                    .invisible()
+                    .group_hover("zterm-top-tab", |s| s.visible())
+                    .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .child(Icon::new(IconName::X).xsmall())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.zterm_close_tab(space, number, window, cx);
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_zterm_pane(&r, window, cx);
+            }))
+            .into_any_element()
+    }
+
     // ---- the expanded sidebar -------------------------------------------
 
     /// The whole navigator as zterm's: spaces, their tabs and their panes.
@@ -639,6 +789,7 @@ impl Workspace {
     /// opens a pane: a Claude Code pane with a transcript opens as an agent tab
     /// following it, every other pane as the terminal attached to it.
     fn open_zterm_pane(&mut self, row: &PaneInfo, window: &mut Window, cx: &mut Context<Self>) {
+        self.zterm_link.select_space(row.space);
         let cwd = PathBuf::from(&row.cwd);
         let cwd = if cwd.is_dir() { cwd } else { self.root() };
         if chat_ready(row) {
@@ -783,6 +934,27 @@ impl Workspace {
         let cwd = self.root().display().to_string();
         self.zterm_link.create_space(&cwd);
         self.zterm_link.refresh_now();
+    }
+
+    /// Close tab `tab` of `space` in the host (every pane of it), and the
+    /// desktop panes showing them.
+    fn zterm_close_tab(
+        &mut self,
+        space: u64,
+        tab: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panes: Vec<u64> = self
+            .zterm_link
+            .rows()
+            .iter()
+            .filter(|row| row.space == space && row.tab == tab)
+            .map(|row| row.id)
+            .collect();
+        for pane in panes {
+            self.zterm_close(pane, window, cx);
+        }
     }
 
     /// Close pane `pane` in the host, and the desktop panes showing it.

@@ -65,6 +65,16 @@ fn rank(state: Option<&str>) -> u8 {
 /// The panes grouped as the rail draws them: (space, its name, (tab, panes)).
 pub type Groups<'a> = Vec<(u64, String, Vec<(u64, Vec<&'a PaneInfo>)>)>;
 
+/// One tab of a space as the top strip draws it.
+pub struct SpaceTab<'a> {
+    /// The host's tab number.
+    pub tab: u64,
+    /// The pane that speaks for the tab: its heaviest, like the rail.
+    pub row: &'a PaneInfo,
+    /// Whether the desktop is showing this tab.
+    pub active: bool,
+}
+
 /// What a thread reports back to the UI.
 enum Msg {
     Rows(Vec<PaneInfo>),
@@ -87,6 +97,8 @@ pub struct Link {
     pub terminals: HashMap<u64, crate::shared::pane::PaneId>,
     /// The spaces the rail shows open; the first one opens by itself.
     pub open: std::collections::HashSet<u64>,
+    /// The space the rail last chose: whose tabs the top strip shows.
+    pub selected: Option<u64>,
     /// The first read already chose the space to open.
     seeded: bool,
     rx: Option<Receiver<Msg>>,
@@ -202,6 +214,7 @@ impl Link {
                         && let Some(first) = self.rows.first()
                     {
                         self.open.insert(first.space);
+                        self.selected = Some(first.space);
                         self.seeded = true;
                     }
                     changed = true;
@@ -248,6 +261,47 @@ impl Link {
         if !self.open.remove(&space) {
             self.open.insert(space);
         }
+        self.selected = Some(space);
+    }
+
+    /// Make space `space` the one the rail and the top strip show.
+    pub fn select_space(&mut self, space: u64) {
+        self.selected = Some(space);
+    }
+
+    /// The space the top strip shows: the one the rail chose while it still
+    /// has panes, else the host's first one.
+    pub fn current_space(&self) -> Option<u64> {
+        if let Some(space) = self.selected
+            && self.rows.iter().any(|row| row.space == space)
+        {
+            return Some(space);
+        }
+        self.rows.first().map(|row| row.space)
+    }
+
+    /// The tabs of `space`, in the host's order, one per tab: the pane that
+    /// speaks for it, and whether it is the one on screen (`active`).
+    pub fn space_tabs(&self, space: u64, active: Option<u64>) -> Vec<SpaceTab<'_>> {
+        let mut numbers: Vec<u64> = self
+            .rows
+            .iter()
+            .filter(|row| row.space == space)
+            .map(|row| row.tab)
+            .collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        numbers
+            .into_iter()
+            .filter_map(|tab| {
+                let row = self.tab_row(space, tab)?;
+                Some(SpaceTab {
+                    tab,
+                    row,
+                    active: active == Some(tab),
+                })
+            })
+            .collect()
     }
 
     /// The row that speaks for space `space`: its own agent (a pane no other
@@ -433,6 +487,96 @@ mod tests {
         assert!(!link.space_open(3));
         link.toggle_space(3);
         assert!(link.space_open(3));
+    }
+
+    #[test]
+    fn a_space_shows_one_tab_per_tab_of_the_host() {
+        // A fake host, so the strip's tabs come from the pane host and not
+        // from a list written here.
+        struct FakeHost(Vec<&'static str>);
+        impl PaneHost for FakeHost {
+            fn kind(&self) -> &'static str {
+                "fake"
+            }
+            fn session(&self) -> &str {
+                "test"
+            }
+            fn list(&self) -> anyhow::Result<Vec<PaneInfo>> {
+                Ok(pane_host::parse_panes(&self.0.join("\n")))
+            }
+            fn events(&self, _: &[u64]) -> anyhow::Result<pane_host::EventStream> {
+                anyhow::bail!("a fake host has no events")
+            }
+            fn send(&self, _: u64, _: &str, _: bool) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn keys(&self, _: u64, _: &[&str]) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn answer(&self, _: u64, _: Option<&str>, _: Option<&str>) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn attach_command(&self, pane: u64) -> Vec<String> {
+                vec!["attach".to_string(), pane.to_string()]
+            }
+        }
+        let host = FakeHost(vec![
+            r#"{"pane":1,"space":2,"space_name":"gs","tab":1,"title":"dev","state":"idle"}"#,
+            r#"{"pane":2,"space":2,"space_name":"gs","tab":2,"agent":"claude","state":"working","title":"claude work"}"#,
+            r#"{"pane":3,"space":2,"space_name":"gs","tab":2,"agent":"pi","state":"ask","label":"fix tabs"}"#,
+            r#"{"pane":4,"space":2,"space_name":"gs","tab":3,"agent":"claude","state":"done","title":"zterm"}"#,
+            // Another space: not the chosen one's tabs.
+            r#"{"pane":5,"space":9,"space_name":"otro","tab":7,"agent":"claude","state":"working"}"#,
+        ]);
+        let link = Link {
+            rows: host.list().expect("the fake host's panes"),
+            ..Default::default()
+        };
+        let tabs = link.space_tabs(2, Some(2));
+        assert_eq!(
+            tabs.iter().map(|t| t.tab).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        // Each tab speaks through its heaviest pane, as the rail does.
+        assert_eq!(tabs[0].row.id, 1);
+        assert_eq!(tabs[1].row.id, 3);
+        assert_eq!(tabs[2].row.id, 4);
+        // Its name: the label, else the pane's title.
+        assert_eq!(pane_name(tabs[0].row), "dev");
+        assert_eq!(pane_name(tabs[1].row), "fix tabs");
+        assert_eq!(
+            agent_glyph(tabs[2].row.agent.as_deref().unwrap()),
+            '\u{2733}'
+        );
+        // The tab on screen is the one marked.
+        assert!(!tabs[0].active && tabs[1].active && !tabs[2].active);
+        assert!(link.space_tabs(9, None).iter().all(|tab| !tab.active));
+        assert!(link.space_tabs(4, None).is_empty());
+    }
+
+    #[test]
+    fn the_strip_follows_the_space_the_rail_chose() {
+        let mut link = Link {
+            rows: vec![
+                PaneInfo {
+                    id: 1,
+                    space: 1,
+                    ..Default::default()
+                },
+                PaneInfo {
+                    id: 2,
+                    space: 2,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(link.current_space(), Some(1));
+        link.select_space(2);
+        assert_eq!(link.current_space(), Some(2));
+        // A chosen space the host no longer has falls back to the first one.
+        link.selected = Some(7);
+        assert_eq!(link.current_space(), Some(1));
     }
 
     #[test]

@@ -208,7 +208,18 @@ instead (`app_profile::PATCHED_BUILD`).
    terminal as before. A follow tab is not restored on restart: `Pane.follow`
    makes `saved_pane` skip it, and the sidebar opens it again. `+` on a space
    runs the host's `create_tab(Some(N))`, the foot's `+` its `create_space`, and
-   a `×` (on hover in the folded rail) its `close(pane)`. While the host's
+   a `×` (on hover in the folded rail) its `close(pane)`. The horizontal tab
+   strip on top is zterm's own too: one tab per tab of the space the rail
+   chose, with its agent's glyph in its state's colour and its name (the
+   label, else the pane's title, else the space), and the one on screen
+   marked — the tab whose pane the desktop is showing. A click is
+   `open_zterm_pane` of that tab, so the desktop tab already following it
+   comes back instead of a second one; its `+` the host's
+   `create_tab(Some(N))` there, and a `×` on hover closes the tab with the
+   host's `close` on each of its panes. Choosing another space in the rail
+   changes the strip, and the same `list` and `events` keep both sides the
+   same; `Link::space_tabs` is the pick, with `selected`/`current_space`
+   saying whose tabs they are. While the host's
    session is there the navigator's search, activity row and new-agent tiles
    make no sense and are left out; without the host or without the session one
    line says so and nothing else — the workspace search stays for profiles
@@ -225,7 +236,9 @@ instead (`app_profile::PATCHED_BUILD`).
    default), `workspace/persistence.rs` (`saved_pane`), `session/mod.rs`
    (`ZtermFollow`, `set_zterm_follow`) and `session/lifecycle.rs` (the launch),
    `shared/pane.rs` (the kinds), `workspace/sidebars/mod.rs` (the labels),
-   `workspace/render.rs` (the action chain), `app/mod.rs` (the shortcut),
+   `workspace/render.rs` (the action chain), `workspace/view.rs`
+   (`render_tabs` hands the strip to the link in mirror mode), `app/mod.rs`
+   (the shortcut),
    `workspace/sidebars/accordion.rs` and `workspace/sidebars/compact.rs` (the
    first line of each navigator), `workspace/sidebars/parts.rs`
    (`sidebar_compact_button`'s visibility), `app/integration.rs` (the terminal
