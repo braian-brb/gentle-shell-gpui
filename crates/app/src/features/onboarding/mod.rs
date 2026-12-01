@@ -56,10 +56,12 @@ impl Probe {
     /// Onboarding opens by itself on a first run or when something required
     /// is missing.
     pub fn needs_onboarding(&self) -> bool {
-        // zanagsu: a claude profile has no Gentle Shell to set up, so a new
-        // data folder alone doesn't open the onboarding.
-        let first_run = self.first_run && crate::features::app_profile::pi_agent();
-        first_run || !required_ok(&self.checks)
+        // zanagsu: a claude profile has no Gentle Shell (nor its Node) to set
+        // up, so the onboarding never opens by itself there; ⌘K still has it.
+        if !crate::features::app_profile::pi_agent() {
+            return false;
+        }
+        self.first_run || !required_ok(&self.checks)
     }
 }
 
