@@ -1,0 +1,101 @@
+# Models the `claude` app profile offers in the composer's picker.
+#
+# Copy to `~/.config/gentle-shell-gpui/claude-direct-models.toml` (or point
+# `GSG_CLAUDE_MODELS` at it) and restart the tab. Without the file the built-in
+# list runs: Claude through your own subscription, and NaN through `nanq`.
+# Adding a model is one `[[provider.model]]` entry: no rebuild.
+#
+# Every model here is Claude Code. A provider with a `base_url` is Claude Code
+# pointed at another Anthropic-compatible endpoint (`ANTHROPIC_BASE_URL`), so
+# its tools, hooks, prompt, `CLAUDE.md` and skills are still Claude Code's.
+
+# The model a new tab starts with; defaults to the first one listed.
+default = "claude-sonnet-5-5"
+
+# ── Anthropic, on your subscription ────────────────────────────────────────
+# No base_url and no key: `claude`'s own login is the auth.
+[[provider]]
+id = "anthropic"
+name = "Anthropic"
+
+[[provider.model]]
+id = "claude-opus-5-5"
+name = "Claude Opus 5.5"
+context = 200000          # the window the app draws; tokens
+max_tokens = 32000        # the most one answer may take
+reasoning = true          # offers the effort slider
+
+[[provider.model]]
+id = "claude-fable-5-2"
+name = "Claude Fable 5.2"
+context = 200000
+
+[[provider.model]]
+id = "claude-sonnet-5-5"
+name = "Claude Sonnet 5.5"
+context = 200000
+
+[[provider.model]]
+id = "claude-haiku-5-5"
+name = "Claude Haiku 5.5"
+context = 1000000
+
+# Claude Code takes a `[1m]` suffix for the 1M-context tier.
+[[provider.model]]
+id = "claude-sonnet-5-5[1m]"
+name = "Claude Sonnet 5.5 (1M)"
+context = 1000000
+
+# ── NaN, inside Claude Code, through the local queue ───────────────────────
+# `base_url` is where `claude` sends `/v1/messages`; with `nanq` that is its
+# Anthropic endpoint (see nanq's README), which queues per model and applies
+# NaN's limits. `api_key` here is a placeholder: nanq uses its own NaN keys.
+[[provider]]
+id = "nan"
+name = "NaN"
+base_url = "http://127.0.0.1:7471"
+api_key = "nanq"
+# The model Claude Code's subagents and background tasks use, for every model
+# of this provider (each model may override it with its own `subagent_model`).
+subagent_model = "deepseek-v4-flash"
+
+[[provider.model]]
+id = "deepseek-v4-flash"
+name = "DeepSeek V4 Flash"
+context = 1000000
+
+[[provider.model]]
+id = "glm5.3"
+name = "GLM 5.3"
+context = 1000000
+
+[[provider.model]]
+id = "glm5.3-flash"
+name = "GLM 5.3 Flash"
+context = 1000000
+
+[[provider.model]]
+id = "kimi-k3.1-pro"
+name = "Kimi K3.1 Pro"
+context = 1000000
+
+[[provider.model]]
+id = "qwen3.8-max"
+name = "Qwen 3.8 Max"
+context = 1000000
+
+# ── Any other Anthropic-compatible endpoint ────────────────────────────────
+# The key never lives in a public file: here it comes from an environment
+# variable. `api_key_file = "~/.config/.../key"` (first line) also works, and
+# `api_key = "..."` is for a local proxy that needs no key.
+#
+# [[provider]]
+# id = "openrouter"
+# name = "OpenRouter"
+# base_url = "https://openrouter.ai/api/v1"
+# api_key_env = "OPENROUTER_API_KEY"
+#
+# [[provider.model]]
+# id = "anthropic/claude-sonnet-5-5"
+# name = "Claude Sonnet 5.5 (OpenRouter)"
+# context = 200000

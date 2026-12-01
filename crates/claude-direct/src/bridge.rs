@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 
 use crate::args::{self, Options};
+use crate::catalog;
 use crate::desktop::{self, Desktop};
 use crate::map::Translator;
 use crate::models;
@@ -153,9 +154,10 @@ impl Bridge {
             .unwrap_or_default();
         let permission_mode = args::permission_mode();
         let default_mode = permissions::wire_mode(&permission_mode).to_string();
+        // The extras come last on the command line, so their model wins.
+        let requested = args::model_in(&extra).unwrap_or_else(|| args::model(&options));
         Self {
-            // The extras come last on the command line, so their model wins.
-            model: args::model_in(&extra).unwrap_or_else(|| args::model(&options)),
+            model: catalog::catalog().resolve(&requested),
             thinking: "off".to_string(),
             default_mode,
             mode_dirty: false,
@@ -465,13 +467,11 @@ impl Bridge {
                 true,
             ),
             "set_model" => {
-                let model = command["modelId"]
-                    .as_str()
-                    .filter(|model| !model.is_empty())
-                    .unwrap_or(&self.model)
-                    .to_string();
+                let model = requested_model(command).unwrap_or_else(|| self.model.clone());
                 self.model = model;
-                // The running session keeps the model it started with.
+                // The running session keeps the model it started with, so
+                // the process goes; a change of backend included, since the
+                // next turn resumes this conversation against the new base URL.
                 self.restart();
                 self.respond(
                     out,
@@ -700,7 +700,11 @@ impl Bridge {
     fn spawn(&mut self) -> Result<()> {
         let program = args::program();
         let mut command = Command::new(&program);
-        self.context_window = models::context_window(&self.model);
+        let entry = catalog::catalog().entry(&self.model);
+        self.context_window = entry.context;
+        // A model that is not Claude's is Claude Code pointed at another
+        // Anthropic-compatible endpoint; its own login is left alone.
+        command.envs(entry.env());
         command.args([
             "-p",
             "--input-format",
@@ -712,7 +716,7 @@ impl Bridge {
             "--permission-mode",
             &self.permission_mode,
             "--model",
-            &self.model,
+            &entry.id,
         ]);
         if let Some(effort) = models::effort(&self.thinking) {
             command.args(["--effort", effort]);
@@ -876,5 +880,50 @@ impl Bridge {
             out,
             &json!({"id": id, "type": "response", "command": command, "success": false, "error": error}),
         )
+    }
+}
+
+/// The model a `set_model` command asks for, as `claude --model` takes it:
+/// the app sends `provider` and `modelId`, and either may carry the prefix.
+fn requested_model(command: &Value) -> Option<String> {
+    let id = command["modelId"].as_str().filter(|id| !id.is_empty())?;
+    let provider = command["provider"].as_str().unwrap_or_default();
+    let catalog = catalog::catalog();
+    let named = match (catalog.find(id), provider) {
+        (Some(_), _) | (None, "") => id.to_string(),
+        (None, provider) => format!("{provider}/{id}"),
+    };
+    Some(catalog.resolve(&named))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_switch_resolves_to_the_id_claude_takes() {
+        // The picker's groups are Anthropic and NaN: both spellings arrive.
+        let command =
+            json!({"type": "set_model", "provider": "Anthropic", "modelId": "claude-haiku-5-5"});
+        assert_eq!(
+            requested_model(&command).as_deref(),
+            Some("claude-haiku-5-5")
+        );
+        let command =
+            json!({"type": "set_model", "provider": "nan", "modelId": "deepseek-v4-flash"});
+        assert_eq!(
+            requested_model(&command).as_deref(),
+            Some("deepseek-v4-flash")
+        );
+        let command =
+            json!({"type": "set_model", "provider": "nan", "modelId": "nan/deepseek-v4-flash"});
+        assert_eq!(
+            requested_model(&command).as_deref(),
+            Some("deepseek-v4-flash")
+        );
+        // A model the catalog does not list is still Claude Code's to accept.
+        let command = json!({"type": "set_model", "provider": "acme", "modelId": "m-1"});
+        assert_eq!(requested_model(&command).as_deref(), Some("m-1"));
+        assert_eq!(requested_model(&json!({"type": "set_model"})), None);
     }
 }

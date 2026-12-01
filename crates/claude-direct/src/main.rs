@@ -7,6 +7,7 @@
 
 mod args;
 mod bridge;
+mod catalog;
 mod desktop;
 mod map;
 mod models;

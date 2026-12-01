@@ -1,52 +1,27 @@
 //! The models and thinking levels this bridge reports to the app.
+//!
+//! The model list has a module of its own (`catalog.rs`, fed by the user's
+//! config file); this only adds what the app asks for around it.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
-/// Models Claude Code is asked for, with the window this app shows.
-const MODELS: [(&str, &str, u64); 3] = [
-    ("claude-opus-5-5", "Claude Opus 5.5", 200_000),
-    ("claude-sonnet-5-5", "Claude Sonnet 5.5", 200_000),
-    ("claude-haiku-5-5", "Claude Haiku 5.5", 1_000_000),
-];
-
-pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
+/// The model a tab starts with when the app names none.
+pub fn default_model() -> String {
+    crate::catalog::default_model()
+}
 
 /// Every level the app may offer, lowest first.
 pub const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/// Pi's model object for `id`, named as given when the table doesn't know it.
+/// Pi's model object for `id`, with the backend it rides on.
 pub fn model_object(id: &str) -> Value {
-    let known = MODELS.iter().find(|(known, _, _)| *known == id);
-    let (name, window) = match known {
-        Some((_, name, window)) => (*name, *window),
-        None => (id, 200_000),
-    };
-    json!({
-        "id": id,
-        "name": name,
-        "api": "anthropic-messages",
-        "provider": "anthropic",
-        "baseUrl": "https://api.anthropic.com",
-        "reasoning": true,
-        "input": ["text", "image"],
-        "contextWindow": window,
-        "maxTokens": 32_000,
-        "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0}
-    })
+    crate::catalog::catalog().entry(id).object()
 }
 
-/// The context window this app shows for `id`.
-pub fn context_window(id: &str) -> u64 {
-    MODELS
-        .iter()
-        .find(|(known, _, _)| *known == id)
-        .map(|(_, _, window)| *window)
-        .unwrap_or(200_000)
-}
-
-/// Every model Claude Code can be asked for.
+/// Every model Claude Code can be asked for, grouped by provider as the file
+/// lists them.
 pub fn known_models() -> Vec<Value> {
-    MODELS.iter().map(|(id, _, _)| model_object(id)).collect()
+    crate::catalog::catalog().objects()
 }
 
 /// Claude Code's `--effort` for a Pi thinking level; `off` and `minimal`

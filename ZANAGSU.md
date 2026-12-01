@@ -169,6 +169,12 @@ instead (`app_profile::PATCHED_BUILD`).
    probe, no Gentle Shell / setup / provider checks). Test:
    `pi-rpc/tests/claude_direct_launch.rs` drives the real launch with a
    fake bridge.
+   Its model picker is the user's own file,
+   `~/.config/gentle-shell-gpui/claude-direct-models.toml` (example:
+   `zanagsu/claude-direct-models.example.toml`), so the tab offers Claude on
+   the subscription and NaN through `nanq` — still plain Claude Code, pointed
+   at an Anthropic-compatible `base_url`; adding a model is one entry, no
+   rebuild. `crates/claude-direct/README.md` has the shape.
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so

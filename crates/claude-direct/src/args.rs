@@ -3,8 +3,6 @@
 
 use std::path::PathBuf;
 
-use crate::models::DEFAULT_MODEL;
-
 /// What the app asked for at launch.
 #[derive(Debug, Default, Clone)]
 pub struct Options {
@@ -64,7 +62,7 @@ pub fn model(options: &Options) -> String {
         .clone()
         .or_else(|| std::env::var("GSG_CLAUDE_MODEL").ok())
         .filter(|model| !model.is_empty())
-        .unwrap_or_else(|| DEFAULT_MODEL.to_string())
+        .unwrap_or_else(crate::models::default_model)
 }
 
 /// The `--model` inside `GSG_CLAUDE_ARGS`, which Claude Code applies after the
@@ -136,6 +134,6 @@ mod tests {
         assert!(parse(["--version".to_string()]).version);
         let options = parse(["--something-new".to_string(), "--mode".into(), "rpc".into()]);
         assert_eq!(options.cwd, None);
-        assert_eq!(model(&options), crate::models::DEFAULT_MODEL);
+        assert_eq!(model(&options), crate::models::default_model());
     }
 }

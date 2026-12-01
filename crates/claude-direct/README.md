@@ -7,7 +7,8 @@ Code with no UI change.
 - `main.rs`: the app's launch arguments (`--mode rpc`, `--version`, folder) and the entry point.
 - `bridge.rs`: the RPC loop — commands, responses, events, and the `claude` process lifecycle.
 - `map.rs`: Claude Code `stream-json` records turned into Pi events, tested against `fixtures/`.
-- `models.rs`: the models and thinking levels reported to the app.
+- `catalog.rs`: the models the picker offers and the backend each one rides on, read from the user's file or the built-in list.
+- `models.rs`: what the app asks around them (the thinking levels and `--effort`).
 - `desktop.rs`: the `gentle-shell.desktop-rpc/v1` server — subagents and
   background jobs built from Claude Code's own task records.
 
@@ -18,6 +19,52 @@ Code with no UI change.
 --include-partial-messages`); the process stays alive between turns. After an
 abort or a `set_model`/`set_thinking_level` the process is dropped and the next
 turn comes back with `--resume <session id>`, so the conversation survives.
+
+## Models: one file, any Anthropic-compatible backend
+
+`get_available_models` reports whatever
+`~/.config/gentle-shell-gpui/claude-direct-models.toml` (or `GSG_CLAUDE_MODELS`)
+lists, grouped by the `provider` of each model, which is the header the picker
+draws: `Anthropic` and `NaN` by default. `zanagsu/claude-direct-models.example.toml`
+in this repo is the file to copy. Adding a model is one `[[provider.model]]`
+entry — no rebuild — and without the file the built-in list runs: Claude on the
+user's subscription (Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5, and the `[1m]`
+1M-context variant of each) plus NaN's models.
+
+```toml
+[[provider]]
+id = "nan"
+name = "NaN"
+base_url = "http://127.0.0.1:7471"   # `${ANTHROPIC_BASE_URL}`
+api_key = "nanq"                     # or api_key_env / api_key_file
+subagent_model = "deepseek-v4-flash" # CLAUDE_CODE_SUBAGENT_MODEL
+
+[[provider.model]]
+id = "deepseek-v4-flash"
+name = "DeepSeek V4 Flash"
+context = 1000000
+reasoning = true
+```
+
+A provider with a `base_url` is still plain Claude Code: the launch adds
+`ANTHROPIC_BASE_URL`, the token (`ANTHROPIC_AUTH_TOKEN`, with `ANTHROPIC_API_KEY`
+blanked so the subscription login does not win), and
+`ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL` plus
+`CLAUDE_CODE_SUBAGENT_MODEL` so subagents and background tasks use the same
+backend. Tools, hooks, prompt and `CLAUDE.md` stay Claude Code's; nothing of Pi
+is involved. Without a `base_url` no environment is set and `claude`'s own login
+is the auth.
+
+NaN has no Anthropic endpoint (its `/v1/messages` is 404), so `base_url` there
+points at `nanq`, the local queue, which translates Messages ⇄ OpenAI
+`chat/completions` and applies NaN's rpm and per-model limits.
+
+`set_model` keeps the conversation: the process is dropped and the next turn
+resumes the same Claude Code session (`--resume <id>`) against the new backend.
+Switching back and forth between Anthropic and NaN works because no thinking
+block is ever recorded for a non-Anthropic backend — `nanq` drops the upstream
+reasoning instead of translating it, since its signature only means something to
+Anthropic.
 
 ## The desktop channel: subagents and jobs
 
@@ -53,6 +100,7 @@ never sends them to Claude Code, so they work while a turn runs.
 | `GSG_CLAUDE_PERMISSION_MODE` | `--permission-mode` for every launch (default: the mode the app kept, else `bypassPermissions`). |
 | `GSG_CLAUDE_ARGS` | Extra arguments, split on whitespace (e.g. `--model claude-haiku-5-5`); its `--model` is the one reported to the app. |
 | `GSG_CLAUDE_MODEL` | Model when no `--model` was given. |
+| `GSG_CLAUDE_MODELS` | The models file (default `~/.config/gentle-shell-gpui/claude-direct-models.toml`). |
 
 ## Permissions: a tool that needs a yes
 
