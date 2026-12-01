@@ -117,6 +117,16 @@ instead (`app_profile::PATCHED_BUILD`).
    default, first arm of `abort`), `session/view.rs` (module, the tool
    screenshots, `user_bubble`'s `preview` param and its callers, the
    overlay after `render_pinned`). Images inside answers' Markdown: pending.
+12. **An inherited Engram decision is dropped** — an app started from one of
+   its own agents (a terminal running a session, `zanagsu/update.sh`, or a
+   relaunch script an agent wrote) inherits the Engram variables Shell set for
+   that child: `ENGRAM_STARTUP_POLICY`/`ENGRAM_STARTUP_NOTICE` plus a
+   deliberate `ENGRAM_URL` and `ENGRAM_BIN`, which the bundled launcher reads
+   as an explicit user selection, so it never probes the shared server and
+   disables memory with the "could not verify safe server reuse" notice. When
+   Shell's own decision variables are present, the launch drops those four
+   before anything reads them and the launcher verifies the server itself, as
+   on a desktop launch (`main.rs`: `drop_inherited_engram_selection`).
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so

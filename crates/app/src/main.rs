@@ -10,6 +10,34 @@ mod workspace_cli;
 use features::setup;
 use platform::instance;
 
+/// zanagsu: an app launched from one of its own agents (a terminal running a
+/// session, or a relaunch script an agent wrote) inherits the Engram decision
+/// Shell made for that child: the startup policy plus a deliberate
+/// `ENGRAM_URL` and `ENGRAM_BIN`. The bundled launcher reads those as an
+/// explicit user selection, so it never probes the shared server and disables
+/// memory with the "could not verify safe server reuse" notice. Shell's own
+/// variables are never the user's choice, so drop them; the launcher then
+/// verifies the server itself, exactly as on a desktop launch.
+fn drop_inherited_engram_selection() {
+    const SHELL_OWNED: [&str; 2] = ["ENGRAM_STARTUP_POLICY", "ENGRAM_STARTUP_NOTICE"];
+    if SHELL_OWNED
+        .iter()
+        .all(|key| std::env::var_os(key).is_none())
+    {
+        return;
+    }
+    // The selection Shell sets for that child, and the decision itself.
+    for key in [
+        "ENGRAM_BIN",
+        "ENGRAM_URL",
+        "ENGRAM_STARTUP_POLICY",
+        "ENGRAM_STARTUP_NOTICE",
+    ] {
+        // SAFETY: called first thing in `main`, before any other thread.
+        unsafe { std::env::remove_var(key) };
+    }
+}
+
 fn main() {
     // What the diagnostics' startup steps count from.
     shared::diagnostics::mark_launch();
@@ -26,6 +54,9 @@ fn main() {
         ),
         _ => {}
     }
+    // zanagsu: a launch from one of the app's own agents inherits the Engram
+    // decision it made for that child; drop it before anything reads it.
+    drop_inherited_engram_selection();
     // zanagsu: choose the app profile (data dir, agent, env) before anything reads them.
     features::app_profile::apply();
     // An explicit folder (or `--cwd`, which `gsd` passes) selects or creates
