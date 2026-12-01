@@ -52,6 +52,9 @@ pub struct ZtermFollow {
     pub host: String,
     pub pane: u64,
     pub session: String,
+    /// The profile shares the composer's draft with that pane's input box
+    /// (`share_draft`); off, the composer never types into the pane.
+    pub share_draft: bool,
 }
 
 /// After an Esc that closed something, how long further Esc presses only
@@ -185,6 +188,9 @@ pub struct SessionView {
     /// zanagsu: set before the backend starts to make this tab follow a zterm
     /// pane with the Claude bridge instead of running Pi.
     follow: Option<ZtermFollow>,
+    /// zanagsu: the composer's draft and the followed pane's input box as one
+    /// (patch 14), while the tab is on screen.
+    draft: view::DraftShare,
     /// This conversation is on screen with nothing over the window (the
     /// workspace says so): its web views may show.
     web_shown: bool,
@@ -354,6 +360,9 @@ impl SessionView {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
                     InputEvent::Change => {
+                        // zanagsu: what the person writes here is the draft of
+                        // the pane this tab follows (patch 14).
+                        this.draft_typed();
                         this.sync_tokens(window, cx);
                         this.blow_kiss(cx);
                         cx.notify();
@@ -456,6 +465,7 @@ impl SessionView {
             canvas: None,
             runs_on: None,
             follow: None,
+            draft: view::DraftShare::default(),
             web_shown: false,
             composer,
             composer_focused: false,
@@ -649,6 +659,8 @@ impl SessionView {
         if self.web_shown != shown {
             self.web_shown = shown;
             self.genui.set_obscured(!shown, cx);
+            // zanagsu: the draft is shared only while the tab is on screen.
+            self.draft_visibility(shown, cx);
             cx.notify();
         }
     }

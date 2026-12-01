@@ -116,6 +116,10 @@ pub struct AppProfile {
     /// zanagsu: the terminal that hosts the panes whose sidebar the app shows
     /// (patch 14), if any.
     pub pane_host: Option<PaneHostConfig>,
+    /// zanagsu: share the composer's draft with the input box of the Claude
+    /// Code pane a tab follows, in both directions (patch 14). Off unless a
+    /// profile asks for it: it types into that pane.
+    pub share_draft: bool,
 }
 
 /// zanagsu: which pane host to speak to, and its session
@@ -152,6 +156,8 @@ pub struct ProfileEntry {
     /// zanagsu: the old name of `pane_host` (a zterm session); still read, so
     /// an existing file keeps working.
     pub zterm_session: Option<String>,
+    /// zanagsu: `share_draft`, off when absent.
+    pub share_draft: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -203,6 +209,9 @@ fn builtin(name: &str, data: Option<&Path>) -> AppProfile {
             kind: "zterm".to_string(),
             session: "default".to_string(),
         }),
+        // The draft is shared with the pane a tab follows only when a profile
+        // asks for it: it types into that pane.
+        share_draft: false,
     }
 }
 
@@ -272,6 +281,9 @@ pub fn resolve(
                 kind: "zterm".to_string(),
                 session: session.to_string(),
             });
+        }
+        if let Some(share) = entry.share_draft {
+            profile.share_draft = share;
         }
         profile.env = entry.env.clone();
     }

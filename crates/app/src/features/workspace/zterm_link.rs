@@ -817,6 +817,9 @@ impl Workspace {
         }
         let session = self.zterm_link.session().unwrap_or("default").to_string();
         let host = self.zterm_link.kind().to_string();
+        // The profile decides, when the tab is opened, whether its composer
+        // shares its draft with the pane's input box.
+        let share_draft = app_profile::active().share_draft;
         let id = self.new_agent_pane(cwd, None, None, false, window, cx);
         if let Some(view) = self.panes.get(&id).and_then(|p| p.session.clone()) {
             view.update(cx, |view, cx| {
@@ -824,6 +827,7 @@ impl Workspace {
                     host,
                     pane: row.id,
                     session,
+                    share_draft,
                 });
                 // The pane's own name, from the first frame.
                 view.set_restored_title(Some(pane_name(row).to_string()));

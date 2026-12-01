@@ -208,6 +208,8 @@ impl SessionView {
         }
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
+        // zanagsu: the pane's box held this draft too, and it goes with it.
+        self.draft_sent();
         self.prompt_history.record(&text);
         let pasted = !std::mem::take(&mut self.pasted).is_empty();
         self.list.scroll_to_end();
@@ -440,6 +442,8 @@ impl SessionView {
         let text = format!("/{name}");
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
+        // zanagsu: the pane's box held this draft too, and it goes with it.
+        self.draft_sent();
         self.prompt_history.record(&text);
         self.pasted.clear();
         self.intercept(&text, cx);

@@ -10,11 +10,15 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Result, anyhow};
 
-use crate::{EventStream, PaneHost, PaneInfo, parse_panes};
+use crate::{EventStream, PaneHost, PaneInfo, draft_from_screen, parse_panes};
 
 pub const KIND: &str = "zterm";
 /// The session used when a profile names none.
 pub const DEFAULT_SESSION: &str = "default";
+/// How many times a draft is cleared before the push gives up: Claude Code's
+/// own key clears one row of a wrapped draft per press.
+const CLEAR_PRESSES: usize = 4;
+const CLEAR_ROUNDS: usize = 2;
 
 pub struct ZtermHost {
     bin: String,
@@ -66,6 +70,14 @@ impl ZtermHost {
             return Err(anyhow!("{said}"));
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    /// The draft in `pane`'s input box, with the read's own failure kept:
+    /// [`PaneHost::draft`] has no room for it.
+    fn screen_draft(&self, pane: u64) -> Result<Option<String>> {
+        let pane = pane.to_string();
+        let screen = self.output(&["read", pane.as_str(), "--visible"])?;
+        Ok(draft_from_screen(&screen))
     }
 }
 
@@ -146,6 +158,39 @@ impl PaneHost for ZtermHost {
             args.push(text);
         }
         self.output(&args).map(|_| ())
+    }
+
+    fn draft(&self, pane: u64) -> Option<String> {
+        self.screen_draft(pane).ok().flatten()
+    }
+
+    fn set_draft(&self, pane: u64, text: &str) -> Result<()> {
+        if self.screen_draft(pane)?.as_deref().unwrap_or_default() == text {
+            return Ok(());
+        }
+        let number = pane.to_string();
+        // Claude Code's own key for the box, a press per row of a wrapped
+        // draft. The box is read again after the presses, never assumed empty.
+        for _ in 0..CLEAR_ROUNDS {
+            let mut args = vec!["keys", number.as_str()];
+            for _ in 0..CLEAR_PRESSES {
+                args.push("ctrl+u");
+            }
+            self.output(&args)?;
+            if self.screen_draft(pane)?.is_none() {
+                break;
+            }
+        }
+        if self.screen_draft(pane)?.is_some() {
+            return Err(anyhow!(
+                "zterm pane {number} did not clear its draft; nothing was typed"
+            ));
+        }
+        // Typed into the box, not submitted: no Enter ever comes from here.
+        if !text.is_empty() {
+            self.send(pane, text, false)?;
+        }
+        Ok(())
     }
 
     fn attach_command(&self, pane: u64) -> Vec<String> {

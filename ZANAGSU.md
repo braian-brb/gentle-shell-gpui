@@ -201,7 +201,34 @@ instead (`app_profile::PATCHED_BUILD`).
    profile stays the one it was, and the tab gets no `--session` of its own.
    The bridge takes the history from the pane's transcript and streams the
    live turn as Pi RPC events, so the desktop draws it with its own chat:
-   bubbles, Thought, tool cards and dialogs, nothing hand-drawn. `⌘⇧U`
+   bubbles, Thought, tool cards and dialogs, nothing hand-drawn. Two record
+   kinds of that transcript are not the conversation: a `user` record another
+   part of Claude Code wrote (`origin.kind` other than `human` — a
+   `task-notification`, a peer) is never a bubble, it goes out as a message
+   with `role: "notice"` and the app draws it as the small system row every
+   other status line uses (`<summary>` only, in `crates/core/src/transcript.rs`);
+   a `queue-operation` (`enqueue`/`remove`/`dequeue`) is a prompt waiting
+   behind the turn, published as Pi's `queue_update` so the session's activity
+   line says `N queued` — the prompt's own `user` record arrives when Claude
+   Code really sends it, and nothing is drawn twice. A prompt the desktop
+   sends while the pane works is typed anyway (Claude Code queues typed input)
+   and answered `queued`, never refused.
+
+   The same follow tab serves `gentle-shell.desktop-rpc/v1` from those
+   transcripts, so the agents dock, the jobs chip and the counters follow the
+   pane as they follow a tab of their own: `get_commands` lists
+   `gentle:desktop`, a `/gentle:desktop <json>` prompt is answered locally
+   (never typed into the pane) with a `setWidget` on `gentle-desktop-rpc`, a
+   subagent is the `Agent`/`Task` tool call plus its own file
+   (`<session>/subagents/agent-<id>.jsonl` with its `.meta.json`, tailed like
+   the session's, for the thread), and a command sent to the background
+   (`Bash` with `run_in_background`) plus its `task-notification` is a job with
+   its status, exit code and output. `cancel_subagent`/`cancel_job` stay
+   unadvertised: Claude Code has none this bridge can reach, and
+   `get/set_permission_mode` are the pane's own, so a follow tab answers
+   `capabilities` without them (`desktop::follow_capabilities`).
+
+   `⌘⇧U`
    (`ctrl-shift-u`) toggles between that tab and the terminal attached to the
    pane (`zterm pane-attach PANE`, through the host's `attach_command`). Any
    other pane, or a claude pane whose transcript is not on disk yet, opens the
@@ -252,7 +279,9 @@ space, tab, title, cwd, agent, state, the Claude `transcript` and `session_id`,
 space name, label, branch, parent), `events(&[u64])` (a stream of `PaneEvent`s:
 `open`/`close`/`state`/`cwd`/`ready`, with the pane's info and, for an ask, its
 `Ask`; it ends when the host does and the caller opens another),
-`send(pane, text, submit)`, `keys(pane, keys)`, `answer(pane, choice, text)`
+`send(pane, text, submit)`, `keys(pane, keys)`, `answer(pane, choice, text)`,
+`draft(pane)` (the text of the pane agent's own input box, `None` when the host
+cannot read it) and `set_draft(pane, text)` (put it there, never submit)
 (optionally `attach_command`; optionally `create_tab`, `create_space` and
 `close`, whose defaults are the `pane_host::unsupported` error). A host's
 events must carry the pane's Claude transcript path and session id: that is what
@@ -262,6 +291,17 @@ bridge for a follow tab is launched as `gsg-claude-direct --mode rpc --host
 zterm --host-session <S> --follow-pane <N>`, so it speaks the same interface
 and knows nothing of zterm's CLI.
 
+The shared draft has the pane's box as its only source of truth:
+`draft(pane)` reads the screen (`zterm read PANE --visible`) and keeps the
+`›`/`> ` line(s) between the box's rules, and `set_draft` clears the box the
+way Claude Code does and types without Enter; a screen it cannot recognize is
+`None`, never a guess. The desktop's half
+(`features/session/view/draft.rs`) reads every 500 ms while the tab is the one
+on screen and types what the person wrote in its composer after a 400 ms
+pause, the person's keystrokes always winning over a read. It is off unless
+the profile asks for it (`share_draft: true`): it types into a pane the person
+may be using.
+
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so
 upstream's own additions rarely touch the same lines. `panes.rs` has three
@@ -269,9 +309,11 @@ startup-tab hooks (a split with no focused pane too).
 
 ## Pending
 
-- A follow tab shows the pane's own turn only: subagent panels (each
-  `<session>/subagents/*.jsonl`) are not shown, and an `AskUserQuestion`
-  with several questions shows only the first one.
+- A follow tab reads a subagent through `<session>/subagents/agent-<id>.jsonl`
+  plus its `.meta.json` (the 2.1.333 layout): a subagent without that meta is
+  not listed, and one that never says `finished` keeps its `running` status
+  unless a `task-notification` arrives. An `AskUserQuestion` with several
+  questions still shows only the first one.
 - Only zterm is a pane host. The interface is ready (`crates/pane-host`);
   tmux and wezterm have no implementation yet.
 - With a profile's own data folder upstream treats the app as an isolated

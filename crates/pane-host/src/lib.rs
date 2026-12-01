@@ -110,6 +110,19 @@ pub trait PaneHost: Send + Sync {
     /// an option, or `text` for an `input` ask (which takes no choice).
     fn answer(&self, pane: u64, choice: Option<&str>, text: Option<&str>) -> Result<()>;
 
+    /// The draft in the agent's input box in `pane`, as the host shows it:
+    /// Claude Code's `›` line and the rows it wraps onto. `None` when the
+    /// pane has no box in view (another screen, a dialog) or the box is empty.
+    fn draft(&self, _pane: u64) -> Option<String> {
+        None
+    }
+
+    /// Put `text` in the agent's input box in `pane`, never submitting it:
+    /// the box is emptied first, with the agent's own key.
+    fn set_draft(&self, _pane: u64, _text: &str) -> Result<()> {
+        Err(unsupported(self.kind(), "setting a draft"))
+    }
+
     /// The argv a terminal runs to show `pane` here.
     fn attach_command(&self, pane: u64) -> Vec<String>;
 
@@ -127,6 +140,86 @@ pub trait PaneHost: Send + Sync {
     fn close(&self, _pane: u64) -> Result<()> {
         Err(unsupported(self.kind(), "closing a pane"))
     }
+}
+
+/// The rule Claude Code draws its input box with.
+const RULE: char = '\u{2500}';
+/// How many columns the box leaves unused on the right of a wrapped row.
+const BOX_SLACK: usize = 4;
+/// The two columns a box's wrapped and continued rows keep as padding.
+const BOX_PAD: &str = "  ";
+
+/// Claude Code's input box at the bottom of a pane's screen: the draft its
+/// `›`/`>` prompt line holds, wrapped rows joined back into their line.
+///
+/// The box is a rule, its prompt line, the rows the draft wraps onto and, at
+/// the bottom, its own footer (or a closing rule); the last prompt line on the
+/// screen is the box's. A screen that is not the box (a dialog, the welcome)
+/// and an empty box have no draft.
+///
+/// ```text
+/// ─ ✿ waiting for input ────────────────────────────────────────
+///
+/// › fix the parser, then run the tests
+///   of the pane host
+///  zanagsu-follow-native ±1 │ AUTO            claude-opus-5-5 · medium
+/// ```
+pub fn draft_from_screen(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    // The box's prompt line is the last one on screen.
+    let marker = lines.iter().rposition(|line| prompt_text(line).is_some())?;
+    // It sits under the box's rule (a blank line may come between the two).
+    let above = marker.checked_sub(1)?;
+    let rule = if is_rule(lines[above]) {
+        above
+    } else if above > 0 && is_blank(lines[above]) && is_rule(lines[above - 1]) {
+        above - 1
+    } else {
+        return None;
+    };
+    let width = lines[rule].chars().count();
+    let full = |line: &str| line.chars().count() + BOX_SLACK >= width;
+    // The prompt line and the rows under it that belong to the box.
+    let mut rows: Vec<(&str, bool)> = vec![(prompt_text(lines[marker])?, full(lines[marker]))];
+    for line in &lines[marker + 1..] {
+        let Some(row) = line.strip_prefix(BOX_PAD) else {
+            break;
+        };
+        rows.push((row, full(line)));
+    }
+    let mut draft = String::new();
+    let mut wrapped = false;
+    for (ix, (row, row_full)) in rows.iter().enumerate() {
+        // A full row continues on the next one; any other break is the
+        // person's own.
+        if ix > 0 && !wrapped {
+            draft.push('\n');
+        }
+        draft.push_str(row.trim_end());
+        wrapped = *row_full && !row.trim().is_empty();
+    }
+    let draft = draft.trim_end();
+    (!draft.trim().is_empty()).then(|| draft.to_string())
+}
+
+/// A prompt line's text: the marker at the line's start, and the space after
+/// it. Claude Code's dialogs pick their options with another glyph (`❯`), so
+/// only the box's own markers count.
+fn prompt_text(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix(['\u{203a}', '>'])?;
+    Some(rest.strip_prefix([' ', '\u{a0}']).unwrap_or(rest))
+}
+
+/// A rule of the box: a line drawn with `─`, a badge or a hint sitting in it
+/// (`─ ✿ waiting for input ────`) or a plain one.
+fn is_rule(line: &str) -> bool {
+    let line = line.trim_end();
+    let rules = line.chars().filter(|c| *c == RULE).count();
+    rules >= 10 && rules * 2 >= line.chars().count()
+}
+
+fn is_blank(line: &str) -> bool {
+    line.trim().is_empty()
 }
 
 /// The error of a host that cannot do something: a caller shows it, never
@@ -318,5 +411,96 @@ mod tests {
     fn an_unknown_host_is_an_error_not_a_silence() {
         assert!(from_config("tmux", "x").is_err());
         assert_eq!(from_config("zterm", "x").unwrap().kind(), "zterm");
+    }
+
+    /// A capture of Claude Code 2.1.334's bottom screen (a 200-column pane):
+    /// the box's rule with its badge, the prompt line and the rows the draft
+    /// wraps onto, and the session's footer. `zterm read --visible` trims a
+    /// row's right edge, so a wrapped row ends where the box does.
+    const WRAPPED: &str = concat!(
+        "● Autocompact unchanged for Opus 5.5 · /autocompact auto to use 400k\n\n",
+        "─ ✿ waiting for input ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n",
+        "\n",
+        "›\u{a0}word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word\n",
+        "  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word\n",
+        "  word word word word word word word word word word word word word word word word word word word word word word\n",
+        " zanagsu-follow-native ±1 │ AUTO                                                                                                 claude-opus-5-5 · medium │ $0.000 │ 5h ▱▱▱▱▱▱▱▱ 5% · week ▰▱▱▱▱▱▱▱ 17%\n"
+    );
+
+    /// The same pane, after Esc Esc: the box's prompt line carries nothing but
+    /// the `›` and the box's own space.
+    const EMPTY: &str = concat!(
+        "\n",
+        "─ ✿ waiting for input ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n",
+        "\n",
+        "›\u{a0}\n",
+        " zanagsu-follow-native ±1 │ AUTO                                                                                                 claude-opus-5-5 · medium │ $0.000 │ 5h ▱▱▱▱▱▱▱▱ 5% · week ▰▱▱▱▱▱▱▱ 17%\n",
+        "\n"
+    );
+
+    /// The box an older Claude Code draws: the rule over the draft, the rule
+    /// that closes it, and the `? for shortcuts` hint under the box. This
+    /// draft is one the person broke: no row fills the box.
+    const MULTILINE: &str = concat!(
+        "● Fixed the parser.\n",
+        "\n",
+        "────────────────────────────────────────────────────────────\n",
+        "› apply this to the pane host:\n",
+        "  fn draft(&self) -> Option<String> {\n",
+        "      self.read()?\n",
+        "  }\n",
+        "────────────────────────────────────────────────────────────\n",
+        "  ? for shortcuts\n"
+    );
+
+    /// Claude Code's own trust dialog: a rule, then options picked with `❯`.
+    const DIALOG: &str = concat!(
+        "\n",
+        "────────────────────\n",
+        " Accessing workspace:\n",
+        "\n",
+        " /tmp/gsg-draft\n",
+        "\n",
+        " Quick safety check: is this a project you trust?\n",
+        "\n",
+        " ❯ No, exit\n",
+        "   Yes, I trust this folder\n",
+        "\n",
+        " Enter to confirm · Esc to cancel\n"
+    );
+
+    #[test]
+    fn a_wrapped_draft_comes_back_as_the_one_line_it_is() {
+        let draft = draft_from_screen(WRAPPED).expect("the box's draft");
+        assert!(draft.starts_with("word word"), "{draft:?}");
+        assert!(draft.ends_with("word"), "{draft:?}");
+        assert!(
+            !draft.contains('\n'),
+            "its wrapped rows are one line: {draft:?}"
+        );
+        assert!(
+            !draft.starts_with('\u{a0}'),
+            "the box's own space is no text"
+        );
+        assert_eq!(draft.matches("word").count(), 100, "{draft:?}");
+        // The empty box under the same rules holds nothing.
+        assert_eq!(draft_from_screen(EMPTY), None);
+    }
+
+    #[test]
+    fn the_lines_of_a_draft_are_kept_as_the_person_broke_them() {
+        assert_eq!(
+            draft_from_screen(MULTILINE).as_deref(),
+            Some(
+                "apply this to the pane host:\nfn draft(&self) -> Option<String> {\n    self.read()?\n}"
+            )
+        );
+    }
+
+    #[test]
+    fn a_screen_that_is_not_the_box_has_no_draft() {
+        assert_eq!(draft_from_screen(DIALOG), None);
+        assert_eq!(draft_from_screen("hello\nworld\n"), None);
+        assert_eq!(draft_from_screen(""), None);
     }
 }

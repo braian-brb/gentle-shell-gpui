@@ -1,0 +1,314 @@
+//! zanagsu: the composer's draft and the input box of the Claude Code pane a
+//! tab follows, as one (ZANAGSU.md, patch 14).
+//!
+//! While the tab is on screen, that pane's box is read every [`READ_EVERY`]
+//! and shown in the composer, and what the person writes in the composer is
+//! typed into the box once they stop for [`TYPING_PAUSE`]. Both run on threads
+//! of their own: `zterm read`, `keys` and `send` are processes, and a slow one
+//! must not hold a frame. Nothing is ever submitted from here — the push types
+//! into the box, it never presses Enter.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::input::Position;
+use gpui_kit::*;
+use pane_host::PaneHost;
+
+use super::SessionView;
+use crate::features::session::ZtermFollow;
+
+/// How often the pane's box is read while the tab is on screen.
+const READ_EVERY: Duration = Duration::from_millis(500);
+/// How long the typing here has to pause before it is typed in the pane.
+const TYPING_PAUSE: Duration = Duration::from_millis(400);
+/// How long after that a read is still the person's own: a read asked for
+/// while they were typing says nothing about the box any more.
+const READ_GRACE: Duration = Duration::from_millis(300);
+/// The step the window applies what the threads reported at.
+const TICK: Duration = Duration::from_millis(120);
+/// A box showing a long paste shows this, not the text it holds.
+const PASTE_TOKEN: &str = "[Pasted text #";
+
+/// What the share's threads report to the window.
+enum Msg {
+    /// The pane's box, under the push count it was read with.
+    Read(Option<String>, u64),
+    /// A push landed: reads asked for before it are stale.
+    Pushed,
+}
+
+/// The composer's draft and the followed pane's input box as one.
+#[derive(Default)]
+pub(in crate::features::session) struct DraftShare {
+    /// The box as this side last saw it: what the composer shows, or what was
+    /// pushed into it.
+    known: Option<String>,
+    /// When the person last touched the composer by hand.
+    typed_at: Option<Instant>,
+    /// A push is on its way to the pane.
+    pushing: bool,
+    /// Counts the pushes: a read asked for before the last one is stale.
+    epoch: Arc<AtomicU64>,
+    /// What the threads report.
+    rx: Option<Receiver<Msg>>,
+    /// What the push thread types into the pane.
+    pushes: Option<Sender<String>>,
+    /// Applies the above while the tab is on screen.
+    task: Option<Task<()>>,
+    /// The pane this share speaks to.
+    pane: Option<u64>,
+}
+
+impl DraftShare {
+    /// The person is typing here: their text wins over any read.
+    fn typing(&self) -> bool {
+        self.typed_at
+            .is_some_and(|at| at.elapsed() < TYPING_PAUSE + READ_GRACE)
+    }
+}
+
+impl SessionView {
+    /// The tab came on screen, or left it: the draft is shared with the pane
+    /// this tab follows only while it is the one shown.
+    pub(in crate::features::session) fn draft_visibility(
+        &mut self,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !shown {
+            self.draft_stop();
+            return;
+        }
+        let Some(follow) = self.follow.clone().filter(|follow| follow.share_draft) else {
+            return;
+        };
+        if self.draft.pane.is_some() {
+            return;
+        }
+        // What the threads report is applied with the window at hand.
+        self.in_window(cx, move |this, window, cx| {
+            this.draft_start(&follow, window, cx);
+        });
+    }
+
+    /// Read and push the draft of `follow.pane` until the tab leaves the
+    /// screen or the tab stops following it.
+    fn draft_start(&mut self, follow: &ZtermFollow, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.web_shown || self.draft.pane.is_some() {
+            return;
+        }
+        let Ok(host) = pane_host::from_config(&follow.host, &follow.session) else {
+            return;
+        };
+        let host: Arc<dyn PaneHost> = Arc::from(host);
+        let pane = follow.pane;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (pushes, push_rx) = std::sync::mpsc::channel::<String>();
+        self.draft.rx = Some(rx);
+        self.draft.pushes = Some(pushes);
+        self.draft.pane = Some(pane);
+        self.draft.epoch = Arc::new(AtomicU64::new(0));
+        let epoch = self.draft.epoch.clone();
+        // The reads.
+        let reads = tx.clone();
+        let reader = host.clone();
+        let read_epoch = epoch.clone();
+        std::thread::spawn(move || {
+            loop {
+                let seen = read_epoch.load(Ordering::SeqCst);
+                let draft = reader.draft(pane);
+                if reads.send(Msg::Read(draft, seen)).is_err() {
+                    return;
+                }
+                std::thread::sleep(READ_EVERY);
+            }
+        });
+        // The pushes, one at a time and in order: the box is emptied with
+        // Claude Code's own key and the text is typed in, never submitted.
+        std::thread::spawn(move || {
+            while let Ok(text) = push_rx.recv() {
+                let _ = host.set_draft(pane, &text);
+                epoch.fetch_add(1, Ordering::SeqCst);
+                if tx.send(Msg::Pushed).is_err() {
+                    return;
+                }
+            }
+        });
+        self.draft.task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let Ok(open) = this.update_in(cx, |this, window, cx| this.draft_tick(window, cx))
+                else {
+                    break;
+                };
+                if !open {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Stop sharing: the tab left the screen, or the pane is gone. The task and
+    /// the threads go with it.
+    fn draft_stop(&mut self) {
+        self.draft = DraftShare::default();
+    }
+
+    /// The same, from inside the task that applies the share: dropping that
+    /// task there would cancel it while it runs, so `draft_tick`'s `false` ends
+    /// the loop instead and only the task handle stays.
+    fn draft_end(&mut self) {
+        self.draft = DraftShare {
+            task: self.draft.task.take(),
+            ..DraftShare::default()
+        };
+    }
+
+    /// Apply what the share's threads reported; `false` when the share ended.
+    fn draft_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pane) = self.draft.pane else {
+            return false;
+        };
+        if !self.web_shown || self.follow.as_ref().map(|follow| follow.pane) != Some(pane) {
+            self.draft_end();
+            return false;
+        }
+        let mut reads: Vec<(Option<String>, u64)> = Vec::new();
+        let mut pushed = false;
+        let mut open = true;
+        if let Some(rx) = self.draft.rx.as_ref() {
+            loop {
+                match rx.try_recv() {
+                    Ok(Msg::Read(draft, seen)) => reads.push((draft, seen)),
+                    Ok(Msg::Pushed) => pushed = true,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        open = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if pushed {
+            self.draft.pushing = false;
+        }
+        // The newest read no push has made stale.
+        let epoch = self.draft.epoch.load(Ordering::SeqCst);
+        if let Some((draft, _)) = reads
+            .into_iter()
+            .filter(|(_, seen)| *seen >= epoch)
+            .next_back()
+        {
+            self.draft_apply(draft, window, cx);
+        }
+        self.draft_push(cx);
+        if !open {
+            self.draft_end();
+        }
+        open
+    }
+
+    /// Show the pane's box here: never over what the person is typing, and
+    /// never over their text with a read a push has made stale.
+    fn draft_apply(&mut self, draft: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.pushing || self.draft.typing() {
+            return;
+        }
+        let composer = self.composer.read(cx).value().to_string();
+        match draft {
+            Some(text) => {
+                if self.draft.known.as_deref() == Some(text.as_str()) {
+                    return;
+                }
+                self.draft.known = Some(text.clone());
+                // A box holding a long paste shows its token, not its text.
+                if composer != text && !text.starts_with(PASTE_TOKEN) {
+                    self.set_composer(&text, window, cx);
+                }
+            }
+            // An empty box, or a screen this side cannot read as a box. The box
+            // was emptied (a prompt went out) only when the composer still
+            // shows exactly what it held: then nothing of the person's is lost.
+            None => {
+                let Some(known) = self.draft.known.take() else {
+                    return;
+                };
+                if !known.is_empty() && composer == known {
+                    self.set_composer("", window, cx);
+                }
+            }
+        }
+    }
+
+    /// Type what the person wrote here into the pane, once they stopped.
+    fn draft_push(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.draft.typed_at else {
+            return;
+        };
+        if at.elapsed() < TYPING_PAUSE || self.draft.pushing {
+            return;
+        }
+        self.draft.typed_at = None;
+        let text = self.composer.read(cx).value().to_string();
+        // The box already holds it: there is nothing to type.
+        if self.draft.known.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        self.draft_push_text(text);
+    }
+
+    /// Hand `text` to the thread that types it into the pane's box.
+    fn draft_push_text(&mut self, text: String) {
+        if self.draft.pushes.is_none() {
+            return;
+        }
+        self.draft.known = Some(text.clone());
+        self.draft.pushing = true;
+        let sent = self
+            .draft
+            .pushes
+            .as_ref()
+            .is_some_and(|pushes| pushes.send(text).is_ok());
+        if !sent {
+            self.draft_stop();
+        }
+    }
+
+    /// Put `text` in the composer as the pane's draft. The input reports no
+    /// change for this, so it never turns into a push of its own.
+    fn set_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let row = text.lines().count().max(1) as u32 - 1;
+        let column = text
+            .lines()
+            .last()
+            .map_or(0, |line| line.chars().map(char::len_utf16).sum::<usize>())
+            as u32;
+        let text = text.to_string();
+        self.composer.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_cursor_position(Position::new(row, column), window, cx);
+        });
+        cx.notify();
+    }
+
+    /// The person touched the composer by hand: the pane gets their text when
+    /// they stop, and no read may replace it meanwhile.
+    pub(in crate::features::session) fn draft_typed(&mut self) {
+        if self.draft.pane.is_some() {
+            self.draft.typed_at = Some(Instant::now());
+        }
+    }
+
+    /// A prompt left from here: the pane's box held the same draft, and it
+    /// goes with it (a key, never Enter).
+    pub(in crate::features::session) fn draft_sent(&mut self) {
+        if self.draft.pushes.is_none() || self.draft.known.as_deref().is_none_or(str::is_empty) {
+            return;
+        }
+        self.draft.typed_at = None;
+        self.draft_push_text(String::new());
+    }
+}

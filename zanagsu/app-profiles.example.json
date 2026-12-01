@@ -3,13 +3,14 @@
   "default": "zanagsu",
   "profiles": {
     "zanagsu": {
-      "//": "data_dir: \"\" = upstream's folder; startup_tab: terminal | agent | claude; frame: flat (edge to edge, like zterm) | cards (upstream); agent_command: a name on the PATH or a path (gentle-shell = upstream); agent_kind: pi (default) | claude (skips Pi's launch arguments and checks); pane_host: { kind: zterm, session: default } shows that terminal's panes (the old \"zterm_session\": \"default\" still works).",
+      "//": "data_dir: \"\" = upstream's folder; startup_tab: terminal | agent | claude; frame: flat (edge to edge, like zterm) | cards (upstream); agent_command: a name on the PATH or a path (gentle-shell = upstream); agent_kind: pi (default) | claude (skips Pi's launch arguments and checks); pane_host: { kind: zterm, session: default } shows that terminal's panes (the old \"zterm_session\": \"default\" still works); share_draft: true shares the composer's draft with the input box of the Claude Code pane a tab follows (types into that pane; off when absent).",
       "data_dir": "~/.local/share/gentle-shell-gpui-zanagsu",
       "agent_command": "gentle-shell",
       "startup_tab": "terminal",
       "frame": "flat",
       "env": {},
-      "pane_host": { "kind": "zterm", "session": "default" }
+      "pane_host": { "kind": "zterm", "session": "default" },
+      "share_draft": true
     },
     "claude": {
       "//": "The app talking to Claude Code itself, through the gsg-claude-direct bridge (zanagsu/update.sh builds it from crates/claude-direct).",

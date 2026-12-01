@@ -29,6 +29,7 @@ mod activity;
 mod cards;
 mod composer;
 mod dialogs;
+mod draft; // zanagsu: the draft shared with the followed pane
 mod effort;
 mod history_picker;
 mod image_preview; // zanagsu: image preview
@@ -47,6 +48,7 @@ mod transcript_list;
 
 pub(super) use activity::parse_rate_limit;
 pub(super) use cards::markdown_custom;
+pub(super) use draft::DraftShare;
 use live::{ConfirmedSkill, Span, TICK, label_stamp, ticker_needed, track};
 pub(super) use live::{Live, RateLimit};
 pub(super) use path_menu::PathMenu;
