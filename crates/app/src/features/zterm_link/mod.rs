@@ -16,8 +16,21 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-/// The program the link shells out to.
-pub const BIN: &str = "zterm";
+/// The program the link shells out to: `$ZTERM_BIN`, else `~/.local/bin/zterm`
+/// (an app started from the compositor has no `~/.local/bin` on its PATH),
+/// else `zterm` on the PATH.
+pub fn bin() -> String {
+    if let Some(bin) = std::env::var_os("ZTERM_BIN").filter(|b| !b.is_empty()) {
+        return bin.to_string_lossy().into_owned();
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let local = std::path::Path::new(&home).join(".local/bin/zterm");
+        if local.is_file() {
+            return local.to_string_lossy().into_owned();
+        }
+    }
+    "zterm".to_string()
+}
 /// The session used when a profile names none.
 pub const DEFAULT_SESSION: &str = "default";
 
@@ -135,7 +148,7 @@ impl Link {
             // A zterm that goes away (or the session's socket) must not spin.
             let mut backoff = Duration::from_millis(200);
             loop {
-                let child = std::process::Command::new(BIN)
+                let child = std::process::Command::new(bin())
                     .args(["events", "--agents", "--session", &events_session])
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::null())
@@ -269,7 +282,7 @@ pub fn parse_event(line: &str) -> Option<(u64, String)> {
 
 /// `zterm ls --session S`, parsed. The error is the line to show.
 fn list(session: &str) -> Result<Vec<Row>, String> {
-    let out = std::process::Command::new(BIN)
+    let out = std::process::Command::new(bin())
         .args(["ls", "--session", session])
         .stderr(std::process::Stdio::null())
         .output()
@@ -291,7 +304,7 @@ pub fn command(session: &str, args: &[String]) {
         all.push(session.to_string());
     }
     std::thread::spawn(move || {
-        let _ = std::process::Command::new(BIN)
+        let _ = std::process::Command::new(bin())
             .args(&all)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -301,7 +314,7 @@ pub fn command(session: &str, args: &[String]) {
 
 /// The argv of the desktop terminal that shows pane `pane`.
 pub fn attach_argv(session: &str, pane: u64) -> Vec<String> {
-    let mut argv = vec![BIN.to_string(), "pane-attach".to_string(), pane.to_string()];
+    let mut argv = vec![bin(), "pane-attach".to_string(), pane.to_string()];
     if session != DEFAULT_SESSION {
         argv.push("--session".to_string());
         argv.push(session.to_string());
@@ -383,10 +396,11 @@ mod tests {
 
     #[test]
     fn the_attach_argv_names_the_pane() {
-        assert_eq!(attach_argv("default", 12), ["zterm", "pane-attach", "12"]);
+        assert!(attach_argv("default", 12)[0].ends_with("zterm"));
+        assert_eq!(attach_argv("default", 12)[1..], ["pane-attach", "12"]);
         assert_eq!(
-            attach_argv("otra", 12),
-            ["zterm", "pane-attach", "12", "--session", "otra"]
+            attach_argv("otra", 12)[1..],
+            ["pane-attach", "12", "--session", "otra"]
         );
     }
 }
