@@ -639,6 +639,33 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// The `get_commands` answer: the one slash command the app's gate reads
+/// before it opens this channel at all. Claude Code's own slash commands are
+/// the pane's, never this channel's.
+pub fn commands() -> Value {
+    json!({"commands": [{
+        "name": "gentle:desktop",
+        "description": "Gentle Desktop RPC channel",
+        "source": "builtin",
+    }]})
+}
+
+/// The `capabilities` answer for a tab that follows a pane's session: the
+/// permission mode is Claude Code's own, so the two methods that read and
+/// write it are not advertised and the app's picker keeps its own path.
+pub fn follow_capabilities() -> Value {
+    let mut capabilities = Desktop::capabilities();
+    if let Some(methods) = capabilities["methods"].as_array_mut() {
+        methods.retain(|method| {
+            !matches!(
+                method.as_str(),
+                Some("get_permission_mode" | "set_permission_mode")
+            )
+        });
+    }
+    capabilities
+}
+
 /// Whether a prompt is a Desktop request this module answers.
 pub fn is_request(message: &str) -> bool {
     message.starts_with(PROMPT_COMMAND)

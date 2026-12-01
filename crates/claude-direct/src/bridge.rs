@@ -407,17 +407,7 @@ impl Bridge {
             ),
             // `gentle:desktop` is what the app's gate reads to open the
             // Desktop channel; Claude Code's own slash commands are not listed.
-            "get_commands" => self.respond(
-                out,
-                id,
-                "get_commands",
-                json!({"commands": [{
-                    "name": "gentle:desktop",
-                    "description": "Gentle Desktop RPC channel",
-                    "source": "builtin",
-                }]}),
-                true,
-            ),
+            "get_commands" => self.respond(out, id, "get_commands", desktop::commands(), true),
             "get_available_models" => self.respond(
                 out,
                 id,

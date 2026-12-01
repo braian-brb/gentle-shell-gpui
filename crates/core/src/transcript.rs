@@ -546,6 +546,7 @@ impl Transcript {
                     }
                 }
                 Some("custom") => self.push_custom(message),
+                Some("notice") => self.notice_message(message),
                 Some("bashExecution") => self.items.push(Item::Shell {
                     command: str_field(message, "command"),
                     output: str_field(message, "output"),
@@ -623,6 +624,10 @@ impl Transcript {
             self.push_custom(message);
             return;
         }
+        if message["role"] == "notice" {
+            self.notice_message(message);
+            return;
+        }
         if message["role"] != "assistant" {
             return;
         }
@@ -652,6 +657,19 @@ impl Transcript {
         if let Some(usage) = parse_usage(&message["usage"]) {
             self.last_usage = Some(usage);
         }
+    }
+
+    /// A bridge's own one-line status — a followed Claude Code session's
+    /// `task-notification`, say — arrives as a message with `role: "notice"`.
+    /// It is not the person nor the agent speaking: it draws as the small
+    /// `Item::Notice` system row every other status of the tab uses (a line of
+    /// text with an icon), never a chat bubble and never a foldable card.
+    fn notice_message(&mut self, message: &Value) {
+        let text = content_text(&message["content"]);
+        if text.trim().is_empty() {
+            return;
+        }
+        self.notice(NoticeLevel::Info, text);
     }
 
     fn push_custom(&mut self, message: &Value) {
@@ -1102,6 +1120,22 @@ mod tests {
         assert_eq!(t.items.len(), 1);
         assert!(matches!(&t.items[0], Item::Custom { kind, details, .. }
             if kind == "gentle-agents.result" && details["gentleAgents"]["agent"] == "explorer"));
+    }
+
+    #[test]
+    fn a_notice_message_is_a_system_row_and_never_a_message() {
+        let mut t = Transcript::default();
+        t.apply(&json!({"type":"message_end","message":{"role":"notice","content":"Background command \"npm test\" completed (exit code 0)"}}));
+        // A blank one is no row at all.
+        t.apply(&json!({"type":"message_end","message":{"role":"notice","content":"  "}}));
+        assert_eq!(t.items.len(), 1);
+        assert!(
+            matches!(&t.items[0], Item::Notice { level: NoticeLevel::Info, text }
+            if text == "Background command \"npm test\" completed (exit code 0)")
+        );
+        // Its history reads back the same way.
+        t.load_messages(&[json!({"role":"notice","content":"done"})]);
+        assert!(matches!(&t.items[0], Item::Notice { text, .. } if text == "done"));
     }
 
     #[test]

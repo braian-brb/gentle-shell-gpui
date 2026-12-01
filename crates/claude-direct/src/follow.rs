@@ -12,10 +12,23 @@
 //! The transcript has no `result` record: a turn ends with a `system`
 //! `turn_duration` (or `stop_hook_summary`), or with the pane's state going
 //! `done`; either one closes the open message and the turn.
+//!
+//! The same records feed the tab's Desktop channel (`desktop.rs`): a
+//! subagent's own file beside the session's transcript
+//! (`<session>/subagents/agent-*.jsonl`) is its thread and a command sent to
+//! the background is a job, so the app's rail and its jobs chip follow the
+//! pane the way they follow a tab of their own. A `/gentle:desktop <json>`
+//! prompt is answered from that state and never typed into the pane.
+//!
+//! Two record kinds are not the conversation: a `user` record another part of
+//! Claude Code wrote (`origin.kind` other than `human`) is a small system row
+//! with its `<summary>`, never the person's message, and a `queue-operation`
+//! is a prompt waiting behind the turn (the app's `N queued` label) — its own
+//! `user` record arrives afterwards, when it is really sent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
@@ -24,6 +37,7 @@ use pane_host::{Ask, PaneEvent, PaneHost};
 use serde_json::{Value, json};
 
 use crate::args::{self, Options};
+use crate::desktop::{self, Desktop};
 use crate::models;
 use crate::permissions;
 use crate::resume;
@@ -63,18 +77,38 @@ pub struct Follow {
     transcript: Option<PathBuf>,
     /// Where the last read of `transcript` stopped, and the bytes of a line
     /// not written whole yet.
-    offset: u64,
-    pending: Vec<u8>,
+    transcript_tail: Tail,
     stream: Stream,
     /// The conversation as it was when the tab opened, for `get_messages`.
     messages: Vec<Value>,
     busy: bool,
+    /// The prompts Claude Code queued behind the turn, in its own order, for
+    /// the app's `N queued` line.
+    queued: Vec<String>,
     /// The ask the pane waits on, with the dialog id the app answers, and the
     /// last one shown (a host repeats it while it waits).
     ask: Option<(String, Ask)>,
     last_ask: Option<Ask>,
     ask_seq: u64,
     last_text: String,
+    /// What the app asks about subagents and background jobs: Claude Code's
+    /// own, read from the same transcripts.
+    desktop: Desktop,
+    /// How many Desktop widget records went out, for their Ui ids.
+    widget: u64,
+    /// The lists as last published, so only a real change is an event.
+    published: String,
+    /// The tool calls the session opened, by id: the name and arguments a
+    /// later tool result or `task-notification` is read against.
+    calls: HashMap<String, (String, Value)>,
+    /// Where the session's subagent transcripts live, and the reading of each
+    /// of their files.
+    subagents: Option<PathBuf>,
+    subagent_tails: HashMap<PathBuf, Tail>,
+    /// The subagents whose metadata said they were finished, by the id Claude
+    /// Code files them under; a running one is read again on every poll, so
+    /// its end is not missed.
+    known_subagents: HashSet<String>,
     sender: Sender<Incoming>,
 }
 
@@ -87,15 +121,22 @@ impl Follow {
             pane,
             claude_session: None,
             transcript: None,
-            offset: 0,
-            pending: Vec::new(),
+            transcript_tail: Tail::default(),
             stream: Stream::default(),
             messages: Vec::new(),
             busy: false,
+            queued: Vec::new(),
             ask: None,
             last_ask: None,
             ask_seq: 0,
             last_text: String::new(),
+            desktop: Desktop::default(),
+            widget: 0,
+            published: String::new(),
+            calls: HashMap::new(),
+            subagents: None,
+            subagent_tails: HashMap::new(),
+            known_subagents: HashSet::new(),
             sender: mpsc::channel().0,
         }
     }
@@ -249,9 +290,9 @@ impl Follow {
                 let messages = self.messages.clone();
                 self.respond(out, id, "get_messages", json!({"messages": messages}), true)
             }
-            // No desktop channel: what the app asks for there has no answer in
-            // a pane followed from outside, and its prompts belong to the pane.
-            "get_commands" => self.respond(out, id, "get_commands", json!({"commands": []}), true),
+            // `gentle:desktop` is what the app's gate reads to open the
+            // Desktop channel (see `desktop::commands`).
+            "get_commands" => self.respond(out, id, "get_commands", desktop::commands(), true),
             "get_state" => self.respond(out, id, "get_state", self.state_object(), true),
             "get_available_models" => self.respond(
                 out,
@@ -334,24 +375,23 @@ impl Follow {
 
     fn prompt(&mut self, command: &Value, id: Value, out: &mut impl Write) -> Result<()> {
         let message = command["message"].as_str().unwrap_or_default().to_string();
-        // The desktop channel of a normal tab is not here, but a stray request
-        // must never be typed into the pane.
-        if message.starts_with(crate::desktop::PROMPT_COMMAND) {
-            return self.respond(out, id, "prompt", json!({"disposition": "handled"}), true);
-        }
-        if self.busy {
-            return self.fail_error(
-                out,
-                id,
-                "prompt",
-                "The pane is still working on the last turn; abort it first.",
-            );
+        // The app's own channel: answered here from the transcripts, never
+        // typed into the pane, and answerable while a turn is running.
+        if desktop::is_request(&message) {
+            return self.answer_desktop(&message, id, out);
         }
         // No local echo: the transcript writes the user's message and that is
-        // what the chat shows (a second one would double it).
+        // what the chat shows (a second one would double it). A prompt that
+        // arrives mid-turn is typed anyway — Claude Code queues typed input
+        // and sends it when the turn ends, which is what the app expects when
+        // it steers — and no second `agent_start` goes out: the turn in course
+        // owns the tab.
         match self.host.send(self.pane, &message, true) {
             Ok(()) => {}
             Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
+        }
+        if self.busy {
+            return self.respond(out, id, "prompt", json!({"disposition": "queued"}), true);
         }
         self.busy = true;
         self.respond(out, id, "prompt", json!({"disposition": "started"}), true)?;
@@ -372,6 +412,9 @@ impl Follow {
                 ],
                 out,
             )?;
+            // Esc drops what Claude Code had queued behind the turn, so the
+            // label says nothing waits any more.
+            self.clear_queue(out)?;
         }
         self.respond(out, id, "abort", Value::Null, true)
     }
@@ -416,50 +459,40 @@ impl Follow {
             return;
         }
         self.messages = resume::load_file(&path);
-        self.offset = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        // The tab opens on this session's history and follows the records
+        // written from here on; its subagents are read from their own files.
+        self.transcript_tail.skip(&path);
+        self.subagents = Some(path.with_extension("").join("subagents"));
+        self.subagent_tails.clear();
+        self.known_subagents.clear();
+        self.desktop = Desktop::default();
+        self.published.clear();
+        self.calls.clear();
+        self.queued.clear();
         self.transcript = Some(path);
-        self.pending.clear();
         self.stream = Stream::default();
     }
 
     /// Copy what the transcript grew since the last read; a line written in
-    /// two pieces waits for its end.
+    /// two pieces waits for its end. The subagent transcripts beside it are
+    /// read the same way.
     fn tail(&mut self, out: &mut impl Write) -> Result<()> {
-        let Some(path) = self.transcript.clone() else {
-            return Ok(());
-        };
-        let Ok(mut file) = std::fs::File::open(&path) else {
-            return Ok(());
-        };
-        let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-        if len < self.offset {
-            // Rewritten or truncated: start over, it is another conversation.
-            self.offset = 0;
-            self.pending.clear();
+        if let Some(path) = self.transcript.clone() {
+            // Unreadable is no growth, as it was: the pane may be rewriting it.
+            let records = self.transcript_tail.read(&path).unwrap_or_default();
+            for record in &records {
+                self.record(record, out)?;
+            }
         }
-        if len == self.offset {
-            return Ok(());
-        }
-        file.seek(SeekFrom::Start(self.offset))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        self.offset += bytes.len() as u64;
-        self.pending.extend_from_slice(&bytes);
-        let complete = match self.pending.iter().rposition(|byte| *byte == b'\n') {
-            Some(end) => self.pending.drain(..=end).collect::<Vec<u8>>(),
-            None => return Ok(()),
-        };
-        let text = String::from_utf8_lossy(&complete);
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let Ok(record) = serde_json::from_str::<Value>(line.trim()) else {
-                continue;
-            };
-            self.record(&record, out)?;
-        }
-        Ok(())
+        self.tail_subagents(out)
     }
 
     fn record(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        // A prompt waiting behind the turn is not the chat: it is the app's
+        // `N queued` label until Claude Code sends it for real.
+        if record["type"] == "queue-operation" {
+            return self.queue_operation(record, out);
+        }
         // A session's own records end its turn; a subagent's sidechain is
         // another thread and never the chat's.
         if record["type"] == "system"
@@ -470,8 +503,325 @@ impl Follow {
         {
             return self.close_turn(out, false);
         }
+        // The person's own record for a prompt that was queued: it is in the
+        // chat now, so the label must not keep counting it.
+        if record["type"] == "user"
+            && record["isSidechain"] != true
+            && record["isMeta"] != true
+            && record["origin"]["kind"]
+                .as_str()
+                .is_none_or(|kind| kind == "human")
+            && let Some(text) = record["message"]["content"].as_str()
+        {
+            self.delivered(text, out)?;
+        }
+        // The same records are what the app asks about in its Desktop channel:
+        // the subagents it opened and the commands it sent to the background.
+        if self.observe(record) {
+            self.publish_lists(out)?;
+        }
         let events = self.stream.feed(record);
         self.emit(&events, out)
+    }
+
+    /// A prompt Claude Code queued behind the turn (`queue-operation`:
+    /// `enqueue` adds it, `remove`/`dequeue` takes it away). The app draws the
+    /// count in its activity line; nothing here becomes a bubble — the prompt
+    /// itself arrives later as the person's own `user` record.
+    fn queue_operation(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        let content = record["content"].as_str().unwrap_or_default().to_string();
+        match record["operation"].as_str() {
+            Some("enqueue") => self.queued.push(content),
+            Some("remove" | "dequeue") => {
+                if self.queued.is_empty() {
+                    return Ok(());
+                }
+                // The queued text names it; one that does not (a prompt this
+                // bridge never saw queued) is the oldest waiting.
+                let ix = self
+                    .queued
+                    .iter()
+                    .position(|text| *text == content)
+                    .unwrap_or(0);
+                self.queued.remove(ix);
+            }
+            _ => return Ok(()),
+        }
+        self.publish_queue(out)
+    }
+
+    /// Say what waits behind the turn (`queue_update`), which is the line the
+    /// app draws as `N queued`.
+    fn publish_queue(&mut self, out: &mut impl Write) -> Result<()> {
+        let steering = self.queued.clone();
+        self.emit(
+            &[json!({"type": "queue_update", "steering": steering, "followUp": []})],
+            out,
+        )
+    }
+
+    /// A queued prompt reached the turn as the person's own record: it is no
+    /// longer waiting, so the label drops it.
+    fn delivered(&mut self, text: &str, out: &mut impl Write) -> Result<()> {
+        let Some(ix) = self.queued.iter().position(|queued| queued == text) else {
+            return Ok(());
+        };
+        self.queued.remove(ix);
+        self.publish_queue(out)
+    }
+
+    /// The turn is over: nothing waits behind it any more.
+    fn clear_queue(&mut self, out: &mut impl Write) -> Result<()> {
+        if self.queued.is_empty() {
+            return Ok(());
+        }
+        self.queued.clear();
+        self.publish_queue(out)
+    }
+
+    /// Feed one record of the session's transcript to the Desktop channel and
+    /// remember the tool calls it opens, so a later result or notification
+    /// finds what started it.
+    fn observe(&mut self, record: &Value) -> bool {
+        // A subagent's own records are never the session's: they come from its
+        // file below, already attributed to it.
+        if record["isSidechain"] == true {
+            return false;
+        }
+        if record["type"] == "assistant" {
+            for part in record["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if part["type"] != "tool_use" {
+                    continue;
+                }
+                if let Some(call) = part["id"].as_str() {
+                    let name = part["name"].as_str().unwrap_or_default().to_string();
+                    self.calls
+                        .insert(call.to_string(), (name, part["input"].clone()));
+                }
+            }
+        }
+        // What the transcript says in its own words goes first, so a job the
+        // record starts is known when the record itself is read.
+        let mut changed = false;
+        for made in self.desktop_records(record) {
+            changed |= self.desktop.observe(&made);
+        }
+        changed |= self.desktop.observe(record);
+        changed
+    }
+
+    /// The Desktop records a transcript record stands for. `desktop.rs` reads
+    /// Claude Code's `stream-json` shapes (what `bridge.rs` feeds it) and a
+    /// followed transcript says the same things its own way: the tool result
+    /// that sent a command to the background names its job, and a
+    /// `task-notification` announces the end of a job or a subagent.
+    fn desktop_records(&self, record: &Value) -> Vec<Value> {
+        if record["type"] != "user" {
+            return Vec::new();
+        }
+        if record["origin"]["kind"] == "task-notification" {
+            let Some(note) = Notification::parse(&record["message"]["content"]) else {
+                return Vec::new();
+            };
+            let mut records = Vec::new();
+            let spawn = self
+                .calls
+                .get(&note.tool_use)
+                .map(|(name, _)| name.as_str());
+            // A subagent's task is one the metadata files already listed; a
+            // command's is a job of its own, opened here for a notification
+            // whose tool result this tab never saw.
+            if !matches!(spawn, Some("Agent" | "Task")) {
+                records.push(json!({
+                    "type": "system",
+                    "subtype": "task_started",
+                    "task_type": "local_bash",
+                    "task_id": note.task,
+                    "tool_use_id": note.tool_use,
+                    "description": quoted(&note.summary).unwrap_or_default(),
+                    "output_file": note.output_file,
+                }));
+            }
+            records.push(json!({
+                "type": "system",
+                "subtype": "task_notification",
+                "task_id": note.task,
+                "tool_use_id": note.tool_use,
+                "status": note.status,
+                "output_file": note.output_file,
+                "summary": note.summary,
+            }));
+            return records;
+        }
+        record["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == "tool_result")
+            .filter_map(|block| {
+                let call = block["tool_use_id"].as_str()?;
+                let (name, input) = self.calls.get(call)?;
+                if name != "Bash" || input["run_in_background"] != true {
+                    return None;
+                }
+                let (task, file) = background_job(&text_of(&block["content"]))?;
+                Some(json!({
+                    "type": "system",
+                    "subtype": "task_started",
+                    "task_type": "local_bash",
+                    "task_id": task,
+                    "tool_use_id": call,
+                    "description": input["description"]
+                        .as_str()
+                        .filter(|text| !text.is_empty())
+                        .or(input["command"].as_str())
+                        .unwrap_or_default(),
+                    "output_file": file,
+                }))
+            })
+            .collect()
+    }
+
+    /// Tail the subagent transcripts Claude Code writes beside the session's
+    /// (`<session>/subagents/agent-<id>.jsonl`, each with a `.meta.json`
+    /// naming the tool call that spawned it), so the app's rail follows the
+    /// work the way it follows a tab's own helpers.
+    fn tail_subagents(&mut self, out: &mut impl Write) -> Result<()> {
+        let Some(dir) = self.subagents.clone() else {
+            return Ok(());
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(());
+        };
+        let mut metas = Vec::new();
+        let mut files = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match path.file_name().and_then(|name| name.to_str()) {
+                Some(name) if name.ends_with(".meta.json") => metas.push(path),
+                Some(name) if name.ends_with(".jsonl") => files.push(path),
+                _ => {}
+            }
+        }
+        let mut changed = false;
+        for meta in metas {
+            let Some(agent) = agent_id(&meta) else {
+                continue;
+            };
+            if self.known_subagents.contains(&agent) {
+                continue;
+            }
+            let (moved, finished) = self.register_subagent(&agent, &meta);
+            changed |= moved;
+            if finished {
+                self.known_subagents.insert(agent);
+            }
+        }
+        for file in files {
+            let records = self
+                .subagent_tails
+                .entry(file.clone())
+                .or_default()
+                .read(&file)
+                .unwrap_or_default();
+            for record in &records {
+                changed |= self.desktop.observe(&with_agent_id(record));
+            }
+        }
+        if changed {
+            return self.publish_lists(out);
+        }
+        Ok(())
+    }
+
+    /// One subagent's metadata — the tool call that spawned it, its type, its
+    /// model and whether it is done — fed to `desktop.rs` in the shape it
+    /// knows: `(did the lists move, does it say it is finished)`.
+    fn register_subagent(&mut self, agent: &str, meta: &Path) -> (bool, bool) {
+        let Ok(text) = std::fs::read_to_string(meta) else {
+            return (false, false);
+        };
+        let Ok(meta) = serde_json::from_str::<Value>(&text) else {
+            return (false, false);
+        };
+        let mut changed = self.desktop.observe(&json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_type": "local_agent",
+            "task_id": agent,
+            "tool_use_id": meta["toolUseId"],
+            "description": meta["description"],
+            "subagent_type": meta["agentType"],
+            "model": meta["pickedEffortModel"],
+        }));
+        let finished = meta["finished"] == true;
+        if finished {
+            changed |= self.desktop.observe(&json!({
+                "type": "system",
+                "subtype": "task_updated",
+                "task_id": agent,
+                "patch": {"status": "completed"},
+            }));
+        }
+        (changed, finished)
+    }
+
+    /// One `/gentle:desktop` request: the outer `prompt` answer the app needs
+    /// to stop waiting, then the domain record on the widget it reads.
+    fn answer_desktop(&mut self, message: &str, id: Value, out: &mut impl Write) -> Result<()> {
+        self.respond(out, id, "prompt", json!({"disposition": "handled"}), true)?;
+        let payload = message.trim_start_matches(desktop::PROMPT_COMMAND).trim();
+        let record = match serde_json::from_str::<Value>(payload) {
+            Ok(request) => {
+                let request_id = request["requestId"].as_str().map(str::to_string);
+                let answer = if request["method"] == "capabilities" {
+                    Ok(desktop::follow_capabilities())
+                } else {
+                    self.desktop.answer(&request)
+                };
+                desktop::response(request_id.as_deref(), answer)
+            }
+            Err(error) => desktop::response(
+                None,
+                Err(("invalid_request".to_string(), error.to_string())),
+            ),
+        };
+        self.write_widget(out, &record)
+    }
+
+    /// Tell the app its lists moved, so the rail and the jobs chip follow the
+    /// work as it happens instead of at the next poll.
+    fn publish_lists(&mut self, out: &mut impl Write) -> Result<()> {
+        // A message moving a thread is not a list change: the app reads that
+        // from `get_subagent_thread`.
+        let signature = self.desktop.change_marker();
+        if signature == self.published {
+            return Ok(());
+        }
+        self.published = signature;
+        let agents = self.desktop.subagents();
+        let event = self.desktop.event("agents_update", agents);
+        self.write_widget(out, &event)?;
+        let jobs = self.desktop.jobs();
+        let event = self.desktop.event("jobs_update", jobs);
+        self.write_widget(out, &event)
+    }
+
+    /// One Desktop record, as the widget the app decodes it from.
+    fn write_widget(&mut self, out: &mut impl Write, record: &Value) -> Result<()> {
+        self.widget += 1;
+        let request = json!({
+            "type": "extension_ui_request",
+            "id": format!("gsg-desktop-{}", self.widget),
+            "method": "setWidget",
+            "widgetKey": desktop::WIDGET_KEY,
+            "widgetLines": [record.to_string()],
+        });
+        self.write(out, &request)
     }
 
     /// The turn is over: the open message closes and the tab goes quiet.
@@ -484,7 +834,8 @@ impl Follow {
             );
             events.push(json!({"type": "agent_settled", "aborted": aborted}));
         }
-        self.emit(&events, out)
+        self.emit(&events, out)?;
+        self.clear_queue(out)
     }
 
     /// The pane's ask as the dialog the app answers, once per ask.
@@ -644,6 +995,170 @@ fn usage(usage: &Value) -> Value {
     })
 }
 
+/// The one line a record another part of Claude Code wrote is worth: its
+/// `<summary>` when it has one (a task notification names the job's end
+/// there: `Background command "npm test" completed (exit code 0)`), else its
+/// first line of prose. `None` when the text is only markup, so nothing is
+/// shown rather than a line of tags.
+fn system_line(content: &Value) -> Option<String> {
+    let text = text_of(content);
+    let summary = text
+        .split("<summary>")
+        .nth(1)
+        .map(|rest| rest.split("</summary>").next().unwrap_or(rest));
+    let line = summary
+        .into_iter()
+        .chain(text.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('<'))?;
+    Some(match line.char_indices().nth(200) {
+        Some((index, _)) => format!("{}…", &line[..index]),
+        None => line.to_string(),
+    })
+}
+
+/// The text of a message or tool result, whether it came as a string or as
+/// blocks.
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        other => other
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+/// The command a job's summary quotes (`Background command "npm test"
+/// completed (exit code 0)`), as the job's label.
+fn quoted(summary: &str) -> Option<String> {
+    summary
+        .split('"')
+        .nth(1)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+/// The job a backgrounded `Bash` result started: Claude Code answers it with
+/// `Command running in background with ID: <task id>. Output is being written
+/// to: <file>. You will be notified when it completes.`
+fn background_job(text: &str) -> Option<(String, Option<String>)> {
+    let rest = text
+        .split("Command running in background with ID:")
+        .nth(1)?;
+    let id = rest.split('.').next()?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let file = rest
+        .split("Output is being written to: ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .map(|path| path.trim_end_matches('.').to_string())
+        .filter(|path| !path.is_empty());
+    Some((id.to_string(), file))
+}
+
+/// What a `task-notification` record says, from the XML Claude Code writes
+/// into the message: `<task-id>`, `<tool-use-id>`, `<output-file>`,
+/// `<status>` and `<summary>`.
+struct Notification {
+    task: String,
+    tool_use: String,
+    status: String,
+    output_file: Option<String>,
+    summary: String,
+}
+
+impl Notification {
+    fn parse(content: &Value) -> Option<Self> {
+        let text = text_of(content);
+        let tag = |name: &str| -> Option<String> {
+            let open = format!("<{name}>");
+            let close = format!("</{name}>");
+            let value = text.split(&open).nth(1)?.split(&close).next()?.trim();
+            (!value.is_empty()).then(|| value.to_string())
+        };
+        Some(Self {
+            task: tag("task-id")?,
+            tool_use: tag("tool-use-id").unwrap_or_default(),
+            status: tag("status").unwrap_or_default(),
+            output_file: tag("output-file"),
+            summary: tag("summary").unwrap_or_default(),
+        })
+    }
+}
+
+/// `agent-<id>.meta.json` names `<id>`, the task Claude Code files that
+/// subagent under.
+fn agent_id(path: &Path) -> Option<String> {
+    path.file_name()?
+        .to_str()?
+        .strip_prefix("agent-")?
+        .strip_suffix(".meta.json")
+        .map(str::to_string)
+}
+
+/// A subagent transcript's records name their agent in camel case
+/// (`agentId`); `desktop.rs` reads the session's `agent_id`, so the record
+/// gains it before it is observed.
+fn with_agent_id(record: &Value) -> Value {
+    let mut record = record.clone();
+    let agent = record["agentId"].as_str().map(str::to_string);
+    if let (Some(agent), Some(object)) = (agent, record.as_object_mut()) {
+        object.insert("agent_id".to_string(), json!(agent));
+    }
+    record
+}
+
+/// Where the reading of one transcript file stands: the offset reached, and
+/// the bytes of a line not written whole yet.
+#[derive(Default)]
+struct Tail {
+    offset: u64,
+    pending: Vec<u8>,
+}
+
+impl Tail {
+    /// The whole records the file grew by since the last read.
+    fn read(&mut self, path: &Path) -> Result<Vec<Value>> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if len < self.offset {
+            // Rewritten or truncated: start over, it is another conversation.
+            self.offset = 0;
+            self.pending.clear();
+        }
+        if len == self.offset {
+            return Ok(Vec::new());
+        }
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        self.offset += bytes.len() as u64;
+        self.pending.extend_from_slice(&bytes);
+        let complete = match self.pending.iter().rposition(|byte| *byte == b'\n') {
+            Some(end) => self.pending.drain(..=end).collect::<Vec<u8>>(),
+            None => return Ok(Vec::new()),
+        };
+        let text = String::from_utf8_lossy(&complete);
+        Ok(text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+            .collect())
+    }
+
+    /// What is in the file now is history: reading starts at its end.
+    fn skip(&mut self, path: &Path) {
+        self.offset = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        self.pending.clear();
+    }
+}
+
 /// One message under construction, from the whole records a transcript
 /// carries (no deltas): each block is announced, streamed whole and closed
 /// in its own update, so the chat draws the turn as it is written.
@@ -673,6 +1188,23 @@ impl Stream {
     /// A prompt is the person's message; a record carrying tool results is
     /// the tools answering, not the person typing.
     fn user(&mut self, record: &Value) -> Vec<Value> {
+        // Another part of Claude Code wrote this record (`origin.kind` is
+        // `task-notification`, `peer`, …): it is not the person typing, so it
+        // is never a user bubble. Its summary line goes out as a `notice`
+        // message, which the app draws as its small system row (a line of text
+        // with an icon — not a card to fold, and never a message).
+        if record["origin"]["kind"]
+            .as_str()
+            .is_some_and(|kind| kind != "human")
+        {
+            return match system_line(&record["message"]["content"]) {
+                Some(line) => vec![json!({
+                    "type": "message_end",
+                    "message": {"role": "notice", "content": line},
+                })],
+                None => Vec::new(),
+            };
+        }
         let content = &record["message"]["content"];
         if content
             .as_array()
@@ -981,7 +1513,14 @@ mod tests {
         let mut out = Vec::new();
         follow.seed_from_list();
         follow.tail(&mut out).expect("the fixture reads");
-        assert!(out.is_empty(), "the seed is history, not events");
+        // The seed is history, not chat — but a tab that opens on a session
+        // already holding subagents publishes those lists at once.
+        assert!(
+            events_from(&out)
+                .iter()
+                .all(|event| event["method"] == "setWidget"),
+            "the seed is history, not events"
+        );
         (follow, calls)
     }
 
@@ -1154,16 +1693,139 @@ mod tests {
         assert!(of_type(&events, "message_start").is_empty());
         assert!(follow.busy);
 
-        // The busy turn refuses a second prompt instead of typing it.
+        // A prompt that arrives mid-turn is typed anyway (Claude Code queues
+        // what it is given) and answered as accepted, with no second
+        // `agent_start`: the turn in course owns the tab.
         let mut out = Vec::new();
         follow
             .command(
-                &json!({"id": "2", "type": "prompt", "message": "otra"}),
+                &json!({"id": "2", "type": "prompt", "message": "otra", "streamingBehavior": "steer"}),
                 &mut out,
             )
             .unwrap();
-        assert_eq!(calls.lock().unwrap().len(), 1);
-        assert!(String::from_utf8_lossy(&out).contains("\"success\":false"));
+        assert_eq!(
+            calls.lock().unwrap().clone(),
+            vec!["send 7 arreglá el bug true", "send 7 otra true"]
+        );
+        let events = events_from(&out);
+        assert!(String::from_utf8_lossy(&out).contains("\"success\":true"));
+        assert_eq!(events[0]["data"]["disposition"], "queued");
+        assert!(of_type(&events, "agent_start").is_empty());
+        assert!(follow.busy);
+    }
+
+    #[test]
+    fn a_queued_prompt_is_the_apps_count_and_never_a_bubble() {
+        let (mut follow, calls) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        let queued = |content: &str, operation: &str| json!({"type": "queue-operation", "operation": operation, "content": content});
+        follow
+            .record(&queued("arreglá el CSS", "enqueue"), &mut out)
+            .unwrap();
+        follow
+            .record(&queued("y después el HTML", "enqueue"), &mut out)
+            .unwrap();
+        let events = events_from(&out);
+        let updates: Vec<&Value> = of_type(&events, "queue_update");
+        assert_eq!(updates.len(), 2, "{events:?}");
+        assert_eq!(updates[0]["steering"], json!(["arreglá el CSS"]));
+        assert_eq!(
+            updates[1]["steering"],
+            json!(["arreglá el CSS", "y después el HTML"])
+        );
+        // Never a message: the prompt arrives later as its own user record.
+        assert!(of_type(&events, "message_start").is_empty());
+        assert!(of_type(&events, "message_end").is_empty());
+
+        // Dequeued by its text; the other one still waits.
+        let mut out = Vec::new();
+        follow
+            .record(&queued("arreglá el CSS", "dequeue"), &mut out)
+            .unwrap();
+        let events = events_from(&out);
+        assert_eq!(
+            of_type(&events, "queue_update")[0]["steering"],
+            json!(["y después el HTML"])
+        );
+
+        // The person's own record for a queued prompt that was never
+        // dequeued says it is not waiting any more either.
+        let mut out = Vec::new();
+        follow
+            .record(
+                &json!({"type": "user", "message": {"role": "user", "content": "y después el HTML"}}),
+                &mut out,
+            )
+            .unwrap();
+        let events = events_from(&out);
+        assert_eq!(of_type(&events, "queue_update")[0]["steering"], json!([]));
+        assert!(follow.queued.is_empty(), "{:?}", follow.queued);
+
+        // A prompt sent while the pane works is typed and accepted, and it is
+        // the transcript's queue the label reads, not our own send.
+        follow.busy = true;
+        let mut out = Vec::new();
+        follow
+            .command(
+                &json!({"id": "3", "type": "prompt", "message": "sumá esto", "streamingBehavior": "steer"}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(calls.lock().unwrap().clone(), vec!["send 7 sumá esto true"]);
+        let events = events_from(&out);
+        assert_eq!(events[0]["data"]["disposition"], "queued");
+        assert!(of_type(&events, "agent_start").is_empty());
+        assert!(of_type(&events, "queue_update").is_empty());
+    }
+
+    #[test]
+    fn a_record_another_part_of_claude_code_wrote_is_a_system_row() {
+        let (mut follow, _) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        let notification = json!({
+            "type": "user",
+            "message": {"role": "user", "content": "<task-notification>\n<task-id>j-1</task-id>\n<status>completed</status>\n<summary>Background command \"npm test\" completed (exit code 0)</summary>\n</task-notification>"},
+            "origin": {"kind": "task-notification"},
+        });
+        follow.record(&notification, &mut out).unwrap();
+        // Any other non-human origin is filtered the same way.
+        follow
+            .record(
+                &json!({
+                    "type": "user",
+                    "message": {"role": "user", "content": "Another Claude session sent a message:\n<agent-message from=\"x\">hola</agent-message>"},
+                    "origin": {"kind": "peer"},
+                }),
+                &mut out,
+            )
+            .unwrap();
+        let events = events_from(&out);
+        // No bubble, and the raw XML never reaches the chat.
+        assert!(of_type(&events, "message_start").is_empty(), "{events:?}");
+        let ends = of_type(&events, "message_end");
+        assert_eq!(ends.len(), 2, "{events:?}");
+        assert_eq!(ends[0]["message"]["role"], "notice");
+        assert_eq!(
+            ends[0]["message"]["content"],
+            "Background command \"npm test\" completed (exit code 0)"
+        );
+        assert_eq!(
+            ends[1]["message"]["content"],
+            "Another Claude session sent a message:"
+        );
+        // A person's own record still is their message.
+        let mut out = Vec::new();
+        follow
+            .record(
+                &json!({"type": "user", "message": {"role": "user", "content": "hola"}, "origin": {"kind": "human"}}),
+                &mut out,
+            )
+            .unwrap();
+        let events = events_from(&out);
+        assert_eq!(
+            of_type(&events, "message_start")[0]["message"]["role"],
+            "user"
+        );
     }
 
     #[test]
@@ -1275,6 +1937,132 @@ mod tests {
                 .unwrap()
                 .contains("cannot answer")
         );
+    }
+
+    /// The fixture a followed session's subagents and jobs are read from: the
+    /// session's transcript beside its `subagents/` folder.
+    fn desktop_fixture() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/follow-desktop.jsonl")
+    }
+
+    /// A follow of the desktop fixture with every one of its records taken as
+    /// new, the way a pane's turn writes them.
+    fn followed_desktop() -> (Follow, Arc<Mutex<Vec<String>>>, Vec<Value>) {
+        let (mut follow, calls) = follow(FakeHost::watch(&desktop_fixture()));
+        // The tab opened on the history; these records are read as if they
+        // arrived afterwards.
+        follow.transcript_tail = Tail::default();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        (follow, calls, events_from(&out))
+    }
+
+    #[test]
+    fn a_followed_session_serves_its_subagents_and_background_jobs() {
+        let (mut follow, _, events) = followed_desktop();
+        // The subagent's own file and its metadata are beside the transcript.
+        let agents = follow
+            .desktop
+            .answer(&json!({"method": "list_subagents"}))
+            .unwrap();
+        let list = agents["agents"].as_array().expect("agents");
+        assert_eq!(list.len(), 1, "{agents}");
+        assert_eq!(list[0]["id"], "toolu_agent1");
+        assert_eq!(list[0]["agent"], "general-purpose");
+        assert_eq!(list[0]["status"], "done");
+        assert_eq!(list[0]["lastStep"], "completed");
+        assert_eq!(list[0]["model"], "claude-haiku-5-5");
+
+        let thread = follow
+            .desktop
+            .answer(&json!({"method": "get_subagent_thread", "params": {"id": "toolu_agent1"}}))
+            .unwrap();
+        let items = thread["items"].as_array().expect("items");
+        assert!(
+            items
+                .iter()
+                .any(|item| item["kind"] == "tool" && item["name"] == "Bash"),
+            "{thread}"
+        );
+        assert!(
+            items
+                .iter()
+                .filter_map(|item| item["text"].as_str())
+                .any(|text| text.contains("dos archivos")),
+            "{thread}"
+        );
+
+        // The command that went to the background is the one job, not the
+        // subagent's task.
+        let jobs = follow
+            .desktop
+            .answer(&json!({"method": "list_jobs"}))
+            .unwrap();
+        let jobs = jobs["jobs"].as_array().expect("jobs");
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert_eq!(jobs[0]["id"], "job777");
+        assert_eq!(jobs[0]["label"], "Run tests");
+        assert_eq!(jobs[0]["status"], "done");
+        assert_eq!(jobs[0]["exitCode"], 0);
+
+        // And the app was told through the widget it reads, not only asked.
+        let widgets: Vec<String> = events
+            .iter()
+            .filter(|event| event["method"] == "setWidget")
+            .filter_map(|event| event["widgetLines"][0].as_str().map(str::to_string))
+            .collect();
+        assert!(
+            widgets
+                .iter()
+                .any(|line| line.contains("\"event\":\"jobs_update\"")),
+            "{widgets:?}"
+        );
+    }
+
+    #[test]
+    fn the_desktop_channel_is_answered_without_typing_into_the_pane() {
+        let (mut follow, calls, _) = followed_desktop();
+        let mut out = Vec::new();
+        follow
+            .command(&json!({"id": "1", "type": "get_commands"}), &mut out)
+            .unwrap();
+        let events = events_from(&out);
+        assert_eq!(events[0]["data"]["commands"][0]["name"], "gentle:desktop");
+
+        // The capability gate: what a follower serves, and not the permission
+        // mode, which belongs to Claude Code itself.
+        let mut out = Vec::new();
+        follow
+            .command(
+                &json!({"id": "2", "type": "prompt", "message": "/gentle:desktop {\"requestId\": \"d-1\", \"method\": \"capabilities\"}"}),
+                &mut out,
+            )
+            .unwrap();
+        let events = events_from(&out);
+        let record: Value =
+            serde_json::from_str(events[1]["widgetLines"][0].as_str().unwrap()).unwrap();
+        let methods = record["data"]["methods"].as_array().unwrap();
+        assert!(methods.iter().any(|method| method == "list_subagents"));
+        assert!(!methods.iter().any(|method| method == "set_permission_mode"));
+
+        // A request for the lists goes out on the widget the app decodes.
+        let mut out = Vec::new();
+        follow
+            .command(
+                &json!({"id": "3", "type": "prompt", "message": "/gentle:desktop {\"requestId\": \"d-2\", \"method\": \"list_jobs\"}"}),
+                &mut out,
+            )
+            .unwrap();
+        assert!(calls.lock().unwrap().is_empty(), "the pane never sees it");
+        let events = events_from(&out);
+        assert_eq!(events[0]["data"]["disposition"], "handled");
+        assert_eq!(events[1]["method"], "setWidget");
+        assert_eq!(events[1]["widgetKey"], desktop::WIDGET_KEY);
+        let record: Value =
+            serde_json::from_str(events[1]["widgetLines"][0].as_str().unwrap()).unwrap();
+        assert_eq!(record["requestId"], "d-2");
+        assert_eq!(record["ok"], true);
+        assert_eq!(record["data"]["jobs"][0]["id"], "job777");
     }
 
     #[test]

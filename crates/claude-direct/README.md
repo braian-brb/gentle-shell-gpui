@@ -166,5 +166,33 @@ per content block under one message id, so each block is streamed and closed
 by itself. When the pane names another transcript (`/clear`, a compaction) the
 history is read again from that file.
 
-The desktop channel is off in this mode (`get_commands` lists nothing): a
-`/gentle:desktop` request would belong to the pane, never to the bridge.
+A prompt that arrives while the pane works is typed into it anyway — Claude
+Code queues typed input and sends it when the turn ends — and answered
+`queued`, with no second `agent_start`. A record another part of Claude Code
+wrote (`origin.kind` other than `human`: a `task-notification`, a peer's
+hand-back) is never the person's message: its `<summary>` goes out as a
+`notice` message, the app's one-line system row. A `queue-operation` record
+(`enqueue`, `dequeue`, `remove`) keeps the app's `N queued` label right, and
+the prompt's own `user` record drops it, so nothing stays counted twice.
+
+### The desktop channel here
+
+Follow mode serves the same `gentle-shell.desktop-rpc/v1` channel, built from
+the transcripts instead of a process of ours: `get_commands` lists
+`gentle:desktop`, a `/gentle:desktop <json>` prompt is answered from the
+transcript (never typed into the pane) and its record goes out as the
+`setWidget` request the app reads.
+
+- **Subagents**: Claude Code writes each one beside the session's transcript,
+  in `<session>/subagents/agent-<id>.jsonl` with an `agent-<id>.meta.json` that
+  names the `toolUseId` behind it, its type, its model and whether it is
+  finished; those files are tailed like the session transcript and build the
+  thread with the same mapping the bridge uses, so `list_subagents` and
+  `get_subagent_thread` answer for them (a subagent with no metadata file is
+  not listed).
+- **Jobs**: the tool result of a `Bash` call with `run_in_background: true`
+  names the job (`Command running in background with ID: …`) and its output
+  file, and the `task-notification` that follows carries the status and the
+  `exit code`; `get_job_output` reads that file the way the bridge does.
+- The permission methods are not advertised here: the mode belongs to the pane's
+  Claude Code, not to this tab, and the app's picker keeps its own path.
