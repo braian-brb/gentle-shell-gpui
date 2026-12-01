@@ -186,20 +186,44 @@ instead (`app_profile::PATCHED_BUILD`).
    the folded sidebar and as a space row with a chevron in the expanded one.
    Opening a space shows its tabs (`tab N`, each tab's heaviest pane) and its
    panes, named and with their branch. Choosing a space, a tab or a pane shows
-   that pane here through `open_zterm_pane(row)` — the one hook: today it is
-   always a desktop terminal running `zterm pane-attach PANE`, or the one
-   already showing it, so the same pane is worked on from either side; a pane
-   whose agent is claude can open a native chat view there later. `+` on a
-   space runs `zterm tab new --space N`, the foot's `+` a `zterm space new`,
+   that pane here through `open_zterm_pane(row)` — the one hook. A pane whose
+   agent is claude and whose `zterm ls` line carries a `transcript` (the
+   `.jsonl` of its Claude Code session, plus its `session_id`) opens as a
+   **native chat**: `features/zterm_chat/mod.rs` reads that file as Claude
+   Code writes it and draws it with the desktop chat's pieces — the user's
+   bubble (`TextView::markdown` in `ui::prose_style()`), the assistant's
+   Markdown, one card per tool (icon, its command or path, input, output),
+   and nothing for the kinds of record that are not the conversation. The
+   reading is incremental: `gentle_core::claude_transcript::Tailer` keeps a
+   byte offset and the half line it could not parse yet, feeds what grew into
+   a `gentle_core::transcript::Transcript` (the desktop's own model:
+   `type`/`message.content` records become Pi-shaped messages, `tool_result`
+   fills its `tool_use`'s card), and never re-reads what it read. The chat's
+   header shows the agent, its state (`working`/`ask`/`done`, pushed from the
+   link's `zterm events` thread) and a **Terminal** button; the composer sends
+   to the pane with `zterm send PANE TEXT --submit` (`--session` when it is
+   not `default`), so both sides are the same session. `⌘⇧U` (`ctrl-shift-u`)
+   is the way back: it shows the terminal attached to the focused chat pane,
+   and from that terminal the chat again. Any other pane, or a claude pane
+   whose transcript is not on disk yet, opens the terminal as before
+   (`zterm pane-attach PANE`, or the desktop pane already showing it).
+   `+` on a space runs `zterm tab new --space N`, the foot's `+` a `zterm space new`,
    and a `×` (on hover in the folded rail) a `zterm close`. While the zterm
    session is there the navigator's search, activity row and new-agent tiles
    make no sense and are left out; without zterm or without the session one
    line says so and nothing else — the workspace search stays for profiles
    without `zterm_session`, which are untouched. New files:
    `features/zterm_link/mod.rs` (the threads, the parsing, the space/tab pick,
-   headless tests), `features/workspace/zterm_link.rs` (both navigators, the
-   click, the hook, the actions). Hooks: `features/mod.rs`, `workspace/mod.rs`
-   (module, the field, two calls), `workspace/sidebars/accordion.rs` and
+   `send_argv`/`send`, headless tests), `features/zterm_chat/mod.rs` (the
+   native chat pane and its tail), `core/src/claude_transcript.rs` (the
+   `.jsonl` reader and `Tailer`, headless tests),
+   `features/workspace/zterm_link.rs` (both navigators, the click, the hook,
+   the chat pane, the state push, the actions). Hooks: `features/mod.rs`,
+   `workspace/mod.rs` (module, the field, two calls, `ToggleZtermChat`),
+   `workspace/panes.rs` (`PaneKind::ZtermChat` is not a folder factory and is
+   not restored), `shared/pane.rs` (the kind and its icon),
+   `workspace/sidebars/mod.rs` (its label), `workspace/render.rs` (the action
+   chain), `app/mod.rs` (the shortcut), `workspace/sidebars/accordion.rs` and
    `workspace/sidebars/compact.rs` (the first line of each navigator),
    `workspace/sidebars/parts.rs` (`sidebar_compact_button`'s visibility),
    `app/integration.rs` (the terminal factory's next program),

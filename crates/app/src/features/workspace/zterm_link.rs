@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::features::app_profile;
+use crate::features::zterm_chat::{ZtermChatEvent, ZtermChatView};
 use crate::features::zterm_link::{self, Row};
 
 /// A pane's agent in its state's colour, like zterm's rail.
@@ -51,6 +52,7 @@ impl Workspace {
                     .await;
                 let Ok(()) = this.update(cx, |this, cx| {
                     if this.zterm_link.poll_once() {
+                        this.zterm_sync_chat_states(cx);
                         cx.notify();
                     }
                 }) else {
@@ -632,12 +634,149 @@ impl Workspace {
     // ---- the hooks -------------------------------------------------------
 
     /// Show pane `row.pane` of zterm here. This is the one place the sidebar
-    /// opens a pane: today it is always the terminal attached to it; a pane
-    /// whose agent is claude can open a native chat view from here instead.
+    /// opens a pane: a Claude Code pane with a transcript opens as a native
+    /// chat, every other pane as the terminal attached to it.
     fn open_zterm_pane(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = PathBuf::from(&row.cwd);
         let cwd = if cwd.is_dir() { cwd } else { self.root() };
+        if row.chat_ready() {
+            self.zterm_chat(row, cwd, window, cx);
+            return;
+        }
         self.zterm_attach(row.pane, cwd, window, cx);
+    }
+
+    /// Show pane `row.pane`'s Claude Code session as a native chat: the pane
+    /// already showing it, or a new one reading the transcript it names.
+    fn zterm_chat(&mut self, row: &Row, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let existing = self.panes.iter().find_map(|(id, pane)| {
+            let chat = pane.item.view.clone().downcast::<ZtermChatView>().ok()?;
+            (chat.read(cx).pane() == row.pane).then_some(*id)
+        });
+        if let Some(id) = existing
+            && self.panes.contains_key(&id)
+        {
+            self.reveal_pane(id, window, cx);
+            return;
+        }
+        let Some(path) = row.transcript.clone() else {
+            return;
+        };
+        let session = self.zterm_link.session().unwrap_or("default").to_string();
+        let view = cx.new(|cx| {
+            ZtermChatView::new(
+                row.pane,
+                &session,
+                PathBuf::from(path),
+                row.name().to_string(),
+                row.agent.clone(),
+                window,
+                cx,
+            )
+        });
+        if let Some(state) = row.state.clone() {
+            view.update(cx, |view, cx| view.set_state(Some(state), cx));
+        }
+        let focus = view.read(cx).focus_handle(cx);
+        let title = {
+            let view = view.clone();
+            Rc::new(move |cx: &App| view.read(cx).title())
+        };
+        let item = PaneItem {
+            kind: PaneKind::ZtermChat,
+            view: view.clone().into(),
+            focus,
+            title,
+            unsaved: None,
+        };
+        let id = self.file_pane(item, cwd.clone(), cx);
+        // Not a file: its folder is the pane's cwd, and it is not restored
+        // from a saved layout (it is opened again from the sidebar).
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.path = None;
+            pane.cwd = cwd.clone();
+        }
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            move |this, view, event: &ZtermChatEvent, window, cx| {
+                if *event != ZtermChatEvent::ShowTerminal {
+                    return;
+                }
+                let pane = view.read(cx).pane();
+                this.zterm_attach(pane, cwd.clone(), window, cx);
+            },
+        );
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane._subscriptions.push(subscription);
+        }
+        self.zterm_link.panes.insert(row.pane, id);
+        self.push_pane_tab(id, window, cx);
+    }
+
+    /// zanagsu: ⌘⇧U -- the other side of a zterm pane: from its chat to the
+    /// terminal attached to it, from that terminal back to the chat.
+    pub(super) fn on_toggle_zterm_chat(
+        &mut self,
+        _: &ToggleZtermChat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.focused_pane() else {
+            return;
+        };
+        let Some(pane) = self.panes.get(&id) else {
+            return;
+        };
+        let cwd = pane.cwd.clone();
+        if let Ok(chat) = pane.item.view.clone().downcast::<ZtermChatView>() {
+            let number = chat.read(cx).pane();
+            self.zterm_attach(number, cwd, window, cx);
+            return;
+        }
+        if pane.item.kind != PaneKind::Terminal {
+            return;
+        }
+        // The zterm pane this terminal shows, if it shows one.
+        let Some(number) = self
+            .zterm_link
+            .panes
+            .iter()
+            .find(|(_, desktop)| **desktop == id)
+            .map(|(number, _)| *number)
+        else {
+            return;
+        };
+        let Some(row) = self
+            .zterm_link
+            .rows()
+            .iter()
+            .find(|row| row.pane == number)
+            .cloned()
+        else {
+            return;
+        };
+        if row.chat_ready() {
+            self.zterm_chat(&row, cwd, window, cx);
+        }
+    }
+
+    /// The state a zterm pane's chat shows in its header, from `zterm
+    /// events`: pushed to every chat pane when the link reads news.
+    fn zterm_sync_chat_states(&mut self, cx: &mut Context<Self>) {
+        for pane in self.panes.values_mut() {
+            let Ok(chat) = pane.item.view.clone().downcast::<ZtermChatView>() else {
+                continue;
+            };
+            let number = chat.read(cx).pane();
+            let state = self
+                .zterm_link
+                .rows()
+                .iter()
+                .find(|row| row.pane == number)
+                .and_then(|row| row.state.clone());
+            chat.update(cx, |chat, cx| chat.set_state(state, cx));
+        }
     }
 
     /// Show pane `pane` of zterm here: the desktop pane already showing it,

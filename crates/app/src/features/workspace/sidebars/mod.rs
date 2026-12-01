@@ -144,6 +144,7 @@ pub(super) fn saved_title(pane: &SavedPane) -> SharedString {
         PaneKind::History => "Git",
         PaneKind::Canvas => "Canvas",
         PaneKind::Tower => "Tower",
+        PaneKind::ZtermChat => "Chat",
     };
     format!("{kind} · {}", name(&pane.cwd)).into()
 }

@@ -105,6 +105,8 @@ actions!(
         FocusNextPane,
         FocusPrevPane,
         ToggleSidebar,
+        // zanagsu: chat or terminal for a zterm pane
+        ToggleZtermChat,
         OpenProviders,
         OpenSessions,
         OpenPalette,

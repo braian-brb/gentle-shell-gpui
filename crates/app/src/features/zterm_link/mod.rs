@@ -179,6 +179,11 @@ pub struct Link {
 }
 
 impl Link {
+    /// The panes as the last `zterm ls` reported them.
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
     pub fn session(&self) -> Option<&str> {
         self.session.as_deref()
     }

@@ -409,6 +409,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_reopen_closed))
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_focus_prev_pane))
+            .on_action(cx.listener(Self::on_toggle_zterm_chat))
+            .on_action(cx.listener(Self::on_toggle_zterm_chat))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_open_providers))
             .on_action(cx.listener(Self::on_open_sessions))

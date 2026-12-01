@@ -35,5 +35,6 @@ pub mod updates;
 pub mod usage;
 pub mod welcome;
 pub mod workspace;
+pub mod zterm_chat; // zanagsu: a zterm pane's Claude Code session as chat
 pub mod zterm_link; // zanagsu: zterm's spaces, tabs and panes in the sidebar
 pub mod workspaces;
