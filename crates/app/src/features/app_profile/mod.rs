@@ -297,15 +297,21 @@ pub fn pi_agent() -> bool {
     agent_kind() == AgentKind::Pi
 }
 
-/// A bare command name found on the PATH; a path is kept as is.
+/// A bare command name found on the PATH, else beside the running app (a
+/// build drops the bridge next to it, `zanagsu/update.sh`); a path is kept
+/// as is.
 fn agent_bin(command: &str, home: Option<&Path>) -> PathBuf {
     let path = expand(command, home);
     if path.components().count() > 1 {
         return path;
     }
+    let beside_app = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
     std::env::var_os("PATH")
         .iter()
         .flat_map(std::env::split_paths)
+        .chain(beside_app)
         .map(|dir| dir.join(&path))
         .find(|candidate| candidate.is_file())
         .unwrap_or(path)

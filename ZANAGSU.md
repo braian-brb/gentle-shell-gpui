@@ -156,6 +156,19 @@ instead (`app_profile::PATCHED_BUILD`).
    `exec`). Terminals' shells and agents' processes restart; the layout comes
    back. New file `workspace/hot_reload.rs`; hooks: `workspace/mod.rs`
    (module, `watch_own_binary` after `follow_cwd`).
+14. **The `claude` profile** — a built-in profile whose agent is
+   `gsg-claude-direct` (Claude Code through its bridge) instead of Pi, and
+   the `agent_kind` field that says so (`app_profile/mod.rs`: `AgentKind`,
+   `CLAUDE`/`CLAUDE_AGENT`, `KIND_ENV` = `GSG_AGENT_KIND`, `pi_agent()`). A
+   bare `agent_command` is looked for on the PATH and then beside the app
+   binary, so a build's `target/dist` bridge is found. Hooks, each skipped
+   only when the profile asks: `pi-rpc/launch.rs` (`pi_agent`, no
+   `--append-system-prompt` / `--extension`), `session/lifecycle.rs` (no
+   `--session`), `backend/mod.rs` (`shell_version` and
+   `installed_shell_version` return `None`), `setup/mod.rs` (no launcher
+   probe, no Gentle Shell / setup / provider checks). Test:
+   `pi-rpc/tests/claude_direct_launch.rs` drives the real launch with a
+   fake bridge.
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so
