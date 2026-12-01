@@ -462,7 +462,9 @@ impl SessionView {
                     let mut spec =
                         crate::features::backend::launch_spec(&runs_on, &cwd, &env, &files)?;
                     let resolved = std::time::Instant::now();
-                    if let Some(path) = &resume {
+                    // zanagsu: `--session` is Pi's; a claude profile resumes
+                    // its conversation inside its bridge.
+                    if let Some(path) = resume.as_ref().filter(|_| pi_rpc::pi_agent()) {
                         // A conversation listed from this computer's view of the
                         // backend's home reads there as the backend's path.
                         let path = path.to_string_lossy();

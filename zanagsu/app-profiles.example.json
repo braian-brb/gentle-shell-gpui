@@ -1,12 +1,21 @@
 {
-  "//": "Copy to ~/.config/gentle-shell-gpui/app-profiles.json. Every field is optional; a profile named like a built-in one (zanagsu, raw) is laid over it.",
+  "//": "Copy to ~/.config/gentle-shell-gpui/app-profiles.json. Every field is optional; a profile named like a built-in one (zanagsu, claude, raw) is laid over it.",
   "default": "zanagsu",
   "profiles": {
     "zanagsu": {
-      "//": "data_dir: \"\" = upstream's folder; startup_tab: terminal | agent | claude; frame: flat (edge to edge, like zterm) | cards (upstream); agent_command: a name on the PATH or a path (gentle-shell = upstream).",
+      "//": "data_dir: \"\" = upstream's folder; startup_tab: terminal | agent | claude; frame: flat (edge to edge, like zterm) | cards (upstream); agent_command: a name on the PATH or a path (gentle-shell = upstream); agent_kind: pi (default) | claude (skips Pi's launch arguments and checks).",
       "data_dir": "~/.local/share/gentle-shell-gpui-zanagsu",
       "agent_command": "gentle-shell",
       "startup_tab": "terminal",
+      "frame": "flat",
+      "env": {}
+    },
+    "claude": {
+      "//": "The app talking to Claude Code itself, through the gsg-claude-direct bridge (zanagsu/update.sh builds it from crates/claude-direct).",
+      "data_dir": "~/.local/share/gentle-shell-gpui-claude",
+      "agent_command": "gsg-claude-direct",
+      "agent_kind": "claude",
+      "startup_tab": "agent",
       "frame": "flat",
       "env": {}
     },

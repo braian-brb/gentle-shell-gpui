@@ -299,6 +299,13 @@ pub fn remote_backend(
     })
 }
 
+/// zanagsu: whether the agent the app launches is Pi. An app profile with
+/// `agent_kind: "claude"` sets `GSG_AGENT_KIND=claude` before any thread
+/// starts, so its bridge gets the RPC launch without Pi's own flags.
+pub fn pi_agent() -> bool {
+    std::env::var("GSG_AGENT_KIND").map_or(true, |kind| kind != "claude")
+}
+
 /// The RPC launch through `launcher`, with `path` as the child's PATH,
 /// `prompt` as the host's instructions file and `extensions` as the host's
 /// Pi extensions.
@@ -317,16 +324,19 @@ fn launch_spec(
         None => extra_args(),
     };
     args.extend(["--mode".to_string(), "rpc".to_string()]);
+    // zanagsu: a profile whose agent isn't Pi (`agent_kind: claude`) keeps
+    // the RPC launch and drops what only Pi understands.
+    let pi = pi_agent();
     // The host's own instructions (how to open pages and devices in the
     // app), as a file: arguments through Windows' `.cmd` launcher mangle
     // quotes, `%` and newlines.
-    if let Some(file) = prompt {
+    if let Some(file) = prompt.filter(|_| pi) {
         args.push("--append-system-prompt".to_string());
         args.push(file.to_string_lossy().into_owned());
     }
     // The host's Pi extensions (the generative UI tool); the launcher passes
     // `--extension` through to Pi.
-    for file in extensions {
+    for file in extensions.iter().filter(|_| pi) {
         args.push("--extension".to_string());
         args.push(file.to_string_lossy().into_owned());
     }

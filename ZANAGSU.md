@@ -10,14 +10,16 @@ Not related to upstream's `features/profiles` (model routing profiles).
 | Profile | Data folder | Agent | New workspace starts with |
 | --- | --- | --- | --- |
 | `zanagsu` (default) | `~/.local/share/gentle-shell-gpui-zanagsu` | `gentle-shell` | a terminal |
+| `claude` | `~/.local/share/gentle-shell-gpui-claude` | `gsg-claude-direct` | the agent, talking to Claude Code |
 | `raw` | upstream's (`~/.local/share/gentle-shell-gpui`) | `gentle-shell` | the agent, as upstream |
 
 Which one runs: `--profile NAME` > `GSG_PROFILE` > `default` in
 `~/.config/gentle-shell-gpui/app-profiles.json` > `zanagsu`. An unknown name
-falls through to the next choice. Without the file only the two above exist.
+falls through to the next choice. Without the file only the three above exist.
 `zanagsu/app-profiles.example.json` shows every field: `data_dir` (`""` =
 upstream's), `agent_command` (a name on the PATH or a path; anything but
-`gentle-shell` goes in `GENTLE_SHELL_BIN`), `startup_tab`
+`gentle-shell` goes in `GENTLE_SHELL_BIN`), `agent_kind` (`pi`, the default, or
+`claude`), `startup_tab`
 (`terminal` | `agent` | `claude`), `frame` (`flat` | `cards`) and `env`. A profile named like a built-in
 one is laid over it; a new name gets `~/.local/share/gentle-shell-gpui-NAME`.
 An explicit `GENTLE_SHELL_GPUI_DATA_DIR` still wins (upstream's isolated
@@ -33,6 +35,16 @@ with `--profile` (dropping Linux's ` (deleted)` from a replaced binary) and
 quits this one once the new app is still running a second later. Each data
 folder has its own `instance.json`, so two profiles never forward to each
 other; a profile with this same folder only gets a notice.
+
+The `claude` profile is Claude Code straight from the app: instead of
+`gentle-shell` (Pi) its agent is `gsg-claude-direct`, a small stdio bridge in
+`crates/claude-direct` that speaks Claude Code's own RPC. `agent_kind: claude`
+is what tells the crates below the app to leave Pi behind: no
+`--append-system-prompt` or `--extension` arguments, no `--version` probe of
+the launcher, no Pi setup or provider checks. It keeps its own data folder,
+starts on the agent tab and uses the flat frame, like `zanagsu`. Pick it with
+`--profile claude`, the chip after the workspace name, or "Switch app
+profile" in ⌘K.
 
 Upstream's self-update would install the official release over the patched
 build: here the update pill and Install point at `zanagsu/update.sh`
@@ -144,6 +156,19 @@ instead (`app_profile::PATCHED_BUILD`).
    `exec`). Terminals' shells and agents' processes restart; the layout comes
    back. New file `workspace/hot_reload.rs`; hooks: `workspace/mod.rs`
    (module, `watch_own_binary` after `follow_cwd`).
+14. **The `claude` profile** — a built-in profile whose agent is
+   `gsg-claude-direct` (Claude Code through its bridge) instead of Pi, and
+   the `agent_kind` field that says so (`app_profile/mod.rs`: `AgentKind`,
+   `CLAUDE`/`CLAUDE_AGENT`, `KIND_ENV` = `GSG_AGENT_KIND`, `pi_agent()`). A
+   bare `agent_command` is looked for on the PATH and then beside the app
+   binary, so a build's `target/dist` bridge is found. Hooks, each skipped
+   only when the profile asks: `pi-rpc/launch.rs` (`pi_agent`, no
+   `--append-system-prompt` / `--extension`), `session/lifecycle.rs` (no
+   `--session`), `backend/mod.rs` (`shell_version` and
+   `installed_shell_version` return `None`), `setup/mod.rs` (no launcher
+   probe, no Gentle Shell / setup / provider checks). Test:
+   `pi-rpc/tests/claude_direct_launch.rs` drives the real launch with a
+   fake bridge.
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so
@@ -163,6 +188,10 @@ startup-tab hooks (a split with no focused pane too).
 `zanagsu` on it and builds `target/dist/gentle-shell-gpui`. On a conflict it
 aborts the rebase; on a failed build it puts the branch back; it always returns to the branch it started on and builds with `--locked`; either way the
 previous binary stays and `notify-send` says what broke. It never pushes.
+When `crates/claude-direct` is in the checkout it builds the `claude`
+profile's bridge too and leaves it beside the app binary as
+`target/dist/gsg-claude-direct`; a checkout without the crate prints one line
+and moves on, and the app build's result doesn't depend on the bridge.
 
 A conflict is almost always one hook line: keep upstream's version, put the
 `// zanagsu:` line back where it fits, `git rebase --continue`, then
