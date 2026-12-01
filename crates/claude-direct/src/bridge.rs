@@ -4,7 +4,9 @@
 //! turn is one user message on its stdin and the process stays alive between
 //! turns; after an abort the session comes back with `--resume <id>`.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -16,6 +18,8 @@ use crate::args::{self, Options};
 use crate::desktop::{self, Desktop};
 use crate::map::Translator;
 use crate::models;
+use crate::permissions::{self, Pending};
+use crate::resume;
 
 /// How long an interrupt gets before the turn is declared gone.
 const ABORT_GRACE: Duration = Duration::from_millis(4000);
@@ -52,9 +56,15 @@ impl Claude {
 
 pub struct Bridge {
     options: Options,
+    /// The folder the conversation belongs to: what a resume is keyed by.
+    cwd: PathBuf,
     model: String,
     thinking: String,
     permission_mode: String,
+    /// Permission asks Claude Code is waiting on, by the dialog's id.
+    pending: HashMap<String, Pending>,
+    /// How many permission dialogs went out, for their ids.
+    permission_seq: u64,
     extra: Vec<String>,
     claude: Option<Claude>,
     session_id: Option<String>,
@@ -125,15 +135,30 @@ impl Bridge {
 
     fn new(options: Options, sender: Sender<Incoming>) -> Self {
         let extra = args::extra_args();
+        // The conversation this folder was left on, and its history, so the
+        // tab opens where it was instead of a blank one.
+        let cwd = options
+            .cwd
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        let resumed = resume::remembered(&cwd);
+        let history = resumed
+            .as_deref()
+            .map(|session| resume::load_transcript(&cwd, session))
+            .unwrap_or_default();
         Self {
             // The extras come last on the command line, so their model wins.
             model: args::model_in(&extra).unwrap_or_else(|| args::model(&options)),
             thinking: "off".to_string(),
             permission_mode: args::permission_mode(),
+            pending: HashMap::new(),
+            permission_seq: 0,
             extra,
+            cwd,
             options,
             claude: None,
-            session_id: None,
+            session_id: resumed,
             busy: false,
             closed: false,
             abort: None,
@@ -141,7 +166,7 @@ impl Bridge {
             desktop: Desktop::default(),
             widget: 0,
             published: String::new(),
-            messages: Vec::new(),
+            messages: history,
             last_text: String::new(),
             session_name: None,
             input_tokens: 0,
@@ -306,11 +331,18 @@ impl Bridge {
     }
 
     fn record(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        // A tool asking for permission is the person's decision, not a turn:
+        // it goes out as a dialog and comes back as a control response.
+        if record["type"] == "control_request" {
+            return self.permission_request(record, out);
+        }
         if record["type"] == "system"
             && record["subtype"] == "init"
             && let Some(id) = record["session_id"].as_str()
         {
             self.session_id = Some(id.to_string());
+            // Kept per folder, so the next launch resumes this conversation.
+            let _ = resume::remember(&self.cwd, id);
         }
         if self.desktop.observe(record) {
             self.publish_lists(out)?;
@@ -451,8 +483,12 @@ impl Bridge {
                 self.restart();
                 self.session_id = None;
                 self.messages.clear();
+                // "New session" starts one, even on the next launch.
+                resume::forget(&self.cwd);
                 self.respond(out, id, "new_session", Value::Null, true)
             }
+            // The app's answer to a permission dialog.
+            "extension_ui_response" => self.answer_permission(command),
             "clear_queue" => self.respond(
                 out,
                 id,
@@ -621,6 +657,11 @@ impl Bridge {
         if let Some(effort) = models::effort(&self.thinking) {
             command.args(["--effort", effort]);
         }
+        // Without this Claude Code keeps one fixed mode and never asks; with
+        // it, a tool it may not run becomes a dialog in the app.
+        if self.prompts_for_permission() {
+            command.args(["--permission-prompt-tool", "stdio"]);
+        }
         if let Some(session) = &self.session_id {
             command.args(["--resume", session]);
         }
@@ -679,6 +720,47 @@ impl Bridge {
         if let Some(claude) = self.claude.take() {
             claude.kill();
         }
+        // The asks in flight died with the process.
+        self.pending.clear();
+    }
+
+    /// Whether Claude Code asks this bridge before a tool it may not run.
+    fn prompts_for_permission(&self) -> bool {
+        !matches!(self.permission_mode.as_str(), "bypassPermissions" | "plan")
+    }
+
+    /// One `can_use_tool` ask, as the dialog the app shows.
+    fn permission_request(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        self.permission_seq += 1;
+        let id = format!("gsg-permission-{}", self.permission_seq);
+        let Some((pending, dialog)) = permissions::ask(record, &id) else {
+            // Any other control request is not a question for the person.
+            return Ok(());
+        };
+        self.pending.insert(id, pending);
+        self.write(out, &dialog)
+    }
+
+    /// The app's answer to a permission dialog, back to Claude Code as the
+    /// `control_response` it is waiting on.
+    fn answer_permission(&mut self, command: &Value) -> Result<()> {
+        let Some(pending) = command["id"]
+            .as_str()
+            .and_then(|id| self.pending.remove(id))
+        else {
+            return Ok(());
+        };
+        let choice = match command["cancelled"] == true {
+            true => None,
+            false => command["value"].as_str(),
+        };
+        let answer = permissions::answer(&pending, choice);
+        let Some(claude) = self.claude.as_mut() else {
+            return Ok(());
+        };
+        writeln!(claude.stdin, "{answer}")
+            .and_then(|_| claude.stdin.flush())
+            .map_err(|error| anyhow!(error))
     }
 
     fn state(&self) -> Value {
