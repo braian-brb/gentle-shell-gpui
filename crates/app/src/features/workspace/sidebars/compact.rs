@@ -34,7 +34,19 @@ fn compact_agent_status(running: bool, needs_you: bool, reduce_motion: bool) -> 
                 .border_color(ui::warning()),
         )
     } else if running {
-        Some(ui::tab_work_orbit(rems(6. / 16.), reduce_motion))
+        // The animated perimeter alone reads as nothing at this size: a lit
+        // dot on the corner says "working" too.
+        let mut orbit = ui::tab_work_orbit(rems(6. / 16.), reduce_motion).relative();
+        orbit = orbit.child(
+            div()
+                .absolute()
+                .right(px(-1.))
+                .bottom(px(-1.))
+                .size(rems(5. / 16.))
+                .rounded_full()
+                .bg(ui::accent()),
+        );
+        Some(orbit)
     } else {
         None
     }
@@ -82,12 +94,14 @@ impl Workspace {
                 .flex_none()
                 .justify_center()
                 .rounded_md()
-                .bg(color.opacity(0.12))
-                .border_1()
-                .border_color(if space.current {
-                    color
+                .bg(if space.current {
+                    color.opacity(0.34)
                 } else {
-                    gpui_kit::transparent_black()
+                    color.opacity(0.12)
+                })
+                .when(space.current, |d| d.border_2().border_color(color))
+                .when(!space.current, |d| {
+                    d.border_1().border_color(gpui_kit::transparent_black())
                 })
                 .hover(|d| d.bg(ui::surface_hover()))
                 .cursor_pointer()
@@ -261,7 +275,11 @@ impl Workspace {
                     .gap_px()
                     .justify_center()
                     .rounded_md()
-                    .when(tab.shown, |d| d.bg(ui::raised()))
+                    .when(tab.shown, |d| {
+                        d.bg(ui::petal().opacity(0.3))
+                            .border_1()
+                            .border_color(ui::petal().opacity(0.85))
+                    })
                     .hover(|d| d.bg(ui::surface_hover()))
                     .when(!self.popups_open(), |d| {
                         d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
