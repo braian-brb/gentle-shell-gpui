@@ -97,6 +97,10 @@ impl Entry {
             .clone()
             .unwrap_or_else(|| self.id.clone());
         for name in [
+            // The session model and the quick one: a Claude id here would ask
+            // the other backend for a model it does not have.
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_SMALL_FAST_MODEL",
             "ANTHROPIC_DEFAULT_OPUS_MODEL",
             "ANTHROPIC_DEFAULT_SONNET_MODEL",
             "ANTHROPIC_DEFAULT_HAIKU_MODEL",
