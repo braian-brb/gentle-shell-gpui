@@ -504,7 +504,8 @@ impl Render for Workspace {
                                             cx,
                                         ))
                                     })
-                                    .when(horizontal_tabs, |row| {
+                                    // zanagsu: zterm's tabs always show on top in mirror mode, even with vertical tabs.
+                                    .when(horizontal_tabs || self.zterm_mirror(), |row| {
                                         row.child(
                                             div()
                                                 .flex_none()
