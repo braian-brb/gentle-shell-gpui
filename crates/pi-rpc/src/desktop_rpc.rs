@@ -2365,7 +2365,9 @@ impl UsageLimit {
 
 /// One projected usage window: the human label, the derived usage percentage,
 /// the window length, its reset point, and the raw used/budget allowances when
-/// the server supplies them.
+/// the server supplies them. The label is the empty string for a window the
+/// server does not name (the period allowance the model id already names), so
+/// it is accepted as-is and the view supplies its own word.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UsageWindow {
     pub label: String,
@@ -2378,14 +2380,8 @@ pub struct UsageWindow {
 
 impl UsageWindow {
     fn from_data(data: &Value) -> Result<Self, DesktopRpcError> {
-        let label = string_field(data, "label")?;
-        if label.is_empty() {
-            return Err(DesktopRpcError::MalformedPayload(
-                "window has no label".into(),
-            ));
-        }
         Ok(Self {
-            label,
+            label: string_field(data, "label")?,
             used_percent: finite_number_field(data, "usedPercent")?,
             window_seconds: finite_number_field(data, "windowSeconds")?,
             reset_at: usage_reset_at_field(data, "resetAt")?,
