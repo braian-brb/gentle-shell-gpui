@@ -43,6 +43,17 @@ actions!(session, [Abort, Stop, ToggleAgents]);
 
 pub const CONTEXT: &str = "GentleSession";
 
+/// zanagsu: an agent tab that shows a pane host's Claude Code session by
+/// following its transcript (issue: patch 14), through `gsg-claude-direct
+/// --follow-pane`.
+#[derive(Clone, Debug)]
+pub struct ZtermFollow {
+    /// The host the pane lives in (`pane_host`'s kind: `zterm`).
+    pub host: String,
+    pub pane: u64,
+    pub session: String,
+}
+
 /// After an Esc that closed something, how long further Esc presses only
 /// close things and never stop the turn.
 const ESCAPE_SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
@@ -171,6 +182,9 @@ pub struct SessionView {
     /// Where this tab's agent runs (`features::backend`), fixed when it
     /// first starts so a restart resumes its conversation in the same place.
     runs_on: Option<gentle_core::backend::Backend>,
+    /// zanagsu: set before the backend starts to make this tab follow a zterm
+    /// pane with the Claude bridge instead of running Pi.
+    follow: Option<ZtermFollow>,
     /// This conversation is on screen with nothing over the window (the
     /// workspace says so): its web views may show.
     web_shown: bool,
@@ -441,6 +455,7 @@ impl SessionView {
             genui_mode: crate::features::genui::mode::mode(cx),
             canvas: None,
             runs_on: None,
+            follow: None,
             web_shown: false,
             composer,
             composer_focused: false,
@@ -575,6 +590,17 @@ impl SessionView {
     /// Pairs this agent with a canvas; set before its backend starts.
     pub fn set_canvas(&mut self, path: PathBuf) {
         self.canvas = Some(path);
+    }
+
+    /// zanagsu: makes this tab follow zterm pane `follow.pane` (its Claude
+    /// Code session); set before the backend starts.
+    pub fn set_zterm_follow(&mut self, follow: ZtermFollow) {
+        self.follow = Some(follow);
+    }
+
+    /// The zterm pane this tab follows, if it follows one.
+    pub fn zterm_follow(&self) -> Option<&ZtermFollow> {
+        self.follow.as_ref()
     }
 
     pub fn is_running(&self) -> bool {

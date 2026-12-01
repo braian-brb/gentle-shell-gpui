@@ -67,9 +67,6 @@ pub enum PaneKind {
     Canvas,
     /// Gentle Tower ([`crate::features::tower::TowerView`]).
     Tower,
-    /// zanagsu: a zterm pane's Claude Code session as chat
-    /// ([`crate::features::zterm_chat::ZtermChatView`]).
-    ZtermChat,
 }
 
 impl PaneKind {
@@ -81,7 +78,6 @@ impl PaneKind {
             PaneKind::History => IconName::GitGraph,
             PaneKind::Canvas => IconName::PenTool,
             PaneKind::Tower => IconName::Building2,
-            PaneKind::ZtermChat => IconName::Bot,
         }
     }
 }

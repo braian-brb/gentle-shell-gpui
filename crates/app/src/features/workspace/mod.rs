@@ -53,6 +53,8 @@ mod app_profile; // zanagsu: startup tab, Claude Code tab, profile chip
 mod badge;
 mod closed;
 mod commands;
+mod follow_cwd; // zanagsu: the Files sidebar follows the focused terminal
+mod hot_reload;
 pub(crate) mod last_tab;
 mod layout;
 mod leader;
@@ -73,9 +75,7 @@ mod tab_panel;
 mod tabs;
 mod view;
 pub mod zterm_keys; // zanagsu: zterm's keys
-mod follow_cwd; // zanagsu: the Files sidebar follows the focused terminal
-mod zterm_link; // zanagsu: zterm's spaces and tabs in the sidebar
-mod hot_reload; // zanagsu: live reload when the binary is rebuilt
+mod zterm_link; // zanagsu: zterm's spaces and tabs in the sidebar // zanagsu: live reload when the binary is rebuilt
 
 use menu::{OpenMenu, WorkspaceRename};
 
@@ -213,6 +213,9 @@ struct Pane {
     running: bool,
     /// An agent waits on a dialog only you can answer.
     needs_you: bool,
+    /// zanagsu: an agent tab that follows a pane host's pane (patch 14); it is
+    /// opened again from the sidebar, never restored from a saved layout.
+    follow: bool,
     _subscriptions: Vec<Subscription>,
 }
 

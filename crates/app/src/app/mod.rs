@@ -17,8 +17,8 @@ use crate::features::workspace::{
     FocusFiles, FocusNextPane, FocusPrevPane, GoToWorkspace1, GoToWorkspace2, GoToWorkspace3,
     GoToWorkspace4, GoToWorkspace5, GoToWorkspace6, GoToWorkspace7, GoToWorkspace8, GoToWorkspace9,
     NewCanvasTab, NewTab, NewTerminalTab, NextAgent, NextTab, NextWorkspace, PrevAgent, PrevTab,
-    PrevWorkspace, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleSidebar, ToggleZtermChat,
-    Workspace,
+    PrevWorkspace, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleSidebar,
+    ToggleZtermChat, Workspace,
 };
 use crate::features::workspace::{
     ExitPaneMode, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, ResizePaneDown,
@@ -499,7 +499,7 @@ crate::app::shortcuts::define_shortcuts! {
     ("Workspaces & tabs", "Next tab", "ctrl-tab", NextTab, None),
     ("Workspaces & tabs", "Previous tab", "ctrl-shift-tab", PrevTab, None),
     ("Workspaces & tabs", "Tile pane", if cfg!(target_os = "macos") { "cmd-d" } else { "ctrl-shift-d" }, TilePane, None),
-    ("Workspaces & tabs", "zterm: chat or terminal", if cfg!(target_os = "macos") { "cmd-shift-u" } else { "ctrl-shift-u" }, ToggleZtermChat, None),
+    ("Workspaces & tabs", "zterm: agent tab or terminal", if cfg!(target_os = "macos") { "cmd-shift-u" } else { "ctrl-shift-u" }, ToggleZtermChat, None),
     ("Workspaces & tabs", "Split down", if cfg!(target_os = "macos") { "cmd-shift-d" } else { "ctrl-shift-e" }, SplitDown, None),
     ("Workspaces & tabs", "Focus next pane", if cfg!(target_os = "macos") { "cmd-]" } else { "ctrl-]" }, FocusNextPane, None),
     ("Workspaces & tabs", "Focus previous pane", if cfg!(target_os = "macos") { "cmd-[" } else { "ctrl-[" }, FocusPrevPane, None),

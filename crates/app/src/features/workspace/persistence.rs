@@ -71,6 +71,11 @@ impl Workspace {
 
     pub(super) fn saved_pane(&self, id: PaneId, cx: &App) -> Option<SavedPane> {
         let pane = self.panes.get(&id)?;
+        // zanagsu: a follow tab shows a pane host's pane; the sidebar opens it
+        // again, so it is never part of a saved layout (patch 14).
+        if pane.follow {
+            return None;
+        }
         Some(SavedPane {
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),

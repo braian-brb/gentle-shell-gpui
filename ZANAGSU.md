@@ -176,59 +176,78 @@ instead (`app_profile::PATCHED_BUILD`).
    at an Anthropic-compatible `base_url`; adding a model is one entry, no
    rebuild. `crates/claude-direct/README.md` has the shape.
 
-14. **zterm's spaces as the sidebar** — a profile with `zterm_session` (the
-   `zanagsu` one defaults to `default`; `raw` has none) shows zterm's own
-   spaces in the tab navigator *instead of* the desktop's workspaces, built
-   from `zterm ls` (one JSON per pane) and kept live by a `zterm events
-   --agents` child (reopened when it ends). One item per space with its number
-   and the glyph and colour of its agent's state (the pane no other pane
-   opened, heaviest state first — the same pick as zterm's rail): as a tile in
-   the folded sidebar and as a space row with a chevron in the expanded one.
-   Opening a space shows its tabs (`tab N`, each tab's heaviest pane) and its
-   panes, named and with their branch. Choosing a space, a tab or a pane shows
-   that pane here through `open_zterm_pane(row)` — the one hook. A pane whose
-   agent is claude and whose `zterm ls` line carries a `transcript` (the
-   `.jsonl` of its Claude Code session, plus its `session_id`) opens as a
-   **native chat**: `features/zterm_chat/mod.rs` reads that file as Claude
-   Code writes it and draws it with the desktop chat's pieces — the user's
-   bubble (`TextView::markdown` in `ui::prose_style()`), the assistant's
-   Markdown, one card per tool (icon, its command or path, input, output),
-   and nothing for the kinds of record that are not the conversation. The
-   reading is incremental: `gentle_core::claude_transcript::Tailer` keeps a
-   byte offset and the half line it could not parse yet, feeds what grew into
-   a `gentle_core::transcript::Transcript` (the desktop's own model:
-   `type`/`message.content` records become Pi-shaped messages, `tool_result`
-   fills its `tool_use`'s card), and never re-reads what it read. The chat's
-   header shows the agent, its state (`working`/`ask`/`done`, pushed from the
-   link's `zterm events` thread) and a **Terminal** button; the composer sends
-   to the pane with `zterm send PANE TEXT --submit` (`--session` when it is
-   not `default`), so both sides are the same session. `⌘⇧U` (`ctrl-shift-u`)
-   is the way back: it shows the terminal attached to the focused chat pane,
-   and from that terminal the chat again. Any other pane, or a claude pane
-   whose transcript is not on disk yet, opens the terminal as before
-   (`zterm pane-attach PANE`, or the desktop pane already showing it).
-   `+` on a space runs `zterm tab new --space N`, the foot's `+` a `zterm space new`,
-   and a `×` (on hover in the folded rail) a `zterm close`. While the zterm
+14. **The pane host's spaces as the sidebar** — a profile names a pane host
+   (`pane_host: { kind: "zterm", session: "default" }`; the `zanagsu` and
+   `claude` profiles default to zterm's `default` session, `raw` has none, and
+   the old `zterm_session: "default"` string is still read) and the tab
+   navigator shows that host's own spaces *instead of* the desktop's
+   workspaces. Neither the sidebar nor the Claude bridge calls a terminal's
+   command line: both speak `pane_host::PaneHost` (`crates/pane-host`), whose
+   one implementation today is zterm (`pane_host::zterm`). The link reads the
+   panes with `host.list()` and keeps them live with `host.events(&[])` (a
+   child, one JSON per line, reopened when it ends). One item per space with
+   its number and the glyph and colour of its agent's state (the pane no other
+   pane opened, heaviest state first — the same pick as zterm's rail): as a
+   tile in the folded sidebar and as a space row with a chevron in the
+   expanded one. Opening a space shows its tabs (`tab N`, each tab's heaviest
+   pane) and its panes, named and with their branch. Choosing a space, a tab or
+   a pane shows that pane here through `open_zterm_pane(row)` — the one hook.
+   A pane whose agent is claude and whose listed line carries a `transcript`
+   (the `.jsonl` of its Claude Code session, plus its `session_id`) opens as a
+   **normal agent tab** whose agent command is the Claude bridge in follow
+   mode: `SessionView::set_zterm_follow` (called before the backend starts)
+   makes `session/lifecycle.rs` launch `gsg-claude-direct --mode rpc --host
+   zterm --host-session <S> --follow-pane <N>`, for that tab only — the app's
+   profile stays the one it was, and the tab gets no `--session` of its own.
+   The bridge takes the history from the pane's transcript and streams the
+   live turn as Pi RPC events, so the desktop draws it with its own chat:
+   bubbles, Thought, tool cards and dialogs, nothing hand-drawn. `⌘⇧U`
+   (`ctrl-shift-u`) toggles between that tab and the terminal attached to the
+   pane (`zterm pane-attach PANE`, through the host's `attach_command`). Any
+   other pane, or a claude pane whose transcript is not on disk yet, opens the
+   terminal as before. A follow tab is not restored on restart: `Pane.follow`
+   makes `saved_pane` skip it, and the sidebar opens it again. `+` on a space
+   runs the host's `create_tab(Some(N))`, the foot's `+` its `create_space`, and
+   a `×` (on hover in the folded rail) its `close(pane)`. While the host's
    session is there the navigator's search, activity row and new-agent tiles
-   make no sense and are left out; without zterm or without the session one
+   make no sense and are left out; without the host or without the session one
    line says so and nothing else — the workspace search stays for profiles
-   without `zterm_session`, which are untouched. New files:
-   `features/zterm_link/mod.rs` (the threads, the parsing, the space/tab pick,
-   `send_argv`/`send`, headless tests), `features/zterm_chat/mod.rs` (the
-   native chat pane and its tail), `core/src/claude_transcript.rs` (the
-   `.jsonl` reader and `Tailer`, headless tests),
-   `features/workspace/zterm_link.rs` (both navigators, the click, the hook,
-   the chat pane, the state push, the actions). Hooks: `features/mod.rs`,
-   `workspace/mod.rs` (module, the field, two calls, `ToggleZtermChat`),
-   `workspace/panes.rs` (`PaneKind::ZtermChat` is not a folder factory and is
-   not restored), `shared/pane.rs` (the kind and its icon),
-   `workspace/sidebars/mod.rs` (its label), `workspace/render.rs` (the action
-   chain), `app/mod.rs` (the shortcut), `workspace/sidebars/accordion.rs` and
-   `workspace/sidebars/compact.rs` (the first line of each navigator),
-   `workspace/sidebars/parts.rs` (`sidebar_compact_button`'s visibility),
-   `app/integration.rs` (the terminal factory's next program),
-   `terminal/mod.rs` (`new_command`, `spawn_pty`'s program),
-   `app_profile/mod.rs` (the field).
+   without a `pane_host`, which are untouched. `features/zterm_chat/mod.rs` and
+   `core/src/claude_transcript.rs` (the hand-drawn chat and its tail) are gone.
+   New files: `crates/pane-host/src/lib.rs` (the interface: `PaneHost`,
+   `PaneInfo`, `PaneEvent`, `Ask`, `EventStream`, the parsing, headless tests),
+   `crates/pane-host/src/zterm.rs` (zterm's one implementation, headless
+   tests), `features/zterm_link/mod.rs` (the host, the two threads, the
+   space/tab pick), `features/workspace/zterm_link.rs` (both navigators, the
+   click, the hook, the follow tab, the actions). Hooks: `features/mod.rs`,
+   `Cargo.toml` (the crate), `workspace/mod.rs` (module, the field, two calls,
+   `ToggleZtermChat`, `Pane.follow`), `workspace/panes.rs` (the follow flag's
+   default), `workspace/persistence.rs` (`saved_pane`), `session/mod.rs`
+   (`ZtermFollow`, `set_zterm_follow`) and `session/lifecycle.rs` (the launch),
+   `shared/pane.rs` (the kinds), `workspace/sidebars/mod.rs` (the labels),
+   `workspace/render.rs` (the action chain), `app/mod.rs` (the shortcut),
+   `workspace/sidebars/accordion.rs` and `workspace/sidebars/compact.rs` (the
+   first line of each navigator), `workspace/sidebars/parts.rs`
+   (`sidebar_compact_button`'s visibility), `app/integration.rs` (the terminal
+   factory's next program), `terminal/mod.rs` (`new_command`, `spawn_pty`'s
+   program), `app_profile/mod.rs` (`pane_host`, `follow_bridge_bin`).
+
+The pane-host contract: adding tmux or wezterm is one implementation of
+`PaneHost` (`crates/pane-host`), named in the profile as `pane_host.kind`, and
+nothing else. A host implements `kind`, `session`, `list` (its `PaneInfo`s: id,
+space, tab, title, cwd, agent, state, the Claude `transcript` and `session_id`,
+space name, label, branch, parent), `events(&[u64])` (a stream of `PaneEvent`s:
+`open`/`close`/`state`/`cwd`/`ready`, with the pane's info and, for an ask, its
+`Ask`; it ends when the host does and the caller opens another),
+`send(pane, text, submit)`, `keys(pane, keys)`, `answer(pane, choice, text)`
+(optionally `attach_command`; optionally `create_tab`, `create_space` and
+`close`, whose defaults are the `pane_host::unsupported` error). A host's
+events must carry the pane's Claude transcript path and session id: that is what
+the follow tab reads. A host without `answer` returns the unsupported error and
+the app shows the terminal instead of a dialog — never a dead dialog. The
+bridge for a follow tab is launched as `gsg-claude-direct --mode rpc --host
+zterm --host-session <S> --follow-pane <N>`, so it speaks the same interface
+and knows nothing of zterm's CLI.
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so
@@ -237,6 +256,11 @@ startup-tab hooks (a split with no focused pane too).
 
 ## Pending
 
+- A follow tab shows the pane's own turn only: subagent panels (each
+  `<session>/subagents/*.jsonl`) are not shown, and an `AskUserQuestion`
+  with several questions shows only the first one.
+- Only zterm is a pane host. The interface is ready (`crates/pane-host`);
+  tmux and wezterm have no implementation yet.
 - With a profile's own data folder upstream treats the app as an isolated
   copy (`platform/gsd.rs:69`): `gsd` isn't refreshed, so `gsd`,
   `gentle-open` and friends launched outside the app keep pointing at

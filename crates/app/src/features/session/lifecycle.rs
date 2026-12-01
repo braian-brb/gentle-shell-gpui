@@ -444,6 +444,8 @@ impl SessionView {
             ))
             .collect();
         let canvas = self.canvas.clone();
+        // zanagsu: this tab follows a zterm pane, not a Pi conversation.
+        let follow = self.follow.clone();
         // The backend chosen when the tab first started: a restart resumes
         // its conversation there, wherever new tabs go now.
         let runs_on = self.runs_on.clone();
@@ -461,10 +463,30 @@ impl SessionView {
                         .collect();
                     let mut spec =
                         crate::features::backend::launch_spec(&runs_on, &cwd, &env, &files)?;
+                    // zanagsu: a follow tab speaks to the Claude bridge, which
+                    // reads the pane's transcript and follows it live.
+                    if let Some(follow) = follow.as_ref() {
+                        spec.program = crate::features::app_profile::follow_bridge_bin();
+                        spec.args = vec![
+                            "--mode".into(),
+                            "rpc".into(),
+                            "--host".into(),
+                            follow.host.clone(),
+                            "--host-session".into(),
+                            follow.session.clone(),
+                            "--follow-pane".into(),
+                            follow.pane.to_string(),
+                        ];
+                        spec.bundled = None;
+                    }
                     let resolved = std::time::Instant::now();
                     // zanagsu: `--session` is Pi's; a claude profile resumes
-                    // its conversation inside its bridge.
-                    if let Some(path) = resume.as_ref().filter(|_| pi_rpc::pi_agent()) {
+                    // its conversation inside its bridge, and a follow tab has
+                    // no conversation of its own.
+                    if let Some(path) = resume
+                        .as_ref()
+                        .filter(|_| pi_rpc::pi_agent() && follow.is_none())
+                    {
                         // A conversation listed from this computer's view of the
                         // backend's home reads there as the backend's path.
                         let path = path.to_string_lossy();

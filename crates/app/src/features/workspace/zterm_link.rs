@@ -1,18 +1,20 @@
-//! zanagsu: zterm's spaces and tabs as the sidebar (ZANAGSU.md, patch 14).
+//! zanagsu: the pane host's spaces and tabs as the sidebar (ZANAGSU.md,
+//! patch 14).
 //!
-//! A profile with `zterm_session` gets zterm's own rail instead of the
-//! desktop's workspaces: one item per space (its number, the glyph and colour
-//! of its agent's state), and under it its tabs and panes. Choosing a space,
-//! a tab or a pane shows that pane here through `open_zterm_pane` — today a
-//! desktop terminal running `zterm pane-attach PANE`, the one already showing
-//! it when there is one. `+` opens a space or a tab in zterm and `×` closes a
-//! pane there, so both sides stay the same session. Without `zterm_session`
-//! (the `raw` profile) nothing of this is drawn.
+//! A profile with a `pane_host` (zterm today) gets that host's own rail
+//! instead of the desktop's workspaces: one item per space (its number, the
+//! glyph and colour of its agent's state), and under it its tabs and panes.
+//! Choosing a space, a tab or a pane shows that pane here through
+//! `open_zterm_pane` — a desktop terminal running the host's attach command,
+//! the one already showing it when there is one, or an agent tab that follows
+//! a Claude Code pane's transcript. `+` opens a space or a tab in the host and
+//! `×` closes a pane there, so both sides stay the same session. Without a
+//! `pane_host` (the `raw` profile) nothing of this is drawn.
 
 use super::*;
 use crate::features::app_profile;
-use crate::features::zterm_chat::{ZtermChatEvent, ZtermChatView};
-use crate::features::zterm_link::{self, Row};
+use crate::features::zterm_link::{self, chat_ready, pane_name};
+use pane_host::PaneInfo;
 
 /// A pane's agent in its state's colour, like zterm's rail.
 fn state_color(state: Option<&str>) -> Hsla {
@@ -25,7 +27,7 @@ fn state_color(state: Option<&str>) -> Hsla {
 }
 
 /// A row's mark: its agent's glyph in its state's colour.
-fn mark(row: Option<&Row>) -> (Option<char>, Hsla) {
+fn mark(row: Option<&PaneInfo>) -> (Option<char>, Hsla) {
     let agent = row
         .and_then(|r| r.agent.as_deref())
         .map(zterm_link::agent_glyph);
@@ -42,9 +44,10 @@ const TILE_GROUP: &str = "zterm-tile";
 impl Workspace {
     /// Watch the profile's zterm session, if it names one.
     pub(super) fn zterm_start(&mut self, cx: &mut Context<Self>) {
-        let session = app_profile::active().zterm_session;
-        let Some(session) = session else { return };
-        self.zterm_link.start(&session);
+        let Some(config) = app_profile::active().pane_host else {
+            return;
+        };
+        self.zterm_link.start(&config);
         self.zterm_link.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -52,7 +55,6 @@ impl Workspace {
                     .await;
                 let Ok(()) = this.update(cx, |this, cx| {
                     if this.zterm_link.poll_once() {
-                        this.zterm_sync_chat_states(cx);
                         cx.notify();
                     }
                 }) else {
@@ -230,14 +232,14 @@ impl Workspace {
         &self,
         space: u64,
         tab: u64,
-        rows: &[&Row],
+        rows: &[&PaneInfo],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let row = self.zterm_link.tab_row(space, tab).cloned();
         let (glyph, color) = mark(row.as_ref());
         let name = row
             .as_ref()
-            .map(|r| r.name().to_string())
+            .map(|r| pane_name(r).to_string())
             .unwrap_or_default();
         let tip: SharedString = format!("{space} · tab {tab} · {name}").into();
         h_flex()
@@ -275,12 +277,12 @@ impl Workspace {
     }
 
     /// One pane: its agent's dot, its name, its branch; a click opens it.
-    fn zterm_row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let pane = row.pane;
-        let name = row.name().to_string();
+    fn zterm_row(&self, row: &PaneInfo, cx: &mut Context<Self>) -> AnyElement {
+        let pane = row.id;
+        let name = pane_name(row).to_string();
         let branch = row.branch.clone();
         let agent = row.agent.clone().unwrap_or_default();
-        let attached = self.zterm_link.panes.contains_key(&pane);
+        let attached = self.zterm_link.shows(pane);
         let state = row.state.clone();
         let r = row.clone();
         let mut line = h_flex()
@@ -440,7 +442,7 @@ impl Workspace {
         &self,
         space: u64,
         name: &str,
-        tabs: &[(u64, Vec<&Row>)],
+        tabs: &[(u64, Vec<&PaneInfo>)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let row = self.zterm_link.space_row(space).cloned();
@@ -515,11 +517,11 @@ impl Workspace {
 
     /// A tab's tile (or one of its panes'): the agent's mark, its number, and
     /// a `×` on hover that closes it in zterm.
-    fn zterm_pane_tile(&self, number: u64, row: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let pane = row.pane;
+    fn zterm_pane_tile(&self, number: u64, row: &PaneInfo, cx: &mut Context<Self>) -> AnyElement {
+        let pane = row.id;
         let (glyph, color) = mark(Some(row));
-        let attached = self.zterm_link.panes.contains_key(&pane);
-        let name = row.name().to_string();
+        let attached = self.zterm_link.shows(pane);
+        let name = pane_name(row).to_string();
         let tip: SharedString = format!("{name} · pane {pane}").into();
         let r = row.clone();
         h_flex()
@@ -633,84 +635,57 @@ impl Workspace {
 
     // ---- the hooks -------------------------------------------------------
 
-    /// Show pane `row.pane` of zterm here. This is the one place the sidebar
-    /// opens a pane: a Claude Code pane with a transcript opens as a native
-    /// chat, every other pane as the terminal attached to it.
-    fn open_zterm_pane(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show pane `row.id` of the host here. This is the one place the sidebar
+    /// opens a pane: a Claude Code pane with a transcript opens as an agent tab
+    /// following it, every other pane as the terminal attached to it.
+    fn open_zterm_pane(&mut self, row: &PaneInfo, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = PathBuf::from(&row.cwd);
         let cwd = if cwd.is_dir() { cwd } else { self.root() };
-        if row.chat_ready() {
-            self.zterm_chat(row, cwd, window, cx);
+        if chat_ready(row) {
+            self.zterm_follow(row, cwd, window, cx);
             return;
         }
-        self.zterm_attach(row.pane, cwd, window, cx);
+        self.zterm_attach(row.id, cwd, window, cx);
     }
 
-    /// Show pane `row.pane`'s Claude Code session as a native chat: the pane
-    /// already showing it, or a new one reading the transcript it names.
-    fn zterm_chat(&mut self, row: &Row, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = self.panes.iter().find_map(|(id, pane)| {
-            let chat = pane.item.view.clone().downcast::<ZtermChatView>().ok()?;
-            (chat.read(cx).pane() == row.pane).then_some(*id)
-        });
-        if let Some(id) = existing
+    /// Show pane `row.id`'s Claude Code session as a normal agent tab that
+    /// follows it: the tab already showing it, or a new one, whose agent is the
+    /// bridge in follow mode (it reads the pane's transcript and follows it).
+    fn zterm_follow(
+        &mut self,
+        row: &PaneInfo,
+        cwd: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.zterm_link.panes.get(&row.id).copied()
             && self.panes.contains_key(&id)
         {
             self.reveal_pane(id, window, cx);
             return;
         }
-        let Some(path) = row.transcript.clone() else {
-            return;
-        };
         let session = self.zterm_link.session().unwrap_or("default").to_string();
-        let view = cx.new(|cx| {
-            ZtermChatView::new(
-                row.pane,
-                &session,
-                PathBuf::from(path),
-                row.name().to_string(),
-                row.agent.clone(),
-                window,
-                cx,
-            )
-        });
-        if let Some(state) = row.state.clone() {
-            view.update(cx, |view, cx| view.set_state(Some(state), cx));
+        let host = self.zterm_link.kind().to_string();
+        let id = self.new_agent_pane(cwd, None, None, false, window, cx);
+        if let Some(view) = self.panes.get(&id).and_then(|p| p.session.clone()) {
+            view.update(cx, |view, cx| {
+                view.set_zterm_follow(crate::features::session::ZtermFollow {
+                    host,
+                    pane: row.id,
+                    session,
+                });
+                // The pane's own name, from the first frame.
+                view.set_restored_title(Some(pane_name(row).to_string()));
+                view.ensure_started(window, cx);
+            });
         }
-        let focus = view.read(cx).focus_handle(cx);
-        let title = {
-            let view = view.clone();
-            Rc::new(move |cx: &App| view.read(cx).title())
-        };
-        let item = PaneItem {
-            kind: PaneKind::ZtermChat,
-            view: view.clone().into(),
-            focus,
-            title,
-            unsaved: None,
-        };
-        let id = self.file_pane(item, cwd.clone(), cx);
-        // Not a file: its folder is the pane's cwd, and it is not restored
-        // from a saved layout (it is opened again from the sidebar).
+        // Not a file, and not restored from a saved layout: the sidebar opens
+        // it again.
         if let Some(pane) = self.panes.get_mut(&id) {
             pane.path = None;
-            pane.cwd = cwd.clone();
+            pane.follow = true;
         }
-        let subscription = cx.subscribe_in(
-            &view,
-            window,
-            move |this, view, event: &ZtermChatEvent, window, cx| {
-                if *event != ZtermChatEvent::ShowTerminal {
-                    return;
-                }
-                let pane = view.read(cx).pane();
-                this.zterm_attach(pane, cwd.clone(), window, cx);
-            },
-        );
-        if let Some(pane) = self.panes.get_mut(&id) {
-            pane._subscriptions.push(subscription);
-        }
-        self.zterm_link.panes.insert(row.pane, id);
+        self.zterm_link.panes.insert(row.id, id);
         self.push_pane_tab(id, window, cx);
     }
 
@@ -725,22 +700,33 @@ impl Workspace {
         let Some(id) = self.focused_pane() else {
             return;
         };
-        let Some(pane) = self.panes.get(&id) else {
+        let Some((cwd, kind, session)) = self
+            .panes
+            .get(&id)
+            .map(|pane| (pane.cwd.clone(), pane.item.kind, pane.session.clone()))
+        else {
             return;
         };
-        let cwd = pane.cwd.clone();
-        if let Ok(chat) = pane.item.view.clone().downcast::<ZtermChatView>() {
-            let number = chat.read(cx).pane();
-            self.zterm_attach(number, cwd, window, cx);
+        // A tab that follows a pane: the terminal attached to it.
+        if session.is_some_and(|session| session.read(cx).zterm_follow().is_some()) {
+            let number = self
+                .zterm_link
+                .panes
+                .iter()
+                .find(|(_, desktop)| **desktop == id)
+                .map(|(number, _)| *number);
+            if let Some(number) = number {
+                self.zterm_attach(number, cwd, window, cx);
+            }
             return;
         }
-        if pane.item.kind != PaneKind::Terminal {
+        if kind != PaneKind::Terminal {
             return;
         }
-        // The zterm pane this terminal shows, if it shows one.
+        // The host pane this terminal shows, if it shows one.
         let Some(number) = self
             .zterm_link
-            .panes
+            .terminals
             .iter()
             .find(|(_, desktop)| **desktop == id)
             .map(|(number, _)| *number)
@@ -751,36 +737,16 @@ impl Workspace {
             .zterm_link
             .rows()
             .iter()
-            .find(|row| row.pane == number)
+            .find(|row| row.id == number)
             .cloned()
         else {
             return;
         };
-        if row.chat_ready() {
-            self.zterm_chat(&row, cwd, window, cx);
-        }
+        self.open_zterm_pane(&row, window, cx);
     }
 
-    /// The state a zterm pane's chat shows in its header, from `zterm
-    /// events`: pushed to every chat pane when the link reads news.
-    fn zterm_sync_chat_states(&mut self, cx: &mut Context<Self>) {
-        for pane in self.panes.values_mut() {
-            let Ok(chat) = pane.item.view.clone().downcast::<ZtermChatView>() else {
-                continue;
-            };
-            let number = chat.read(cx).pane();
-            let state = self
-                .zterm_link
-                .rows()
-                .iter()
-                .find(|row| row.pane == number)
-                .and_then(|row| row.state.clone());
-            chat.update(cx, |chat, cx| chat.set_state(state, cx));
-        }
-    }
-
-    /// Show pane `pane` of zterm here: the desktop pane already showing it,
-    /// or a new terminal running `zterm pane-attach`.
+    /// Show pane `pane` of the host here: the terminal already attached to it,
+    /// or a new one running the host's attach command.
     fn zterm_attach(
         &mut self,
         pane: u64,
@@ -788,60 +754,50 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = self.zterm_link.panes.get(&pane).copied()
+        if let Some(id) = self.zterm_link.terminals.get(&pane).copied()
             && self.panes.contains_key(&id)
         {
             self.reveal_pane(id, window, cx);
             return;
         }
-        let session = self.zterm_link.session().unwrap_or("default").to_string();
-        zterm_link::set_next_program(zterm_link::attach_argv(&session, pane));
+        let Some(argv) = self.zterm_link.attach_command(pane) else {
+            return;
+        };
+        zterm_link::set_next_program(argv);
         self.open_tab(PaneKind::Terminal, cwd, None, None, window, cx);
         if let Some(id) = self.tab().and_then(|tab| tab.focused()) {
-            self.zterm_link.panes.insert(pane, id);
+            self.zterm_link.terminals.insert(pane, id);
         }
         cx.notify();
     }
 
-    /// `zterm tab new --space N`, in this workspace's folder.
+    /// A new tab in `space` of the host, in this workspace's folder.
     fn zterm_new_tab(&mut self, space: u64) {
-        let session = self.zterm_link.session().unwrap_or("default");
         let cwd = self.root().display().to_string();
-        let args = vec![
-            "tab".to_string(),
-            "new".to_string(),
-            "--space".to_string(),
-            space.to_string(),
-            "--cwd".to_string(),
-            cwd,
-        ];
-        zterm_link::command(session, &args);
+        self.zterm_link.create_tab(Some(space), &cwd);
         self.zterm_link.refresh_now();
     }
 
-    /// `zterm space new`, in this workspace's folder.
+    /// A new space in the host, in this workspace's folder.
     fn zterm_new_space(&mut self) {
-        let session = self.zterm_link.session().unwrap_or("default");
         let cwd = self.root().display().to_string();
-        let args = vec![
-            "space".to_string(),
-            "new".to_string(),
-            "--cwd".to_string(),
-            cwd,
-        ];
-        zterm_link::command(session, &args);
+        self.zterm_link.create_space(&cwd);
         self.zterm_link.refresh_now();
     }
 
-    /// Close pane `pane` in zterm, and the desktop pane showing it.
+    /// Close pane `pane` in the host, and the desktop panes showing it.
     fn zterm_close(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let session = self.zterm_link.session().unwrap_or("default");
-        let args = vec!["close".to_string(), pane.to_string()];
-        zterm_link::command(session, &args);
-        if let Some(id) = self.zterm_link.panes.remove(&pane)
-            && self.panes.contains_key(&id)
+        self.zterm_link.close(pane);
+        for id in [
+            self.zterm_link.panes.remove(&pane),
+            self.zterm_link.terminals.remove(&pane),
+        ]
+        .into_iter()
+        .flatten()
         {
-            self.close_pane(id, window, cx);
+            if self.panes.contains_key(&id) {
+                self.close_pane(id, window, cx);
+            }
         }
         self.zterm_link.refresh_now();
         cx.notify();

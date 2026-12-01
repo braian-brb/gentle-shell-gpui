@@ -176,6 +176,7 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            follow: false,
             _subscriptions: subscriptions,
         };
         pane.sync_chrome(cx);
@@ -377,7 +378,7 @@ impl Workspace {
             PaneKind::Canvas => factories.canvas,
             PaneKind::Tower => factories.tower,
             // zanagsu: built by the zterm link, not by a folder factory.
-            PaneKind::Agent | PaneKind::ZtermChat => None,
+            PaneKind::Agent => None,
         };
         let Some(factory) = factory else {
             window.push_notification(
@@ -388,7 +389,6 @@ impl Workspace {
                         PaneKind::History => "Git",
                         PaneKind::Canvas => "Canvas",
                         PaneKind::Tower => "Tower",
-                        PaneKind::ZtermChat => "Chat",
                         _ => "Terminal",
                     }
                 )),
@@ -453,6 +453,7 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            follow: false,
             _subscriptions: subscriptions,
         };
         pane.sync_chrome(cx);
@@ -507,6 +508,7 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            follow: false,
             _subscriptions: Vec::new(),
         };
         pane.sync_chrome(cx);
@@ -532,8 +534,6 @@ impl Workspace {
             | PaneKind::History
             | PaneKind::Canvas
             | PaneKind::Tower => self.new_factory_pane(kind, target, window, cx),
-            // Only the zterm link builds one, with the pane it shows.
-            PaneKind::ZtermChat => None,
         }
     }
 
@@ -576,9 +576,6 @@ impl Workspace {
             instead
         };
         let id = match saved.kind {
-            // zanagsu: a zterm chat pane is opened again from the sidebar
-            // (its workspace is the session, not a saved conversation).
-            PaneKind::ZtermChat => return None,
             PaneKind::Agent => {
                 let resume = saved.session.clone().filter(|p| p.exists());
                 // Started once its tab is shown (see `start_shown`).

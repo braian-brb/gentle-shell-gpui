@@ -113,8 +113,25 @@ pub struct AppProfile {
     pub startup_tab: StartupTab,
     pub frame: Frame,
     pub env: BTreeMap<String, String>,
-    /// zanagsu: the zterm session whose panes the sidebar shows, if any.
-    pub zterm_session: Option<String>,
+    /// zanagsu: the terminal that hosts the panes whose sidebar the app shows
+    /// (patch 14), if any.
+    pub pane_host: Option<PaneHostConfig>,
+}
+
+/// zanagsu: which pane host to speak to, and its session
+/// (`pane_host: { kind: "zterm", session: "default" }`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaneHostConfig {
+    /// `zterm` today; see `pane_host::from_config`.
+    pub kind: String,
+    pub session: String,
+}
+
+/// `pane_host` as the file writes it: both fields optional.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct PaneHostEntry {
+    pub kind: Option<String>,
+    pub session: Option<String>,
 }
 
 /// One profile as written in `app-profiles.json`: every field optional, laid
@@ -129,7 +146,11 @@ pub struct ProfileEntry {
     pub frame: Option<Frame>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// zanagsu: `zterm_session`, e.g. `"default"`; absent, no zterm link.
+    /// zanagsu: `pane_host`, e.g. `{ "kind": "zterm", "session": "default" }`;
+    /// absent, no link.
+    pub pane_host: Option<PaneHostEntry>,
+    /// zanagsu: the old name of `pane_host` (a zterm session); still read, so
+    /// an existing file keeps working.
     pub zterm_session: Option<String>,
 }
 
@@ -177,8 +198,11 @@ fn builtin(name: &str, data: Option<&Path>) -> AppProfile {
             Frame::Flat
         },
         env: BTreeMap::new(),
-        // zanagsu: the default session, as raw has no zterm link.
-        zterm_session: (name != RAW).then(|| "default".to_string()),
+        // zanagsu: zterm in its default session, as raw has no pane host.
+        pane_host: (name != RAW).then(|| PaneHostConfig {
+            kind: "zterm".to_string(),
+            session: "default".to_string(),
+        }),
     }
 }
 
@@ -225,9 +249,29 @@ pub fn resolve(
         if let Some(frame) = entry.frame {
             profile.frame = frame;
         }
-        // zanagsu: an empty value turns the zterm link off.
-        if let Some(session) = entry.zterm_session.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            profile.zterm_session = Some(session.to_string());
+        // zanagsu: the pane host to show; the old `zterm_session` string still
+        // names one, and an empty value turns the link off.
+        if let Some(host) = &entry.pane_host {
+            let kind = host
+                .kind
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty());
+            let session = host
+                .session
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            profile.pane_host = Some(PaneHostConfig {
+                kind: kind.unwrap_or("zterm").to_string(),
+                session: session.unwrap_or("default").to_string(),
+            });
+        }
+        if let Some(session) = entry.zterm_session.as_deref().map(str::trim) {
+            profile.pane_host = (!session.is_empty()).then(|| PaneHostConfig {
+                kind: "zterm".to_string(),
+                session: session.to_string(),
+            });
         }
         profile.env = entry.env.clone();
     }
@@ -325,6 +369,12 @@ fn agent_bin(command: &str, home: Option<&Path>) -> PathBuf {
         .map(|dir| dir.join(&path))
         .find(|candidate| candidate.is_file())
         .unwrap_or(path)
+}
+
+/// zanagsu: the Claude bridge, for a tab that follows a zterm pane though
+/// the profile itself runs Pi (patch 14).
+pub fn follow_bridge_bin() -> PathBuf {
+    agent_bin(CLAUDE_AGENT, dirs::home_dir().as_deref())
 }
 
 /// Choose the profile and set its environment. Runs first in `main`, before
