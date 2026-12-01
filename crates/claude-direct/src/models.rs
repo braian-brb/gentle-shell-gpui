@@ -35,6 +35,15 @@ pub fn model_object(id: &str) -> Value {
     })
 }
 
+/// The context window this app shows for `id`.
+pub fn context_window(id: &str) -> u64 {
+    MODELS
+        .iter()
+        .find(|(known, _, _)| *known == id)
+        .map(|(_, _, window)| *window)
+        .unwrap_or(200_000)
+}
+
 /// Every model Claude Code can be asked for.
 pub fn known_models() -> Vec<Value> {
     MODELS.iter().map(|(id, _, _)| model_object(id)).collect()

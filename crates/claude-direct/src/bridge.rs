@@ -13,6 +13,7 @@ use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 
 use crate::args::{self, Options};
+use crate::desktop::{self, Desktop};
 use crate::map::Translator;
 use crate::models;
 
@@ -63,6 +64,12 @@ pub struct Bridge {
     /// The `abort` request waiting for its turn to end.
     abort: Option<String>,
     translator: Translator,
+    /// What the app asks about subagents and jobs: Claude Code's own tasks.
+    desktop: Desktop,
+    /// How many Desktop widget records went out, for their Ui ids.
+    widget: u64,
+    /// The lists as last published, so only a real change is an event.
+    published: String,
     messages: Vec<Value>,
     last_text: String,
     session_name: Option<String>,
@@ -71,6 +78,7 @@ pub struct Bridge {
     cache_read: u64,
     cache_write: u64,
     cost: f64,
+    context_window: u64,
     user_messages: u64,
     assistant_messages: u64,
     tool_calls: u64,
@@ -130,6 +138,9 @@ impl Bridge {
             closed: false,
             abort: None,
             translator: Translator::default(),
+            desktop: Desktop::default(),
+            widget: 0,
+            published: String::new(),
             messages: Vec::new(),
             last_text: String::new(),
             session_name: None,
@@ -138,6 +149,7 @@ impl Bridge {
             cache_read: 0,
             cache_write: 0,
             cost: 0.0,
+            context_window: 200_000,
             user_messages: 0,
             assistant_messages: 0,
             tool_calls: 0,
@@ -300,6 +312,9 @@ impl Bridge {
         {
             self.session_id = Some(id.to_string());
         }
+        if self.desktop.observe(record) {
+            self.publish_lists(out)?;
+        }
         let events = self.translator.feed(record);
         if let Some(last) = events.last()
             && last["type"] == "agent_settled"
@@ -343,7 +358,19 @@ impl Bridge {
                 json!({"messages": self.messages}),
                 true,
             ),
-            "get_commands" => self.respond(out, id, "get_commands", json!({"commands": []}), true),
+            // `gentle:desktop` is what the app's gate reads to open the
+            // Desktop channel; Claude Code's own slash commands are not listed.
+            "get_commands" => self.respond(
+                out,
+                id,
+                "get_commands",
+                json!({"commands": [{
+                    "name": "gentle:desktop",
+                    "description": "Gentle Desktop RPC channel",
+                    "source": "builtin",
+                }]}),
+                true,
+            ),
             "get_available_models" => self.respond(
                 out,
                 id,
@@ -377,6 +404,11 @@ impl Bridge {
                         "total": self.input_tokens + self.output_tokens + self.cache_read + self.cache_write,
                     },
                     "cost": self.cost,
+                    "contextUsage": {
+                        "tokens": self.input_tokens + self.cache_read,
+                        "contextWindow": self.context_window,
+                        "percent": null,
+                    },
                 }),
                 true,
             ),
@@ -439,6 +471,12 @@ impl Bridge {
     }
 
     fn prompt(&mut self, command: &Value, id: Value, out: &mut impl Write) -> Result<()> {
+        let message = command["message"].as_str().unwrap_or_default().to_string();
+        // The app's own channel: answered here, never sent to Claude Code, and
+        // answerable while a turn is running.
+        if desktop::is_request(&message) {
+            return self.answer_desktop(&message, id, out);
+        }
         if self.busy {
             return self.fail_error(
                 out,
@@ -447,7 +485,6 @@ impl Bridge {
                 "Claude Code is still working on the last turn; abort it first.",
             );
         }
-        let message = command["message"].as_str().unwrap_or_default().to_string();
         let images = command["images"].as_array().cloned().unwrap_or_default();
         if let Err(error) = self.send_prompt(&message, &images) {
             return self.fail_error(
@@ -458,6 +495,7 @@ impl Bridge {
             );
         }
         self.busy = true;
+        self.respond(out, id, "prompt", json!({"disposition": "started"}), true)?;
         let user = json!({
             "role": "user",
             "content": if images.is_empty() {
@@ -481,8 +519,56 @@ impl Bridge {
                 json!({"type": "message_end", "message": user}),
             ],
             out,
-        )?;
-        self.respond(out, id, "prompt", json!({"disposition": "started"}), true)
+        )
+    }
+
+    /// One `/gentle:desktop` request: the outer `prompt` answer the app needs
+    /// to stop waiting, then the domain record on the widget it reads.
+    fn answer_desktop(&mut self, message: &str, id: Value, out: &mut impl Write) -> Result<()> {
+        self.respond(out, id, "prompt", json!({"disposition": "handled"}), true)?;
+        let payload = message.trim_start_matches(desktop::PROMPT_COMMAND).trim();
+        let record = match serde_json::from_str::<Value>(payload) {
+            Ok(request) => {
+                let request_id = request["requestId"].as_str().map(str::to_string);
+                desktop::response(request_id.as_deref(), self.desktop.answer(&request))
+            }
+            Err(error) => desktop::response(
+                None,
+                Err(("invalid_request".to_string(), error.to_string())),
+            ),
+        };
+        self.write_widget(out, &record)
+    }
+
+    /// Tell the app its lists moved, so the rail and the jobs chip follow the
+    /// work as it happens instead of at the next poll.
+    fn publish_lists(&mut self, out: &mut impl Write) -> Result<()> {
+        // A message arriving is not a list change: the thread moved, and the
+        // app reads that from `get_subagent_thread`.
+        let signature = self.desktop.change_marker();
+        if signature == self.published {
+            return Ok(());
+        }
+        self.published = signature;
+        let agents = self.desktop.subagents();
+        let event = self.desktop.event("agents_update", agents);
+        self.write_widget(out, &event)?;
+        let jobs = self.desktop.jobs();
+        let event = self.desktop.event("jobs_update", jobs);
+        self.write_widget(out, &event)
+    }
+
+    /// One Desktop record, as the widget the app decodes it from.
+    fn write_widget(&mut self, out: &mut impl Write, record: &Value) -> Result<()> {
+        self.widget += 1;
+        let request = json!({
+            "type": "extension_ui_request",
+            "id": format!("gsg-desktop-{}", self.widget),
+            "method": "setWidget",
+            "widgetKey": desktop::WIDGET_KEY,
+            "widgetLines": [record.to_string()],
+        });
+        self.write(out, &request)
     }
 
     /// One user message on Claude Code's stdin, starting the process first if
@@ -518,6 +604,7 @@ impl Bridge {
     fn spawn(&mut self) -> Result<()> {
         let program = args::program();
         let mut command = Command::new(&program);
+        self.context_window = models::context_window(&self.model);
         command.args([
             "-p",
             "--input-format",

@@ -1,0 +1,795 @@
+//! The `gentle-shell.desktop-rpc/v1` server, fed by Claude Code's own records.
+//!
+//! The app asks a session about its subagents and background jobs with a
+//! `/gentle:desktop <json>` prompt and reads the answer from a `setWidget`
+//! request (widget key `gentle-desktop-rpc`, one JSON record per line). This
+//! module builds those records from what Claude Code reports: `task_started` /
+//! `task_updated` / `task_notification` for the task list, and the messages
+//! carrying a `parent_tool_use_id` for a subagent's thread.
+//!
+//! Only the methods this bridge actually serves are advertised: there is no
+//! per-subagent or per-job cancel, because Claude Code has none that this
+//! bridge can reach.
+
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+/// The protocol this channel speaks, as the app's client checks it.
+pub const SCHEMA: &str = "gentle-shell.desktop-rpc/v1";
+
+/// The widget the app reads records from.
+pub const WIDGET_KEY: &str = "gentle-desktop-rpc";
+
+/// The prompt prefix the app sends a Desktop request in.
+pub const PROMPT_COMMAND: &str = "/gentle:desktop";
+
+/// Methods this bridge serves, and nothing else.
+pub const METHODS: &[&str] = &[
+    "capabilities",
+    "get_snapshot",
+    "list_subagents",
+    "get_subagent_thread",
+    "list_jobs",
+    "get_job_output",
+];
+
+/// Events this bridge publishes.
+pub const EVENTS: &[&str] = &["agents_update", "jobs_update"];
+
+/// One item of a subagent thread, in the protocol's own shape.
+#[derive(Clone)]
+enum Item {
+    Text(String),
+    Thinking(String),
+    Tool {
+        id: String,
+        name: String,
+        args: String,
+        running: bool,
+        is_error: bool,
+        output: String,
+    },
+}
+
+impl Item {
+    fn value(&self) -> Value {
+        match self {
+            Self::Text(text) => json!({"kind": "text", "text": cut(text, 2000)}),
+            Self::Thinking(text) => json!({"kind": "thinking", "text": cut(text, 2000)}),
+            Self::Tool {
+                name,
+                args,
+                running,
+                is_error,
+                output,
+                ..
+            } => json!({
+                "kind": "tool",
+                "name": name,
+                "args": cut(args, 500),
+                "running": running,
+                "isError": is_error,
+                "output": cut(output, 500),
+            }),
+        }
+    }
+}
+
+/// Cut at `limit` characters, marking the cut the way the protocol does.
+fn cut(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((index, _)) => format!("{}…", &text[..index]),
+        None => text.to_string(),
+    }
+}
+
+struct Agent {
+    id: String,
+    agent: String,
+    status: String,
+    model: Option<String>,
+    thread: Vec<Item>,
+    turns: u64,
+    tool_calls: u64,
+    active_tool: Option<String>,
+    total_tokens: u64,
+}
+
+impl Agent {
+    fn last_step(&self) -> &'static str {
+        match self.status.as_str() {
+            "done" => "completed",
+            "failed" => "failed",
+            "cancelled" => "cancelled",
+            _ => "running",
+        }
+    }
+
+    fn value(&self) -> Value {
+        json!({
+            "id": self.id,
+            "agent": self.agent,
+            "status": self.status,
+            "model": self.model,
+            "lastStep": self.last_step(),
+            "turns": self.turns,
+            "toolCalls": self.tool_calls,
+            "activeTool": self.active_tool,
+            "usage": {"total": self.total_tokens, "cost": 0.0},
+        })
+    }
+}
+
+struct Job {
+    id: String,
+    label: String,
+    status: String,
+    started_at: u64,
+    ended_at: Option<u64>,
+    exit_code: Option<i32>,
+    /// Where Claude Code writes this job's output.
+    output_file: Option<String>,
+    /// What the tool result itself said, when there was no file.
+    said: String,
+}
+
+impl Job {
+    fn value(&self) -> Value {
+        json!({
+            "id": self.id,
+            "label": self.label,
+            "status": self.status,
+            "startedAt": self.started_at,
+            "endedAt": self.ended_at,
+            "exitCode": self.exit_code,
+        })
+    }
+}
+
+/// Everything the app can ask about: the subagents and the jobs Claude Code
+/// reported, plus the sequence number its events carry.
+#[derive(Default)]
+pub struct Desktop {
+    seq: u64,
+    order: Vec<String>,
+    agents: HashMap<String, Agent>,
+    jobs: HashMap<String, Job>,
+    /// Subagent: `tool_use` id -> the task id Claude Code filed it under.
+    task_of_tool: HashMap<String, String>,
+    /// A background command's `tool_use` id -> its job id.
+    job_of_tool: HashMap<String, String>,
+    /// The tool calls a top-level message opened, by id, so their results find
+    /// their way back to what they started.
+    started: HashMap<String, String>,
+}
+
+impl Desktop {
+    /// Take one Claude Code record. `true` when the app's lists changed.
+    pub fn observe(&mut self, record: &Value) -> bool {
+        match record["type"].as_str() {
+            Some("system") => self.system(record),
+            Some("assistant") => self.assistant(record),
+            Some("user") => self.result(record),
+            // The turn closed around these: nothing is still writing.
+            Some("result") => {
+                let mut changed = false;
+                for job in self.jobs.values_mut() {
+                    if job.status == "running" {
+                        let now = now();
+                        job.status = "done".to_string();
+                        job.ended_at = Some(now);
+                        changed = true;
+                    }
+                }
+                changed
+            }
+            _ => false,
+        }
+    }
+
+    fn system(&mut self, record: &Value) -> bool {
+        match record["subtype"].as_str() {
+            Some("task_started") => {
+                let task_type = record["task_type"].as_str().unwrap_or_default();
+                let tool_use_id = record["tool_use_id"].as_str().unwrap_or_default();
+                let description = record["description"].as_str().unwrap_or_default();
+                match task_type {
+                    "local_agent" => {
+                        let id = if tool_use_id.is_empty() {
+                            record["task_id"].as_str().unwrap_or_default().to_string()
+                        } else {
+                            tool_use_id.to_string()
+                        };
+                        if self.agents.contains_key(&id) {
+                            return false;
+                        }
+                        let agent = Agent {
+                            id: id.clone(),
+                            agent: record["subagent_type"]
+                                .as_str()
+                                .filter(|kind| !kind.is_empty())
+                                .unwrap_or("subagent")
+                                .to_string(),
+                            status: "running".to_string(),
+                            model: record["model"].as_str().map(str::to_string),
+                            thread: Vec::new(),
+                            turns: 0,
+                            tool_calls: 0,
+                            active_tool: None,
+                            total_tokens: 0,
+                        };
+                        if let Some(task) = record["task_id"].as_str() {
+                            self.task_of_tool.insert(task.to_string(), id.clone());
+                        }
+                        self.agents.insert(id.clone(), agent);
+                        self.order.push(id);
+                        true
+                    }
+                    _ => {
+                        let id = record["task_id"].as_str().unwrap_or_default().to_string();
+                        if id.is_empty() || self.jobs.contains_key(&id) {
+                            return false;
+                        }
+                        if !tool_use_id.is_empty() {
+                            self.job_of_tool.insert(tool_use_id.to_string(), id.clone());
+                        }
+                        self.jobs.insert(
+                            id.clone(),
+                            Job {
+                                id: id.clone(),
+                                label: description.to_string(),
+                                status: "running".to_string(),
+                                started_at: now(),
+                                ended_at: None,
+                                exit_code: None,
+                                output_file: None,
+                                said: String::new(),
+                            },
+                        );
+                        self.order.push(id);
+                        true
+                    }
+                }
+            }
+            Some("task_updated") => {
+                let status = record["patch"]["status"].as_str().unwrap_or_default();
+                let end_time = record["patch"]["end_time"].as_u64();
+                self.close(
+                    record["task_id"].as_str().unwrap_or_default(),
+                    status,
+                    end_time,
+                )
+            }
+            Some("task_notification") => {
+                let status = record["status"].as_str().unwrap_or_default();
+                let id = record["task_id"].as_str().unwrap_or_default();
+                let file = record["output_file"].as_str().map(str::to_string);
+                let summary = record["summary"].as_str().unwrap_or_default();
+                if let Some(job) = self.jobs.get_mut(id) {
+                    if let Some(file) = file {
+                        job.output_file = Some(file);
+                    }
+                    job.exit_code = exit_code(summary).or(job.exit_code);
+                    if !summary.is_empty() && job.said.is_empty() {
+                        job.said = summary.to_string();
+                    }
+                }
+                if let Some(agent) = self.agents.get_mut(id)
+                    && let Some(usage) = record["usage"]["total_tokens"].as_u64()
+                {
+                    agent.total_tokens = usage;
+                }
+                self.close(id, status, None)
+            }
+            _ => false,
+        }
+    }
+
+    /// Move a task to its reported status; `true` when it moved.
+    fn close(&mut self, id: &str, status: &str, end_time_ms: Option<u64>) -> bool {
+        let status = match status {
+            "completed" => "done",
+            "failed" | "error" => "failed",
+            "killed" | "cancelled" | "canceled" | "stopped" => "cancelled",
+            _ => return false,
+        };
+        let ended_at = end_time_ms.map(|ms| ms / 1000).or_else(|| Some(now()));
+        let agent_id = self
+            .task_of_tool
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.to_string());
+        if let Some(agent) = self.agents.get_mut(&agent_id) {
+            agent.status = status.to_string();
+            agent.active_tool = None;
+            return true;
+        }
+        if let Some(job) = self.jobs.get_mut(id) {
+            job.status = status.to_string();
+            job.ended_at = ended_at;
+            return true;
+        }
+        false
+    }
+
+    /// A message: a subagent's when it carries `parent_tool_use_id`, the
+    /// session's own otherwise.
+    fn assistant(&mut self, record: &Value) -> bool {
+        let parent = record["parent_tool_use_id"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| {
+                record["agent_id"]
+                    .as_str()
+                    .and_then(|task| self.task_of_tool.get(task).cloned())
+            });
+        let content = &record["message"]["content"];
+        let Some(blocks) = content.as_array() else {
+            return false;
+        };
+        let Some(id) = parent.filter(|id| self.agents.contains_key(id)) else {
+            return false;
+        };
+        let mut changed = false;
+        for block in blocks {
+            let text = match block["type"].as_str() {
+                Some("text") => Item::Text(block["text"].as_str().unwrap_or_default().to_string()),
+                Some("thinking") => {
+                    Item::Thinking(block["thinking"].as_str().unwrap_or_default().to_string())
+                }
+                Some("tool_use") => {
+                    let call = block["id"].as_str().unwrap_or_default().to_string();
+                    self.started.insert(call.clone(), id.clone());
+                    Item::Tool {
+                        id: call,
+                        name: block["name"].as_str().unwrap_or_default().to_string(),
+                        args: block["input"].to_string(),
+                        running: true,
+                        is_error: false,
+                        output: String::new(),
+                    }
+                }
+                _ => continue,
+            };
+            let Some(agent) = self.agents.get_mut(&id) else {
+                return changed;
+            };
+            if let Item::Tool { name, .. } = &text {
+                agent.tool_calls += 1;
+                agent.active_tool = Some(name.clone());
+            }
+            agent.thread.push(text);
+            changed = true;
+        }
+        if let Some(agent) = self.agents.get_mut(&id) {
+            agent.turns += 1;
+        }
+        changed
+    }
+
+    /// A tool result, and with it the end of a subagent or the first output of
+    /// a background job.
+    fn result(&mut self, record: &Value) -> bool {
+        let content = &record["message"]["content"];
+        let Some(blocks) = content.as_array() else {
+            return false;
+        };
+        let parent = record["parent_tool_use_id"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| {
+                record["agent_id"]
+                    .as_str()
+                    .and_then(|task| self.task_of_tool.get(task).cloned())
+            });
+        let mut changed = false;
+        // The spawn prompt and any plain text the subagent said itself.
+        if let Some(agent) = parent
+            .clone()
+            .and_then(|id| self.agents.get_mut(&id))
+            .filter(|_| blocks.iter().all(|block| block["type"] != "tool_result"))
+        {
+            for block in blocks.iter().filter(|block| block["type"] == "text") {
+                let text = block["text"].as_str().unwrap_or_default();
+                if !text.trim().is_empty() {
+                    agent.thread.push(Item::Text(text.to_string()));
+                    changed = true;
+                }
+            }
+        }
+        for block in blocks.iter().filter(|block| block["type"] == "tool_result") {
+            let call = block["tool_use_id"].as_str().unwrap_or_default();
+            let text = tool_text(&block["content"]);
+            let failed = block["is_error"].as_bool().unwrap_or(false);
+            // Inside a subagent: the item it closes.
+            let owner = self.started.get(call).cloned().or(parent.clone());
+            if let Some(agent) = owner.and_then(|id| self.agents.get_mut(&id)) {
+                if let Some(Item::Tool {
+                    running,
+                    is_error,
+                    output,
+                    ..
+                }) = agent
+                    .thread
+                    .iter_mut()
+                    .find(|item| matches!(item, Item::Tool { id, .. } if id == call))
+                {
+                    *running = false;
+                    *is_error = failed;
+                    *output = text.clone();
+                }
+                agent.active_tool = None;
+                changed = true;
+            }
+            // The session's own message: it closes the subagent or the job the
+            // tool call started.
+            if parent.is_none() {
+                if let Some(id) = self.task_of_tool.get(call).cloned()
+                    && let Some(agent) = self.agents.get_mut(&id)
+                {
+                    agent.status = if failed { "failed" } else { "done" }.to_string();
+                    agent.active_tool = None;
+                    changed = true;
+                }
+                if let Some(id) = self.job_of_tool.get(call).cloned()
+                    && let Some(job) = self.jobs.get_mut(&id)
+                    && job.said.is_empty()
+                {
+                    job.said = text;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// What a list event is about: identity, status and the step a row shows.
+    /// A message moving a thread is not a list change.
+    pub fn change_marker(&self) -> String {
+        let agents: Vec<String> = self
+            .order
+            .iter()
+            .filter_map(|id| self.agents.get(id))
+            .map(|agent| {
+                format!(
+                    "{}:{}:{}:{}",
+                    agent.id,
+                    agent.status,
+                    agent.last_step(),
+                    agent.active_tool.as_deref().unwrap_or("")
+                )
+            })
+            .collect();
+        let jobs: Vec<String> = self
+            .order
+            .iter()
+            .filter_map(|id| self.jobs.get(id))
+            .map(|job| format!("{}:{}:{:?}", job.id, job.status, job.exit_code))
+            .collect();
+        format!("{}{}", agents.join(","), jobs.join(","))
+    }
+
+    /// The `capabilities` answer: what is really served here.
+    pub fn capabilities() -> Value {
+        json!({
+            "methods": METHODS,
+            "events": EVENTS,
+            "schema": SCHEMA,
+            "command": PROMPT_COMMAND,
+            "widget": WIDGET_KEY,
+        })
+    }
+
+    /// Every subagent, in the order Claude Code started them.
+    pub fn subagents(&self) -> Value {
+        json!({"agents": self.ordered_agents()})
+    }
+
+    fn ordered_agents(&self) -> Vec<Value> {
+        self.order
+            .iter()
+            .filter_map(|id| self.agents.get(id))
+            .map(Agent::value)
+            .collect()
+    }
+
+    /// Every background job, in the order Claude Code started them.
+    pub fn jobs(&self) -> Value {
+        let jobs: Vec<Value> = self
+            .order
+            .iter()
+            .filter_map(|id| self.jobs.get(id))
+            .map(Job::value)
+            .collect();
+        json!({"jobs": jobs})
+    }
+
+    /// One subagent's thread; `None` when the id is not one of ours.
+    pub fn thread(&self, id: &str) -> Option<Value> {
+        let agent = self.agents.get(id)?;
+        let items: Vec<Value> = agent.thread.iter().map(Item::value).collect();
+        Some(json!({
+            "id": agent.id,
+            "version": agent.thread.len() as u64,
+            "items": items,
+            "dropped": 0,
+            "truncated": false,
+        }))
+    }
+
+    /// One job's tail: the file Claude Code wrote, or what the tool result
+    /// said when there was none.
+    pub fn output(&self, id: &str) -> Option<(Value, String, bool)> {
+        let job = self.jobs.get(id)?;
+        let mut truncated = false;
+        let text = match job
+            .output_file
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+        {
+            Some(text) => {
+                let lines: Vec<&str> = text.lines().collect();
+                truncated = lines.len() > 20;
+                let tail = if truncated {
+                    lines[lines.len() - 20..].join("\n")
+                } else {
+                    lines.join("\n")
+                };
+                strip_control(&tail)
+            }
+            None => job.said.clone(),
+        };
+        Some((job.value(), text, truncated))
+    }
+
+    /// `get_snapshot`: the channel's baseline. Only what this bridge serves:
+    /// no session sections, no permission state.
+    pub fn snapshot(&mut self) -> Value {
+        json!({"sequence": self.seq, "state": {}})
+    }
+
+    /// An event record, with its sequence advanced.
+    pub fn event(&mut self, name: &str, data: Value) -> Value {
+        self.seq += 1;
+        json!({"schema": SCHEMA, "kind": "event", "seq": self.seq, "event": name, "data": data})
+    }
+
+    /// Answer one inner Desktop request: its data, or an error code and text.
+    pub fn answer(&mut self, request: &Value) -> Result<Value, (String, String)> {
+        let method = request["method"].as_str().unwrap_or_default();
+        let params = &request["params"];
+        match method {
+            "capabilities" => Ok(Desktop::capabilities()),
+            "get_snapshot" => Ok(self.snapshot()),
+            "list_subagents" => Ok(self.subagents()),
+            "list_jobs" => Ok(self.jobs()),
+            "get_subagent_thread" => {
+                let id = params["id"].as_str().unwrap_or_default();
+                self.thread(id)
+                    .ok_or_else(|| ("not_found".to_string(), format!("no subagent {id}")))
+            }
+            "get_job_output" => {
+                let id = params["id"].as_str().unwrap_or_default();
+                self.output(id).map_or_else(
+                    || Err(("not_found".to_string(), format!("no job {id}"))),
+                    |(job, output, truncated)| {
+                        Ok(json!({"job": job, "output": output, "truncated": truncated}))
+                    },
+                )
+            }
+            other => Err((
+                "unsupported_method".to_string(),
+                format!("{other} is not served by gsg-claude-direct"),
+            )),
+        }
+    }
+}
+
+/// The text of a tool result, whether it came as a string or as blocks.
+fn tool_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        other => other
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+/// The `exit code N` a job's summary mentions, when it mentions one.
+fn exit_code(summary: &str) -> Option<i32> {
+    let rest = summary.split("exit code ").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Job output as a terminal would show it: no escape sequences.
+fn strip_control(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(char) = chars.next() {
+        if char == '\u{1b}' {
+            // CSI and the like: drop until the final byte of the sequence.
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        if !char.is_control() || char == '\n' || char == '\t' {
+            out.push(char);
+        }
+    }
+    out
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+/// Whether a prompt is a Desktop request this module answers.
+pub fn is_request(message: &str) -> bool {
+    message.starts_with(PROMPT_COMMAND)
+}
+
+/// The response record for one answered request.
+pub fn response(request_id: Option<&str>, result: Result<Value, (String, String)>) -> Value {
+    match result {
+        Ok(data) => json!({
+            "schema": SCHEMA,
+            "kind": "response",
+            "requestId": request_id,
+            "ok": true,
+            "data": data,
+        }),
+        Err((code, message)) => json!({
+            "schema": SCHEMA,
+            "kind": "response",
+            "requestId": request_id,
+            "ok": false,
+            "error": {"code": code, "message": message},
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Vec<Value> {
+        let text = include_str!("../fixtures/desktop-run.jsonl");
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("fixture record"))
+            .collect()
+    }
+
+    fn observed() -> Desktop {
+        let mut desktop = Desktop::default();
+        for record in fixture() {
+            desktop.observe(&record);
+        }
+        desktop
+    }
+
+    #[test]
+    fn the_run_reports_its_subagent_and_its_job() {
+        let mut desktop = observed();
+        let agents = desktop
+            .answer(&json!({"method": "list_subagents"}))
+            .unwrap();
+        let list = agents["agents"].as_array().expect("agents");
+        assert_eq!(list.len(), 1, "{agents}");
+        assert_eq!(list[0]["agent"], "general-purpose");
+        assert_eq!(list[0]["lastStep"], "completed");
+        assert_eq!(list[0]["status"], "done");
+        assert!(list[0]["turns"].as_u64().unwrap() > 0);
+
+        let jobs = desktop.answer(&json!({"method": "list_jobs"})).unwrap();
+        let jobs = jobs["jobs"].as_array().expect("jobs");
+        assert_eq!(jobs.len(), 1, "{:?}", jobs);
+        assert_eq!(jobs[0]["status"], "done");
+        assert_eq!(jobs[0]["exitCode"], 0);
+        assert!(jobs[0]["startedAt"].as_u64().unwrap() > 0);
+        assert!(jobs[0]["endedAt"].as_u64().is_some());
+    }
+
+    #[test]
+    fn a_subagent_thread_keeps_its_own_messages() {
+        let mut desktop = observed();
+        let agents = desktop.subagents();
+        let id = agents["agents"][0]["id"].as_str().unwrap().to_string();
+        let thread = desktop
+            .answer(&json!({"method": "get_subagent_thread", "params": {"id": id}}))
+            .unwrap();
+        let items = thread["items"].as_array().expect("items");
+        // The spawn prompt, the tool it ran, and its report: none of them the
+        // session's own text.
+        assert!(items.iter().any(|item| item["kind"] == "tool"), "{thread}");
+        assert!(
+            items
+                .iter()
+                .filter(|item| item["kind"] == "text")
+                .any(|item| item["text"].as_str().unwrap().contains("files")),
+            "{thread}"
+        );
+        assert!(
+            !items
+                .iter()
+                .filter_map(|item| item["text"].as_str())
+                .any(|text| text.contains("Background command")),
+            "a job's text leaked into the subagent: {thread}"
+        );
+        assert!(desktop.thread("nope").is_none());
+    }
+
+    #[test]
+    fn a_jobs_output_comes_back_bounded() {
+        let mut desktop = observed();
+        let jobs = desktop.jobs();
+        let id = jobs["jobs"][0]["id"].as_str().unwrap().to_string();
+        // Point the job at a file the test controls, in place of the one the
+        // fixture recorded on another machine.
+        let dir = std::env::temp_dir().join(format!("gsg-job-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.log");
+        std::fs::write(&path, "job-line-1\njob-line-2\njob-line-3\n").unwrap();
+        if let Some(job) = desktop.jobs.get_mut(&id) {
+            job.output_file = Some(path.to_string_lossy().to_string());
+        }
+        let answer = desktop
+            .answer(&json!({"method": "get_job_output", "params": {"id": id}}))
+            .unwrap();
+        assert_eq!(answer["output"], "job-line-1\njob-line-2\njob-line-3");
+        assert_eq!(answer["truncated"], false);
+        assert!(desktop.output("nope").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_what_is_served_is_advertised() {
+        let capabilities = Desktop::capabilities();
+        let methods = capabilities["methods"].as_array().unwrap();
+        for method in ["list_subagents", "list_jobs", "get_job_output"] {
+            assert!(methods.iter().any(|name| name == method), "{method}");
+        }
+        for method in ["cancel_job", "cancel_subagent"] {
+            assert!(!methods.iter().any(|name| name == method), "{method}");
+        }
+        assert_eq!(capabilities["widget"], WIDGET_KEY);
+        assert_eq!(capabilities["schema"], SCHEMA);
+    }
+
+    #[test]
+    fn a_request_the_bridge_does_not_serve_is_answered_plainly() {
+        let mut desktop = Desktop::default();
+        let error = desktop
+            .answer(&json!({"method": "cancel_job", "params": {"id": "x"}}))
+            .unwrap_err();
+        assert_eq!(error.0, "unsupported_method");
+        let record = response(Some("d-1"), Err(error));
+        assert_eq!(record["ok"], false);
+        assert_eq!(record["requestId"], "d-1");
+        assert_eq!(record["error"]["code"], "unsupported_method");
+    }
+
+    #[test]
+    fn events_number_after_the_snapshot() {
+        let mut desktop = Desktop::default();
+        let snapshot = desktop.snapshot();
+        assert_eq!(snapshot["sequence"], 0);
+        let first = desktop.event("agents_update", json!({"agents": []}));
+        assert_eq!(first["seq"], 1);
+        assert_eq!(first["kind"], "event");
+        assert_eq!(desktop.snapshot()["sequence"], 1);
+    }
+}

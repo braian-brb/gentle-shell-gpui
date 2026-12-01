@@ -8,6 +8,8 @@ Code with no UI change.
 - `bridge.rs`: the RPC loop — commands, responses, events, and the `claude` process lifecycle.
 - `map.rs`: Claude Code `stream-json` records turned into Pi events, tested against `fixtures/`.
 - `models.rs`: the models and thinking levels reported to the app.
+- `desktop.rs`: the `gentle-shell.desktop-rpc/v1` server — subagents and
+  background jobs built from Claude Code's own task records.
 
 ## What a turn does
 
@@ -16,6 +18,32 @@ Code with no UI change.
 --include-partial-messages`); the process stays alive between turns. After an
 abort or a `set_model`/`set_thinking_level` the process is dropped and the next
 turn comes back with `--resume <session id>`, so the conversation survives.
+
+## The desktop channel: subagents and jobs
+
+The app asks a session about its subagents and background jobs with a
+`/gentle:desktop <json>` prompt and reads the answer from a `setWidget` request
+(widget key `gentle-desktop-rpc`). The bridge answers those prompts itself and
+never sends them to Claude Code, so they work while a turn runs.
+
+- **Subagents**: `system`/`task_started` with `task_type: local_agent` opens one
+  (id = its `tool_use` id, agent = `subagent_type`); the messages carrying that
+  `parent_tool_use_id` (or `agent_id`) are its own thread, never the session's;
+  `task_updated`/`task_notification` close it.
+- **Jobs**: `task_started` for anything else (`local_bash`) is a background job;
+  `task_notification` gives its `output_file`, and `get_job_output` reads that
+  file (last 20 lines, control sequences stripped) — Claude Code's own output,
+  not a summary.
+- `get_commands` lists `gentle:desktop`, which is the gate the app reads before
+  it opens the channel at all.
+- Advertised methods: `capabilities`, `get_snapshot`, `list_subagents`,
+  `get_subagent_thread`, `list_jobs`, `get_job_output`; events `agents_update`
+  and `jobs_update`. There is no per-subagent or per-job cancel: Claude Code has
+  none this bridge can reach, so `cancel_job`/`cancel_subagent` are not
+  advertised and answer `unsupported_method` if asked anyway.
+- A screenshot in a tool result (`mcp__playwright__*`, `mcp__claude-in-chrome__*`
+  or any `image` block) keeps its image block, so the app draws it in the chat
+  the same way it draws a Pi tool result's screenshot.
 
 ## Environment
 

@@ -67,6 +67,35 @@ fn stop_reason(reason: &str) -> &'static str {
     }
 }
 
+/// A tool result's blocks in Pi's shape: text stays text, and a screenshot
+/// Claude Code returns (base64 with a media type) becomes the image block the
+/// app already draws for a Pi tool result.
+fn result_content(content: &Value) -> Vec<Value> {
+    match content {
+        Value::String(text) => vec![json!({"type": "text", "text": text})],
+        other => other
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| match part["type"].as_str() {
+                Some("text") => Some(json!({"type": "text", "text": part["text"]})),
+                Some("image") => {
+                    let source = &part["source"];
+                    Some(json!({
+                        "type": "image",
+                        "data": part["data"].as_str().or_else(|| source["data"].as_str()),
+                        "mimeType": part["mimeType"]
+                            .as_str()
+                            .or_else(|| source["media_type"].as_str())
+                            .unwrap_or("image/png"),
+                    }))
+                }
+                _ => None,
+            })
+            .collect(),
+    }
+}
+
 /// Accumulates one assistant message from the deltas and closes it, and turns
 /// tool results into tool ends. One per tab.
 #[derive(Default)]
@@ -261,22 +290,12 @@ impl Translator {
             .map(|block| {
                 let id = block["tool_use_id"].as_str().unwrap_or_default();
                 let (name, args) = self.tools.remove(id).unwrap_or_default();
-                let output = match &block["content"] {
-                    Value::String(text) => text.clone(),
-                    other => other
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|part| part["text"].as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                };
                 json!({
                     "type": "tool_execution_end",
                     "toolCallId": id,
                     "toolName": name,
                     "isError": block["is_error"].as_bool().unwrap_or(false),
-                    "result": {"content": [{"type": "text", "text": output}], "details": args},
+                    "result": {"content": result_content(&block["content"]), "details": args},
                 })
             })
             .collect()
@@ -398,6 +417,44 @@ mod tests {
         ] {
             assert!(translator.feed(&record).is_empty(), "{record}");
         }
+    }
+
+    #[test]
+    fn a_screenshot_in_a_tool_result_stays_an_image() {
+        let mut translator = Translator::default();
+        translator.feed(&json!({
+            "type": "stream_event",
+            "event": {"type": "message_start", "message": {"usage": {}}},
+        }));
+        translator.feed(&json!({
+            "type": "stream_event",
+            "event": {"type": "content_block_start", "index": 0, "content_block": {
+                "type": "tool_use", "id": "t1", "name": "mcp__playwright__browser_take_screenshot",
+            }},
+        }));
+        translator.feed(&json!({
+            "type": "stream_event",
+            "event": {"type": "content_block_stop", "index": 0},
+        }));
+        let events = translator.feed(&json!({
+            "type": "user",
+            "message": {"content": [{
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "content": [
+                    {"type": "text", "text": "Screenshot taken"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "QUJD"}},
+                ],
+            }]},
+        }));
+        let content = events[0]["result"]["content"].as_array().unwrap();
+        assert_eq!(
+            content[0],
+            json!({"type": "text", "text": "Screenshot taken"})
+        );
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["data"], "QUJD");
+        assert_eq!(content[1]["mimeType"], "image/jpeg");
     }
 
     #[test]
