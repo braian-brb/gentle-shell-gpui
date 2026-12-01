@@ -729,6 +729,18 @@ impl SessionView {
             current.as_deref(),
             default,
         );
+        // zanagsu: Claude Code direct (extensions/claude-direct.ts) is the
+        // everyday pick, so its group comes first, right under the current model.
+        models.sort_by_key(|m| {
+            let full = format!("{}/{}", m.provider, m.id);
+            if current.as_deref() == Some(full.as_str()) {
+                0
+            } else if m.provider == "claude-direct" {
+                1
+            } else {
+                2
+            }
+        });
         models
     }
 
