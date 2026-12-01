@@ -1,0 +1,652 @@
+//! The bridge itself: Pi's RPC on our stdin/stdout, Claude Code behind it.
+//!
+//! Claude Code runs once per session with `--input-format stream-json`, so a
+//! turn is one user message on its stdin and the process stays alive between
+//! turns; after an abort the session comes back with `--resume <id>`.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use serde_json::{Value, json};
+
+use crate::args::{self, Options};
+use crate::map::Translator;
+use crate::models;
+
+/// How long an interrupt gets before the turn is declared gone.
+const ABORT_GRACE: Duration = Duration::from_millis(4000);
+
+enum Incoming {
+    Command(Value),
+    Record(Value),
+    /// Our stdin closed: the app is done with this tab.
+    Closed,
+    /// Claude Code's stdout ended.
+    ChildGone,
+}
+
+/// One thing waiting for the bridge.
+enum Step {
+    Command(Value),
+    Record(Value),
+    ChildGone,
+    AbortExpired,
+    Closed,
+}
+
+struct Claude {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl Claude {
+    fn kill(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub struct Bridge {
+    options: Options,
+    model: String,
+    thinking: String,
+    permission_mode: String,
+    extra: Vec<String>,
+    claude: Option<Claude>,
+    session_id: Option<String>,
+    busy: bool,
+    /// The app closed stdin: leave once the turn in flight is done.
+    closed: bool,
+    /// The `abort` request waiting for its turn to end.
+    abort: Option<String>,
+    translator: Translator,
+    messages: Vec<Value>,
+    last_text: String,
+    session_name: Option<String>,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read: u64,
+    cache_write: u64,
+    cost: f64,
+    user_messages: u64,
+    assistant_messages: u64,
+    tool_calls: u64,
+    tool_results: u64,
+    sender: Sender<Incoming>,
+}
+
+impl Bridge {
+    /// Run until the app closes stdin. `out` is our stdout, already locked.
+    pub fn run(options: Options) -> Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        Bridge::spawn_stdin_reader(sender.clone());
+        let mut bridge = Bridge::new(options, sender);
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        loop {
+            let outcome = match bridge.next(&receiver) {
+                Step::Command(command) => bridge.command(&command, &mut out),
+                Step::Record(record) => bridge.record(&record, &mut out),
+                Step::ChildGone => bridge.child_gone(&mut out),
+                Step::AbortExpired => bridge.abort_expired(&mut out),
+                Step::Closed => {
+                    // A prompt already sent still gets its whole turn out.
+                    bridge.closed = true;
+                    if !bridge.busy {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            if bridge.closed && !bridge.busy {
+                break;
+            }
+            if outcome.is_err() {
+                // A closed stdout is the app letting go: nothing left to say.
+                break;
+            }
+        }
+        if let Some(claude) = bridge.claude.take() {
+            claude.kill();
+        }
+        Ok(())
+    }
+
+    fn new(options: Options, sender: Sender<Incoming>) -> Self {
+        let extra = args::extra_args();
+        Self {
+            // The extras come last on the command line, so their model wins.
+            model: args::model_in(&extra).unwrap_or_else(|| args::model(&options)),
+            thinking: "off".to_string(),
+            permission_mode: args::permission_mode(),
+            extra,
+            options,
+            claude: None,
+            session_id: None,
+            busy: false,
+            closed: false,
+            abort: None,
+            translator: Translator::default(),
+            messages: Vec::new(),
+            last_text: String::new(),
+            session_name: None,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read: 0,
+            cache_write: 0,
+            cost: 0.0,
+            user_messages: 0,
+            assistant_messages: 0,
+            tool_calls: 0,
+            tool_results: 0,
+            sender,
+        }
+    }
+
+    /// Read the app's commands on their own thread; a turn's records keep
+    /// arriving while one is on its way in.
+    fn spawn_stdin_reader(sender: Sender<Incoming>) {
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            for line in stdin.lock().lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Value>(line.trim()) {
+                    Ok(command) => {
+                        if sender.send(Incoming::Command(command)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        let parse = json!({
+                            "type": "parse",
+                            "error": format!("Failed to parse command: {error}"),
+                        });
+                        if sender.send(Incoming::Command(parse)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = sender.send(Incoming::Closed);
+        });
+    }
+
+    /// The next thing to handle, waiting for an interrupt's end while one is
+    /// outstanding.
+    fn next(&mut self, receiver: &Receiver<Incoming>) -> Step {
+        let incoming = if self.abort.is_none() {
+            match receiver.recv() {
+                Ok(incoming) => incoming,
+                Err(_) => return Step::Closed,
+            }
+        } else {
+            match receiver.recv_timeout(ABORT_GRACE) {
+                Ok(incoming) => incoming,
+                Err(_) => return Step::AbortExpired,
+            }
+        };
+        match incoming {
+            Incoming::Command(command) => Step::Command(command),
+            Incoming::Record(record) => Step::Record(record),
+            Incoming::ChildGone => Step::ChildGone,
+            Incoming::Closed => Step::Closed,
+        }
+    }
+
+    /// Claude Code never closed the turn: take the tab back ourselves, and
+    /// keep the conversation for the next one.
+    fn abort_expired(&mut self, out: &mut impl Write) -> Result<()> {
+        if let Some(claude) = self.claude.take() {
+            claude.kill();
+        }
+        self.busy = false;
+        self.emit(&[json!({"type": "agent_settled", "aborted": true})], out)?;
+        self.answer_abort(out, true)
+    }
+
+    fn child_gone(&mut self, out: &mut impl Write) -> Result<()> {
+        if let Some(mut claude) = self.claude.take() {
+            let _ = claude.child.wait();
+        }
+        let was_busy = self.busy;
+        self.busy = false;
+        if was_busy {
+            self.emit(
+                &[json!({"type": "agent_settled", "aborted": self.abort.is_some()})],
+                out,
+            )?;
+        }
+        self.answer_abort(out, true)
+    }
+
+    fn answer_abort(&mut self, out: &mut impl Write, success: bool) -> Result<()> {
+        let Some(id) = self.abort.take() else {
+            return Ok(());
+        };
+        let response = match success {
+            true => json!({"id": id, "type": "response", "command": "abort", "success": true}),
+            false => json!({
+                "id": id, "type": "response", "command": "abort", "success": false,
+                "error": "The turn did not stop; start a new prompt to continue.",
+            }),
+        };
+        self.write(out, &response)
+    }
+
+    fn write(&self, out: &mut impl Write, record: &Value) -> Result<()> {
+        writeln!(out, "{record}")?;
+        out.flush()?;
+        Ok(())
+    }
+
+    /// Emit Pi events and keep what the app asks back later.
+    fn emit(&mut self, events: &[Value], out: &mut impl Write) -> Result<()> {
+        for event in events {
+            match event["type"].as_str() {
+                Some("message_start") => {
+                    self.messages.push(event["message"].clone());
+                    if event["message"]["role"] == "user" {
+                        self.user_messages += 1;
+                    }
+                }
+                Some("message_end") => {
+                    if event["message"]["role"] == "assistant" {
+                        self.assistant_messages += 1;
+                        self.count_usage(&event["message"]["usage"]);
+                        self.last_text = event["message"]["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|block| block["type"] == "text")
+                            .filter_map(|block| block["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                    }
+                    self.messages.push(event["message"].clone());
+                }
+                Some("tool_execution_start") => self.tool_calls += 1,
+                Some("tool_execution_end") => self.tool_results += 1,
+                Some("agent_end") => {
+                    self.busy = false;
+                    if let Some(cost) = event["costUsd"].as_f64() {
+                        self.cost = cost;
+                    }
+                }
+                Some("agent_settled") => self.busy = false,
+                _ => {}
+            }
+            self.write(out, event)?;
+        }
+        Ok(())
+    }
+
+    fn count_usage(&mut self, usage: &Value) {
+        self.input_tokens += usage["input"].as_u64().unwrap_or(0);
+        self.output_tokens += usage["output"].as_u64().unwrap_or(0);
+        self.cache_read += usage["cacheRead"].as_u64().unwrap_or(0);
+        self.cache_write += usage["cacheWrite"].as_u64().unwrap_or(0);
+    }
+
+    fn record(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        if record["type"] == "system"
+            && record["subtype"] == "init"
+            && let Some(id) = record["session_id"].as_str()
+        {
+            self.session_id = Some(id.to_string());
+        }
+        let events = self.translator.feed(record);
+        if let Some(last) = events.last()
+            && last["type"] == "agent_settled"
+        {
+            self.busy = false;
+        }
+        self.emit(&events, out)?;
+        if record["type"] == "result" {
+            self.answer_abort(out, true)?;
+        }
+        Ok(())
+    }
+
+    fn command(&mut self, command: &Value, out: &mut impl Write) -> Result<()> {
+        let id = command["id"].clone();
+        let kind = command["type"].as_str().unwrap_or_default();
+        match kind {
+            "prompt" => self.prompt(command, id, out),
+            "abort" => {
+                if !self.busy {
+                    return self.write(
+                        out,
+                        &json!({"id": id, "type": "response", "command": "abort", "success": true}),
+                    );
+                }
+                self.abort = Some(id.as_str().unwrap_or_default().to_string());
+                self.interrupt();
+                Ok(())
+            }
+            "get_state" => self.respond(
+                out,
+                id,
+                "get_state",
+                self.state(),
+                true,
+            ),
+            "get_messages" => self.respond(
+                out,
+                id,
+                "get_messages",
+                json!({"messages": self.messages}),
+                true,
+            ),
+            "get_commands" => self.respond(out, id, "get_commands", json!({"commands": []}), true),
+            "get_available_models" => self.respond(
+                out,
+                id,
+                "get_available_models",
+                json!({"models": models::known_models()}),
+                true,
+            ),
+            "get_available_thinking_levels" => self.respond(
+                out,
+                id,
+                "get_available_thinking_levels",
+                json!({"levels": models::THINKING_LEVELS}),
+                true,
+            ),
+            "get_session_stats" => self.respond(
+                out,
+                id,
+                "get_session_stats",
+                json!({
+                    "sessionId": self.session_id,
+                    "userMessages": self.user_messages,
+                    "assistantMessages": self.assistant_messages,
+                    "toolCalls": self.tool_calls,
+                    "toolResults": self.tool_results,
+                    "totalMessages": self.user_messages + self.assistant_messages,
+                    "tokens": {
+                        "input": self.input_tokens,
+                        "output": self.output_tokens,
+                        "cacheRead": self.cache_read,
+                        "cacheWrite": self.cache_write,
+                        "total": self.input_tokens + self.output_tokens + self.cache_read + self.cache_write,
+                    },
+                    "cost": self.cost,
+                }),
+                true,
+            ),
+            "get_last_assistant_text" => self.respond(
+                out,
+                id,
+                "get_last_assistant_text",
+                json!({"text": self.last_text}),
+                true,
+            ),
+            "set_model" => {
+                let model = command["modelId"]
+                    .as_str()
+                    .filter(|model| !model.is_empty())
+                    .unwrap_or(&self.model)
+                    .to_string();
+                self.model = model;
+                // The running session keeps the model it started with.
+                self.restart();
+                self.respond(
+                    out,
+                    id,
+                    "set_model",
+                    models::model_object(&self.model),
+                    true,
+                )
+            }
+            "set_thinking_level" => {
+                if let Some(level) = command["level"].as_str() {
+                    self.thinking = level.to_string();
+                }
+                self.restart();
+                self.respond(out, id, "set_thinking_level", Value::Null, true)
+            }
+            "set_session_name" => {
+                self.session_name = command["name"].as_str().map(str::to_string);
+                self.respond(out, id, "set_session_name", Value::Null, true)
+            }
+            "new_session" => {
+                self.restart();
+                self.session_id = None;
+                self.messages.clear();
+                self.respond(out, id, "new_session", Value::Null, true)
+            }
+            "clear_queue" => self.respond(
+                out,
+                id,
+                "clear_queue",
+                json!({"steering": [], "followUp": []}),
+                true,
+            ),
+            "" => self.fail_error(
+                out,
+                id,
+                "parse",
+                command["error"].as_str().unwrap_or("Unreadable command"),
+            ),
+            other => self.fail(out, id, other),
+        }
+    }
+
+    fn prompt(&mut self, command: &Value, id: Value, out: &mut impl Write) -> Result<()> {
+        if self.busy {
+            return self.fail_error(
+                out,
+                id,
+                "prompt",
+                "Claude Code is still working on the last turn; abort it first.",
+            );
+        }
+        let message = command["message"].as_str().unwrap_or_default().to_string();
+        let images = command["images"].as_array().cloned().unwrap_or_default();
+        if let Err(error) = self.send_prompt(&message, &images) {
+            return self.fail_error(
+                out,
+                id,
+                "prompt",
+                &format!("cannot reach Claude Code: {error:#}"),
+            );
+        }
+        self.busy = true;
+        let user = json!({
+            "role": "user",
+            "content": if images.is_empty() {
+                Value::String(message.clone())
+            } else {
+                let mut content = vec![json!({"type": "text", "text": message})];
+                for image in &images {
+                    content.push(json!({
+                        "type": "image",
+                        "data": image["data"],
+                        "mimeType": image["mimeType"],
+                    }));
+                }
+                Value::Array(content)
+            },
+        });
+        self.emit(
+            &[
+                json!({"type": "agent_start"}),
+                json!({"type": "message_start", "message": user}),
+                json!({"type": "message_end", "message": user}),
+            ],
+            out,
+        )?;
+        self.respond(out, id, "prompt", json!({"disposition": "started"}), true)
+    }
+
+    /// One user message on Claude Code's stdin, starting the process first if
+    /// it is not running.
+    fn send_prompt(&mut self, message: &str, images: &[Value]) -> Result<()> {
+        if self.claude.is_none() {
+            self.spawn()?;
+        }
+        let mut content = vec![json!({"type": "text", "text": message})];
+        for image in images {
+            content.push(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image["mimeType"].as_str().unwrap_or("image/png"),
+                    "data": image["data"],
+                },
+            }));
+        }
+        let record = json!({"type": "user", "message": {"role": "user", "content": content}});
+        let claude = self.claude.as_mut().context("Claude Code is not running")?;
+        writeln!(claude.stdin, "{record}")
+            .and_then(|_| claude.stdin.flush())
+            .map_err(|error| {
+                // A session that died takes the turn with it: start over.
+                if let Some(claude) = self.claude.take() {
+                    claude.kill();
+                }
+                anyhow!(error)
+            })
+    }
+
+    fn spawn(&mut self) -> Result<()> {
+        let program = args::program();
+        let mut command = Command::new(&program);
+        command.args([
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-mode",
+            &self.permission_mode,
+            "--model",
+            &self.model,
+        ]);
+        if let Some(effort) = models::effort(&self.thinking) {
+            command.args(["--effort", effort]);
+        }
+        if let Some(session) = &self.session_id {
+            command.args(["--resume", session]);
+        }
+        command.args(&self.extra);
+        if let Some(cwd) = &self.options.cwd {
+            command.current_dir(cwd);
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("cannot start `{program}`"))?;
+        let stdin = child.stdin.take().context("no stdin on Claude Code")?;
+        let stdout = child.stdout.take().context("no stdout on Claude Code")?;
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Value>(line.trim()) {
+                    Ok(record) => {
+                        if sender.send(Incoming::Record(record)).is_err() {
+                            return;
+                        }
+                    }
+                    // Diagnostics may be printed on stdout: not a turn.
+                    Err(error) => eprintln!("gsg-claude-direct: {error}: {line}"),
+                }
+            }
+            let _ = sender.send(Incoming::ChildGone);
+        });
+        self.claude = Some(Claude { child, stdin });
+        Ok(())
+    }
+
+    /// Ask Claude Code to stop the current turn; the session stays up.
+    fn interrupt(&mut self) {
+        let Some(claude) = self.claude.as_mut() else {
+            self.busy = false;
+            return;
+        };
+        let request = json!({
+            "type": "control_request",
+            "request_id": "gsg-interrupt",
+            "request": {"subtype": "interrupt"},
+        });
+        let _ = writeln!(claude.stdin, "{request}").and_then(|_| claude.stdin.flush());
+    }
+
+    /// Drop the process, keeping the conversation: the next turn resumes it.
+    fn restart(&mut self) {
+        if let Some(claude) = self.claude.take() {
+            claude.kill();
+        }
+    }
+
+    fn state(&self) -> Value {
+        json!({
+            "model": models::model_object(&self.model),
+            "thinkingLevel": self.thinking,
+            "isStreaming": self.busy,
+            "isCompacting": false,
+            "steeringMode": "all",
+            "followUpMode": "one-at-a-time",
+            "sessionId": self.session_id,
+            "sessionName": self.session_name,
+            "autoCompactionEnabled": false,
+            "messageCount": self.messages.len(),
+            "pendingMessageCount": 0,
+        })
+    }
+
+    fn respond(
+        &self,
+        out: &mut impl Write,
+        id: Value,
+        command: &str,
+        data: Value,
+        success: bool,
+    ) -> Result<()> {
+        let mut response = json!({
+            "id": id, "type": "response", "command": command, "success": success,
+        });
+        if !data.is_null() {
+            response["data"] = data;
+        }
+        self.write(out, &response)
+    }
+
+    /// A command this backend cannot honour, said plainly.
+    fn fail(&self, out: &mut impl Write, id: Value, command: &str) -> Result<()> {
+        self.fail_error(
+            out,
+            id,
+            command,
+            &format!("{command} is not supported by gsg-claude-direct"),
+        )
+    }
+
+    fn fail_error(
+        &self,
+        out: &mut impl Write,
+        id: Value,
+        command: &str,
+        error: &str,
+    ) -> Result<()> {
+        self.write(
+            out,
+            &json!({"id": id, "type": "response", "command": command, "success": false, "error": error}),
+        )
+    }
+}
