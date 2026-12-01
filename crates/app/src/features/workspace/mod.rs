@@ -600,6 +600,9 @@ pub struct Workspace {
     focus: gpui_kit::FocusHandle,
     /// Gentle Shell updated outside the app ([`shell_watch`]).
     shell_check: shell_watch::ShellCheck,
+    /// zanagsu: the pane filling the shown tab on its own (Alt+A closes the
+    /// other one). Only while the shown tab still holds it; not saved.
+    zoom: Option<PaneId>,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -747,6 +750,7 @@ impl Workspace {
             devices,
             focus: cx.focus_handle(),
             shell_check: Default::default(),
+            zoom: None, // zanagsu: Alt+A fills the tab; nothing to fill yet
             _surge_end: None,
             _title_poll: cx.spawn(async move |this, cx| {
                 loop {

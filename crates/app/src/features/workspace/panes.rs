@@ -13,6 +13,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // zanagsu: what opens has to be seen, so the filled tab shows its
+        // split again.
+        self.zoom = None;
         let Some(tab) = self.tab().filter(|t| t.is_built()) else {
             self.push_pane_tab(new, window, cx);
             return;
@@ -692,6 +695,7 @@ impl Workspace {
     }
 
     pub(super) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.zoom = None; // zanagsu: another tab's panes, nothing filled in view
         let space_index = self.current;
         let Some(space) = self.space_mut() else {
             return;
@@ -803,6 +807,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // zanagsu: a pane joins the tab, so the split shows again (and the
+        // new pane isn't hidden behind the one filling it).
+        self.zoom = None;
         let Some(focused) = self.focused_pane() else {
             if !self.ask_for_workspace(window, cx) {
                 let root = self.root();

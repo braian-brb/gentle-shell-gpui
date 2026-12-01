@@ -9,7 +9,7 @@
 //! | Alt+U I O J K L M , . | workspace 1..9 |
 //! | Alt+D / Alt+E | next / previous agent in the rail, across workspaces |
 //! | Alt+Shift+D / Alt+Shift+E | move the workspace down / up |
-//! | Alt+A | terminal ↔ agent: jump to the other kind (split one in if none) |
+//! | Alt+A | the other kind fills the tab (terminal ↔ agent), the other one hidden |
 //! | Alt+C, Ctrl+Shift+N | new workspace in the current folder, with a terminal |
 //! | Alt+W | delete the workspace (no prompt, like zterm) |
 //! | Alt+1..9 | tab 1..9 |
@@ -309,19 +309,29 @@ impl Workspace {
         }
     }
 
-    /// Alt+A: from a terminal to an agent, from an agent to a terminal. The
-    /// other kind is looked for in this tab, then in the workspace's other
-    /// tabs; none: the focused pane splits with a new one in its folder.
+    /// Alt+A: from a terminal to an agent, from an agent to a terminal, and
+    /// only that one fills the tab (zterm's fill, not a half split): the
+    /// other pane stays open and alive behind it. The other kind is looked
+    /// for in this tab, then in the workspace's other tabs; none: the pane
+    /// in front splits with a new one in its folder.
     fn swap_agent_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(focused) = self.focused_pane().and_then(|id| self.panes.get(&id)) else {
+        // What fills the tab now: the pane Alt+A filled it with, else the
+        // focused one. A pane closed since is no longer here.
+        let front = [self.zoom, self.focused_pane()]
+            .into_iter()
+            .flatten()
+            .find(|id| self.panes.contains_key(id));
+        let Some((kind, cwd)) = front.and_then(|id| {
+            let pane = self.panes.get(&id)?;
+            Some((pane.item.kind, self.pane_cwd(pane, cx)))
+        }) else {
             return;
         };
-        let want = if focused.item.kind == PaneKind::Agent {
+        let want = if kind == PaneKind::Agent {
             PaneKind::Terminal
         } else {
             PaneKind::Agent
         };
-        let cwd = self.pane_cwd(focused, cx);
         let Some(space) = self.space() else {
             return;
         };
@@ -339,5 +349,8 @@ impl Workspace {
             Some(pane) => self.reveal_pane(pane, window, cx),
             None => self.tile(Some((want, cwd)), window, cx),
         }
+        // The one we went to, alone on screen.
+        self.zoom = self.focused_pane();
+        cx.notify();
     }
 }

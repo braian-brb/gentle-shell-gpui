@@ -75,18 +75,24 @@ instead (`app_profile::PATCHED_BUILD`).
    of upstream's keys: Alt+U I O J K L M , . workspace 1..9, Alt+D / Alt+E
    next / previous agent as the compact rail lists them (crossing
    workspaces; a folded or empty workspace is one stop), Alt+C new
-   workspace with a terminal, Alt+A terminal ↔ agent (the other kind in
-   this tab, then the workspace's tabs, else a split), Alt+1..9 tab N, Alt+F / Alt+S next / previous tab,
+   workspace with a terminal, Alt+A terminal ↔ agent with only that one
+   filling the tab (the other one stays alive behind it, and Alt+A brings
+   it back the same way; the other kind is looked for in this tab, then in
+   the workspace's tabs, else a split), Alt+1..9 tab N, Alt+F / Alt+S
+   next / previous tab,
    Alt+V split, Alt+X close the pane, and the rest listed at the top of
    `features/workspace/zterm_keys.rs` (new file: actions, bindings,
    listeners). Moving between workspaces with them clears the groups opened
    or closed by hand, so the vertical sidebar shows the current one. Hooks:
-   `workspace/mod.rs` (module), `app/mod.rs` (`bind_keys`),
-   `workspace/render.rs` (`.map(zterm_key_listeners)` after the Ctrl+C
-   listeners), `workspace/spaces.rs`: deleting a workspace (Alt+W, menu,
-   palette) skips the alert like zterm, and every delete hands focus to the
-   shown workspace afterwards (the alert gave it back to the deleted pane,
-   which left the window with no keys).
+   `workspace/mod.rs` (module; the `zoom` field, one pane filling the shown
+   tab, not saved), `app/mod.rs` (`bind_keys`), `workspace/render.rs`
+   (`.map(zterm_key_listeners)` after the Ctrl+C listeners),
+   `workspace/view.rs` (`render_body` draws that pane alone), `panes.rs`
+   (activating another tab, a split and an opening preview drop it),
+   `workspace/spaces.rs`: deleting a workspace (Alt+W, menu, palette) skips
+   the alert like zterm, and every delete hands focus to the shown
+   workspace afterwards (the alert gave it back to the deleted pane, which
+   left the window with no keys).
 8. **Flat frame** — the profile's `frame`: `flat` (zanagsu's default) drops
    upstream's rounded cards and the gaps around them, so panes reach the
    window's edges and the sidebars sit behind a 1 px line, like zterm;

@@ -724,7 +724,7 @@ impl Workspace {
         let Some(pane) = self.panes.get(&id) else {
             return div().into_any_element();
         };
-        let tiled = tab.state.len() > 1;
+        let tiled = tab.state.len() > 1 && self.zoom.is_none(); // zanagsu: no grip alone
         let focused = tiled && tab.focused() == Some(id);
         let title = pane.title.clone();
         let body = div()
@@ -885,10 +885,14 @@ impl Workspace {
     pub(super) fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         match self.tab() {
             Some(tab) => match tab.built_tree() {
-                Some(tree) => {
-                    let mut path = Vec::new();
-                    self.render_tree(tab, tree, &mut path, window, cx)
-                }
+                // zanagsu: Alt+A fills the tab with one pane alone.
+                Some(tree) => match self.zoom.filter(|id| tree.contains(id)) {
+                    Some(id) => self.render_pane(tab, id, window, cx),
+                    None => {
+                        let mut path = Vec::new();
+                        self.render_tree(tab, tree, &mut path, window, cx)
+                    }
+                },
                 // `activate` builds the shown tab before it is drawn.
                 None => div().into_any_element(),
             },
@@ -1133,6 +1137,7 @@ mod tests {
                         _title_poll: gpui_kit::Task::ready(()),
                         _lifecycle: Vec::new(),
                         shell_check: Default::default(),
+                        zoom: None, // zanagsu
                         notices: cx.new(|_| Notices::default()),
                         renaming: None,
                         surge: None,
