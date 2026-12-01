@@ -3578,6 +3578,25 @@ fn native_code_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div 
         .text_size(rems(12. / 16.))
         .text_color(ui::muted())
         .children(block.lang().filter(|lang| !lang.is_empty()))
+        // A Mermaid block no renderer draws yet: the way to get one, in its
+        // header, where the eye already is (the banner sits far below in a
+        // long answer).
+        .children(
+            (block.lang().is_some_and(|lang| lang == "mermaid")
+                && !matches!(
+                    crate::features::files::diagram_renderer(cx),
+                    crate::features::files::DiagramRenderer::Ready(_)
+                ))
+            .then(|| {
+                div()
+                    .id("draw-diagram")
+                    .cursor_pointer()
+                    .text_color(ui::accent())
+                    .hover(|s| s.text_color(ui::fg()))
+                    .child("Draw diagram")
+                    .on_click(|_, _, cx| crate::features::files::install_diagram_renderer(cx))
+            }),
+        )
         .child(
             div()
                 .id("copy")
