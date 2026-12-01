@@ -50,6 +50,21 @@ pub struct Row {
     /// The pane that opened this one (`zterm space new` / `tab new`): a task,
     /// not the space's own agent.
     pub parent: Option<u64>,
+    /// The `.jsonl` of the Claude Code session running in the pane, and its
+    /// id: a pane whose agent is claude can show a native chat from them.
+    pub transcript: Option<String>,
+    pub session_id: Option<String>,
+}
+
+impl Row {
+    /// Whether the pane's chat can be shown natively: Claude Code with a
+    /// transcript on disk.
+    pub fn chat_ready(&self) -> bool {
+        self.transcript
+            .as_deref()
+            .is_some_and(|path| std::path::Path::new(path).is_file())
+            && matches!(self.agent.as_deref(), Some("claude" | "claude-code" | "cc"))
+    }
 }
 
 /// The agent's glyph, like zterm's rail: each agent keeps its mark.
@@ -96,6 +111,13 @@ impl Row {
             .filter(|a| !a.is_empty())
             .map(str::to_string);
         let parent = value.get("parent").and_then(Value::as_u64);
+        let path = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
         Some(Row {
             pane: num("pane"),
             space: num("space"),
@@ -112,6 +134,8 @@ impl Row {
             cwd: text("cwd"),
             branch: text("branch"),
             parent,
+            transcript: path("transcript"),
+            session_id: path("session_id"),
         })
     }
 
@@ -389,6 +413,35 @@ pub fn command(session: &str, args: &[String]) {
     });
 }
 
+/// The message the chat's composer sends: `zterm send PANE TEXT --submit`
+/// (the text is one argument, Enter included through `--submit`).
+pub fn send_argv(session: &str, pane: u64, text: &str) -> Vec<String> {
+    let mut argv = vec![
+        bin(),
+        "send".to_string(),
+        pane.to_string(),
+        text.to_string(),
+        "--submit".to_string(),
+    ];
+    if session != DEFAULT_SESSION {
+        argv.push("--session".to_string());
+        argv.push(session.to_string());
+    }
+    argv
+}
+
+/// Write `text` to pane `pane`, Enter included, off the UI thread.
+pub fn send(session: &str, pane: u64, text: &str) {
+    let argv = send_argv(session, pane, text);
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    });
+}
+
 /// The argv of the desktop terminal that shows pane `pane`.
 pub fn attach_argv(session: &str, pane: u64) -> Vec<String> {
     let mut argv = vec![bin(), "pane-attach".to_string(), pane.to_string()];
@@ -437,6 +490,14 @@ mod tests {
         assert_eq!(row.agent, None);
         assert_eq!(row.state, None);
         assert_eq!(row.name(), "~");
+        assert_eq!(row.transcript, None);
+        // A claude pane says where its transcript is.
+        let claude = r#"{"pane":9,"space":1,"space_name":"dev","tab":1,"agent":"claude","transcript":"/home/x/.claude/projects/-home-x-dev/abc.jsonl","session_id":"abc"}"#;
+        let row = Row::parse(claude).expect("a row");
+        assert_eq!(row.session_id.as_deref(), Some("abc"));
+        assert!(row.transcript.as_deref().unwrap().ends_with("abc.jsonl"));
+        // Missing on disk: no native chat, the terminal as before.
+        assert!(!row.chat_ready());
         // Anything else is not a pane.
         assert!(Row::parse("{\"ev\":\"ready\"}").is_none());
         assert!(Row::parse("not json").is_none());
@@ -521,6 +582,19 @@ mod tests {
         assert!(!link.space_open(3));
         link.toggle_space(3);
         assert!(link.space_open(3));
+    }
+
+    #[test]
+    fn send_names_the_pane_and_submits() {
+        let argv = send_argv("default", 7, "hola\nmundo");
+        assert!(argv[0].ends_with("zterm"));
+        assert_eq!(argv[1..3], ["send", "7"]);
+        assert_eq!(argv[3], "hola\nmundo");
+        assert_eq!(argv[4], "--submit");
+        assert_eq!(
+            send_argv("otra", 7, "x")[5..],
+            ["--session".to_string(), "otra".to_string()]
+        );
     }
 
     #[test]

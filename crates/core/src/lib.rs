@@ -8,6 +8,7 @@ pub mod attachments;
 pub mod backend;
 pub mod browser;
 pub mod canvas;
+pub mod claude_transcript;
 pub mod commands;
 pub mod contrast;
 pub mod credits;
