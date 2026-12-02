@@ -159,6 +159,61 @@ while [ "$i" -le "$(( ${RELOADS:-1} + 1 ))" ]; do
 done
 ! grep -n "panicked" "$tmp/base.log" || fail "panic in the log"
 echo "PASS: $(( ${RELOADS:-1} )) reloads, no panic in the log"
+
+# zanagsu: focus changes during and after a reload, with a second window on
+# the output (foot): the reset must leave gpui's focus/activation state
+# usable (a missing gpui global panicked on the first focus change).
+echo "== focus + second window"
+foot -a hot-e2e-foot -T hot-e2e-foot sleep 600 >/dev/null 2>&1 &
+foot_pid=$!
+pids="$pids $foot_pid"
+n=0
+until [ "$(win | jq "map(select(.pid == $foot_pid)) | length")" = 1 ]; do
+    n=$((n + 1)); [ $n -gt 100 ] && fail "no second window (foot) in 10 s"
+    sleep 0.1
+done
+focused() { swaymsg -t get_tree | jq -r '[.. | objects | select(.focused? == true) | .pid] | .[0] // empty'; }
+j=100
+for phase in during after; do
+    j=$((j + 1))
+    echo "-- reload with the focus moving ($phase the swap), mark: hot-app f$j"
+    GENTLE_HOT_MARK="hot-app f$j" sh "$here/zanagsu/hot-app.sh" app >"$tmp/build-f$j.log" 2>&1 &
+    build=$!
+    n=0
+    until [ "$(win | jq -r ".[] | select(.pid == $base) | .name")" = "hot-app f$j" ]; do
+        n=$((n + 1)); [ $n -gt 2400 ] && fail "the title did not change to f$j in 120 s: $(win)"
+        # during: the focus flips between the two windows all along;
+        # after: the base stays unfocused (foot holds the focus) until it swapped.
+        if [ "$phase" = during ] && [ $((n % 3)) = 0 ]; then
+            swaymsg -q "[pid=$(( (n / 3) % 2 == 0 ? base : foot_pid ))] focus" 2>/dev/null || true
+        elif [ "$phase" = after ]; then
+            swaymsg -q "[pid=$foot_pid] focus" 2>/dev/null || true
+        fi
+        sleep 0.05
+    done
+    wait "$build" || fail "rebuild f$j"
+    sleep 0.5
+    for k in 1 2 3 4; do
+        swaymsg -q "[pid=$foot_pid] focus"; sleep 0.2
+        swaymsg -q "[pid=$base] focus"; sleep 0.2
+    done
+    [ "$(focused)" = "$base" ] || fail "f$j: the base window does not take the focus back"
+    wtype -k Shift_L; sleep 0.3; wtype -k Escape; sleep 0.5
+    kill -0 "$base" 2>/dev/null || fail "hot-app-base died after focus changes (f$j)"
+    [ "$(sleeper)" = "$term_before" ] || fail "f$j: the terminal did not survive"
+    [ "$(win | jq length)" = 2 ] || fail "f$j: expected the app and foot: $(win)"
+    [ "$(win | jq ".[] | select(.pid == $base) | .id")" = "$(echo "$before" | jq '.[0].id')" ] || fail "f$j: the app window changed"
+    ! grep -n "panicked" "$tmp/base.log" || fail "f$j: panic in the log"
+    echo "PASS f$j: focus moved $phase the swap, same window, keys go in, no panic"
+done
+kill "$foot_pid" 2>/dev/null || true
+n=0
+until [ "$(win | jq length)" = 1 ]; do
+    n=$((n + 1)); [ $n -gt 50 ] && fail "foot did not close"
+    sleep 0.1
+done
+kill -0 "$base" 2>/dev/null || fail "hot-app-base died when the second window closed"
+echo "PASS: focus during/after reloads and a second window"
 [ "${SKIP_SALT:-}" ] && exit 0
 echo "== rebuild everything with another base fingerprint (HOT_BASE_SALT, mark: hot-app v3)"
 HOT_BASE_SALT="e2e-$$" GENTLE_HOT_MARK="hot-app salt" sh "$here/zanagsu/hot-app.sh" || fail "rebuild with salt"

@@ -91,6 +91,23 @@ fn assets(lib: &libloading::Library) -> Assets {
     Assets(f())
 }
 
+fn daily() -> bool {
+    std::env::var_os("GSG_HOT_DIST").is_some()
+}
+
+/// zanagsu: the daily desktop's way out of hot mode: exec the normal binary.
+fn fallback(dist: Option<std::ffi::OsString>, why: &str) -> ! {
+    let dist = dist.expect("daily");
+    eprintln!("hot-app-base: hot app not loaded ({why}); exec {} with GSG_HOT=0", PathBuf::from(&dist).display());
+    let err = std::process::Command::new(&dist)
+        .args(std::env::args_os().skip(1))
+        .env("GSG_HOT", "0")
+        .env_remove("GSG_HOT_DIST")
+        .env_remove("LD_LIBRARY_PATH")
+        .exec();
+    panic!("hot-app-base: exec of the normal binary failed: {err}");
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--base-id") {
         println!("{}", hot_deps::BASE_ID);
@@ -98,7 +115,10 @@ fn main() {
     }
     // The hot mount skips main's instance claim and profile: never let it
     // touch the daily app's data folder.
-    if std::env::var_os("GENTLE_SHELL_GPUI_DATA_DIR").is_none() {
+    // zanagsu: the daily desktop (GSG_HOT_DIST, set by target/dist's launch)
+    // uses its profile's real data and claims the instance in the mount.
+    let daily = std::env::var_os("GSG_HOT_DIST");
+    if daily.is_none() && std::env::var_os("GENTLE_SHELL_GPUI_DATA_DIR").is_none() {
         eprintln!("hot-app-base: set GENTLE_SHELL_GPUI_DATA_DIR to a data folder of its own (never the daily app's)");
         std::process::exit(2);
     }
@@ -111,6 +131,10 @@ fn main() {
     let mut libs = Vec::new();
     let first = match load(&mut libs) {
         Ok(b) => b,
+        // The daily desktop never stays closed: back to the normal binary
+        // (close/open reloads) when the hot app doesn't load.
+        Err(LoadErr::Copy(e) | LoadErr::Open(e)) if daily.is_some() => fallback(daily, &e),
+        Err(LoadErr::OtherBase(id)) if daily.is_some() => fallback(daily, &format!("app for base {id}")),
         Err(LoadErr::Copy(e) | LoadErr::Open(e)) => panic!("hot-app-base: first load: {e}"),
         Err(LoadErr::OtherBase(id)) => panic!(
             "hot-app-base: first load: the app is for base {id}, this is {} (run zanagsu/hot-app.sh)",
@@ -163,8 +187,19 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
         init_stable(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
-            app_id: Some("dev.gentle-shell.gpui.hot".into()),
-            titlebar: Some(TitlebarOptions { title: Some("Gentle Shell (hot)".into()), ..Default::default() }),
+            // The daily desktop keeps the normal app's id (window rules).
+            app_id: Some(if daily() { "dev.gentle-shell.gpui" } else { "dev.gentle-shell.gpui.hot" }.into()),
+            titlebar: Some(TitlebarOptions {
+                title: Some(if daily() { "Gentle Shell" } else { "Gentle Shell (hot)" }.into()),
+                ..Default::default()
+            }),
+            // The daily desktop's frame, as the normal app's (app/mod.rs).
+            window_min_size: daily().then(|| size(px(720.), px(480.))),
+            window_background: if daily() {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::default()
+            },
             ..Default::default()
         };
         let handle: AnyWindowHandle = cx.open_window(options, |_, cx| cx.new(|_| Placeholder)).unwrap().into();

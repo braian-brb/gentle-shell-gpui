@@ -80,7 +80,12 @@ pub(super) fn reload_now() {
 
 impl Workspace {
     pub(super) fn watch_own_binary(&self, cx: &mut Context<Self>) {
-        if !cfg!(target_os = "linux") || app_profile::active().name == app_profile::RAW {
+        // zanagsu: in hot mode the base reloads the app in place (and
+        // current_exe is the base): no close/open here.
+        if !cfg!(target_os = "linux")
+            || cfg!(feature = "hot")
+            || app_profile::active().name == app_profile::RAW
+        {
             return;
         }
         let Some(exe) = std::env::current_exe().ok().map(live_exe) else {

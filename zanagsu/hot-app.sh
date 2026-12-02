@@ -66,13 +66,26 @@ app() {
 case "${1:-}" in
 app) app ;;
 run)
-    sysroot=$(rustc --print sysroot)
-    LD_LIBRARY_PATH="$out/deps:$out:$sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib" exec "$out/hot-app-base"
+    # Arguments go to the base (the daily desktop passes --profile zanagsu).
+    # The build leaves its sysroot beside the base (a launch from the
+    # compositor may have no rustc on PATH).
+    shift
+    sysroot=$(cat "$out/sysroot" 2>/dev/null || rustc --print sysroot 2>/dev/null || true)
+    LD_LIBRARY_PATH="$out/deps:$out:$sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib"
+    export LD_LIBRARY_PATH
+    # The daily desktop (GSG_HOT_DIST = target/dist's binary) never stays
+    # closed: a base that can't even start goes back to the normal binary.
+    if [ -n "${GSG_HOT_DIST:-}" ] && ! "$out/hot-app-base" --base-id >/dev/null 2>&1; then
+        d=$GSG_HOT_DIST; unset LD_LIBRARY_PATH GSG_HOT_DIST
+        GSG_HOT=0 exec "$d" "$@"
+    fi
+    exec "$out/hot-app-base" "$@"
     ;;
 *)
     # Same package and features as app(): any other selection resolves some dep
     # differently and rebuilds libhot_deps.so under another hash.
     cargo_hot rustc -q --profile "$profile" -p gentle-shell-gpui --features hot --bin hot-app-base -- $basecfg
+    rustc --print sysroot > "$out/sysroot"
     app
     ;;
 esac

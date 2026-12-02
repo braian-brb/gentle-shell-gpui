@@ -448,8 +448,8 @@ may be using.
    (`strip_key`, ahead of prompt history in the tab's keystroke
    interceptor), Enter or a click opens that helper on Chat (a job on Jobs),
    Esc or ↑ from the top goes back to typing.
-16. **Hot mode: the app reloads in its own window** — for working on the app,
-   not the daily launch. `sh zanagsu/hot-app.sh` builds into `target/hot`
+16. **Hot mode: the app reloads in its own window** — also the daily
+   launch (below). `sh zanagsu/hot-app.sh` builds into `target/hot`
    (`-C prefer-dynamic`): the base `hot-app-base`, `libhot_deps.so` (the
    stable part: GPUI, the Kit, `gentle-keep`, `pi-rpc`) and the app as
    `libgentle_shell_gpui.so` (`crates/app` is a lib plus a 3-line `main.rs`;
@@ -470,8 +470,7 @@ may be using.
    the compiler or flags) changes `HOT_BASE_ID`: the base sees another
    `HOT_UI_BASE_ID` (or a failing dlopen) and, once `sh zanagsu/hot-app.sh`
    rebuilt it, `exec`s the new base (whole relaunch). Protocol and limits:
-   `crates/hot/README.md`; test: `sh zanagsu/e2e-hot-app.sh`. The daily
-   build and `features/workspace/hot_reload.rs` are untouched.
+   `crates/hot/README.md`; test: `sh zanagsu/e2e-hot-app.sh`.
    `HOT_METADATA=const` (incremental, about 6-8 s per reload instead of
    20 s) builds against the patched gpui (`zanagsu/hot-gpui.patch`) through
    `--config` and its own lock in `target/hot`, so the root `Cargo.lock` never
@@ -480,6 +479,23 @@ may be using.
    with `HOT_PROFILE=hot HOT_LINKER=lld`: dylib 7.5-7.8 s, cdylib 6.0-6.5 s;
    it stays opt-in (default `new`) until the reviewer's open points in
    `crates/hot/README.md` are covered.
+
+   **Daily launch.** `zanagsu/update.sh` builds the hot mode into
+   `target/hot/hot` (`HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib`,
+   metadata `new`) before `target/dist`. `target/dist/gentle-shell-gpui`
+   in profile zanagsu (the launcher in `~/.local/bin`, and the close/open
+   relaunch of an older desktop) execs `zanagsu/hot-app.sh run` with
+   `GSG_HOT_DIST` = itself when base and app are there: the base then uses
+   the profile's real data (no own `GENTLE_SHELL_GPUI_DATA_DIR` needed), the
+   normal app id, and the first mount applies the profile and claims the
+   instance (a second launch forwards and exits). Each build of
+   `libgentle_shell_gpui.so` swaps in the same window; another
+   `HOT_BASE_ID` execs the new base. A base that can't start, or an app
+   that doesn't load at start, execs `target/dist` back with `GSG_HOT=0`
+   (normal mode: close/open reload of `hot_reload.rs`, which hot mode turns
+   off). `GSG_HOT=0` forces the normal mode. Test: `zanagsu/e2e-hot-app.sh`
+   also moves the focus during and after a reload with a second window
+   (foot) on the output.
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so

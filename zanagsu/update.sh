@@ -31,6 +31,15 @@ if ! git rebase origin/main; then
   git rebase --abort
   fail "rebase conflict at ${stuck:-?}; aborted, previous binary kept"
 fi
+# The daily desktop's hot mode (ZANAGSU.md, patch 16): base + app in
+# target/hot/hot. Built before target/dist so the close/open relaunch of an
+# older desktop already finds it; a running hot desktop swaps the new app in
+# its window (or execs a new base). A failed hot build only warns: the
+# normal binary still opens (its close/open reload).
+if ! HOT_PROFILE=hot HOT_LINKER=${HOT_LINKER:-lld} HOT_CRATE_TYPE=${HOT_CRATE_TYPE:-cdylib} sh zanagsu/hot-app.sh; then
+  echo "update.sh: hot build failed; the desktop keeps its current hot app" >&2
+  command -v notify-send >/dev/null && notify-send "gentle-shell-gpui (zanagsu)" "hot build failed"
+fi
 if ! cargo build --profile dist --locked -p gentle-shell-gpui; then
   git reset -q --hard "$old"
   fail "build failed on $(git rev-parse --short origin/main); branch back to ${old%${old#???????}}, previous binary kept"

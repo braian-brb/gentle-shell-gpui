@@ -146,6 +146,7 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
     // Once per process: each build has its own -C metadata, so its statics
     // start fresh; the environment is the process's own.
     let first = std::env::var_os("GENTLE_HOT_PREPARED").is_none();
+    crate::hot_main(first);
     if first {
         crate::prepare_process();
     }
