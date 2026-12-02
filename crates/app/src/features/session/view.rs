@@ -1273,6 +1273,15 @@ impl SessionView {
                         Block::Text(_) if !shows_text => {}
                         Block::Text(text) => {
                             if let Some((state, ..)) = self.markdown.get(&(ix, block_ix)) {
+                                let media = file_thumbs::media_in(text, &self.cwd, false);
+                                let chips = (!media.is_empty()).then(|| {
+                                    file_thumbs::row(
+                                        &format!("answer-media-{ix}-{block_ix}"),
+                                        &media,
+                                        Some(cx.entity().downgrade()),
+                                    )
+                                    .opacity(text_alpha)
+                                });
                                 column = column.child(
                                     div()
                                         .opacity(text_alpha)
@@ -1289,6 +1298,7 @@ impl SessionView {
                                             cx,
                                         )),
                                 );
+                                column = column.children(chips);
                             }
                         }
                         Block::Thinking(text) if !text.trim().is_empty() => {
@@ -1722,9 +1732,41 @@ impl SessionView {
         // the whole card. What you ran yourself (`Shell`) always shows it.
         let step_key = fold_key(ix, 0, STEP);
         let step_open = !self.step_collapsed(ix, item);
+        // zanagsu: a video or PDF a tool read or wrote shows as a chip, under
+        // the quiet line as under the open card.
+        let media = match item {
+            Item::Tool {
+                args,
+                output,
+                images,
+                ..
+            } => {
+                let named = format!(
+                    "{}\n{}\n{}",
+                    args["file_path"].as_str().unwrap_or_default(),
+                    args["path"].as_str().unwrap_or_default(),
+                    output
+                );
+                file_thumbs::media_in(&named, &self.cwd, images.is_empty())
+            }
+            _ => Vec::new(),
+        };
+        let media_row = |cx: &mut Context<Self>| {
+            (!media.is_empty()).then(|| {
+                file_thumbs::row(
+                    &format!("tool-media-{ix}"),
+                    &media,
+                    Some(cx.entity().downgrade()),
+                )
+                .px_3()
+                .pb_2()
+            })
+        };
         if !step_open {
-            return self
-                .step_line(ix, spec, duration, Some((step_key, false)), cx)
+            return v_flex()
+                .w_full()
+                .child(self.step_line(ix, spec, duration, Some((step_key, false)), cx))
+                .children(media_row(cx))
                 .into_any_element();
         }
         let header = if matches!(item, Item::Shell { .. }) {
@@ -1796,6 +1838,7 @@ impl SessionView {
                     ))
                 },
             )
+            .children(media_row(cx))
             .child(status_footer(spec.status, duration))
             .into_any_element()
     }
@@ -3445,6 +3488,12 @@ fn user_bubble(
 ) -> Div {
     let markdown = shown.visible(open);
     let files = &shown.files;
+    // zanagsu: video and PDF paths typed in the text show as chips too.
+    let typed_media: Vec<std::path::PathBuf> =
+        file_thumbs::media_in(&shown.markdown, cwd, false)
+            .into_iter()
+            .filter(|found| !files.iter().any(|f| file_thumbs::resolve(f, cwd) == *found))
+            .collect();
     let skill_body = skill
         .as_ref()
         .filter(|(open, _)| *open)
@@ -3470,7 +3519,9 @@ fn user_bubble(
                     div().ml(rems(-12. / 16.)).child(row),
                 )
             })
-            .when(!images.is_empty() || !files.is_empty(), |this| {
+            .when(
+                !images.is_empty() || !files.is_empty() || !typed_media.is_empty(),
+                |this| {
                 this.child(
                     h_flex()
                         .flex_wrap()
@@ -3504,7 +3555,12 @@ fn user_bubble(
                             );
                             file_thumbs::open_on_click(tile, file, preview.clone())
                                 .debug_selector(move || id.clone())
-                        })),
+                        }))
+                        .children(file_thumbs::tiles(
+                            &format!("user-media-{ix}"),
+                            &typed_media,
+                            preview.clone(),
+                        )),
                 )
             })
             .when(!markdown.trim().is_empty(), |this| {
@@ -3614,7 +3670,12 @@ pub(super) fn file_tile(
     // zanagsu: a video, PDF or image shows its thumbnail where the glyph is
     // (the glyph while it's made, or when it can't be).
     let kind = path.map_or(file_thumbs::FileKind::Other, file_thumbs::FileKind::of);
-    let thumb = path.and_then(|path| file_thumbs::thumb_source(path, kind));
+    // A video, PDF or image that isn't there is a dimmed tile saying so, not a
+    // broken thumbnail.
+    let missing = kind != file_thumbs::FileKind::Other && path.is_some_and(|p| !p.is_file());
+    let thumb = path
+        .filter(|_| !missing)
+        .and_then(|path| file_thumbs::thumb_source(path, kind));
     let glyph = {
         let name = name.to_string();
         move || file_glyph(&name, text).into_any_element()
@@ -3630,8 +3691,23 @@ pub(super) fn file_tile(
         .border_1()
         .border_color(ui::border_strong())
         .bg(ui::well())
+        .when(missing, |this| this.opacity(0.7))
         .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
         .child(match thumb {
+            None if missing => v_flex()
+                .flex_1()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .child(Icon::new(IconName::File).size(text.glyph).text_color(ui::faint()))
+                .child(
+                    div()
+                        .text_size(text.caps)
+                        .text_color(ui::faint())
+                        .child("file not found"),
+                )
+                .into_any_element(),
             None => glyph().into_any_element(),
             Some(source) => div()
                 .relative()
