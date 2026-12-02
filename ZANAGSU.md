@@ -179,8 +179,9 @@ instead (`app_profile::PATCHED_BUILD`).
    follow a zterm pane don't count: their agent survives in zterm), or 10 min
    passed anyway (`GS_RELOAD_CAP_SECS`), the app quits (workspaces
    saved) and a detached `sh` reopens the new binary in the same profile, on
-   Hyprland in the same workspace (`hyprctl eval hl.exec_cmd`, else plain
-   `exec`). Terminals' shells and agents' processes restart; the layout comes
+   Hyprland where this window was (`hyprctl eval hl.exec_cmd` with zterm's
+   rules: workspace, floating size and place, fullscreen, focus only if it
+   had it; else plain `exec`). Terminals' shells and agents' processes restart; the layout comes
    back. While it waits a title bar pill says so ("Reload pending · N
    working · Xm", click = now); every step goes to
    `$XDG_RUNTIME_DIR/gentle-shell-gpui-reload.log`. The relaunch passes the
