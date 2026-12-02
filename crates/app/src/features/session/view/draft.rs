@@ -36,6 +36,8 @@ const TYPING_PAUSE: Duration = Duration::from_millis(40);
 /// How long after that a read is still the person's own: a read asked for
 /// while they were typing says nothing about the box any more.
 const READ_GRACE: Duration = Duration::from_millis(300);
+/// How long after a push lands a read is still the box before it.
+const PUSH_GRACE: Duration = Duration::from_millis(250);
 /// The step the window applies what the threads reported at.
 const TICK: Duration = Duration::from_millis(30);
 /// How many times the push thread looks at a box that is not what this side
@@ -93,6 +95,9 @@ pub(in crate::features::session) struct DraftShare {
     typed_at: Option<Instant>,
     /// A push is on its way to the pane.
     pushing: bool,
+    /// When the last push landed: Claude Code draws it a little later, so a
+    /// read right after still shows the box before it.
+    pushed_at: Option<Instant>,
     /// Counts the pushes: a read asked for before the last one is stale.
     epoch: Arc<AtomicU64>,
     /// What the threads report.
@@ -268,6 +273,7 @@ impl SessionView {
         }
         if let Some(pushed) = pushed {
             self.draft.pushing = false;
+            self.draft.pushed_at = Some(Instant::now());
             // What the box holds now is what was typed into it.
             match pushed {
                 Some(text) => self.draft.known = Some(text),
@@ -305,7 +311,10 @@ impl SessionView {
     /// Show the pane's box here: never over what the person is typing, and
     /// never over their text with a read a push has made stale.
     fn draft_apply(&mut self, draft: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.pushing || self.draft.typing() {
+        if self.draft.pushing
+            || self.draft.typing()
+            || self.draft.pushed_at.is_some_and(|at| at.elapsed() < PUSH_GRACE)
+        {
             return;
         }
         let composer = self.composer.read(cx).value().to_string();
@@ -332,7 +341,7 @@ impl SessionView {
             || (self.draft.known.is_none() && !text.is_empty());
         self.draft.known = Some(text.clone());
         // A box holding a long paste shows its token, not its text.
-        if untouched && !same(&composer, &text) && !text.starts_with(PASTE_TOKEN) {
+        if untouched && !same(&composer, &text) && !text.contains(PASTE_TOKEN) {
             self.set_composer(&text, window, cx);
         }
     }
@@ -356,10 +365,19 @@ impl SessionView {
         if self.draft.known.as_deref().is_some_and(|known| same(known, &text)) {
             return;
         }
+        // A box that is the start of the composer is a push Claude Code has not
+        // drawn yet (or the one before it), not somebody else's text: the rest
+        // goes again from what the box holds.
+        let composer = self.composer.read(cx).value().to_string();
+        if !text.is_empty() && composer.starts_with(text.trim_end()) {
+            self.draft.known = Some(text);
+            self.draft.typed_at = Some(Instant::now());
+            return;
+        }
         self.draft.known = Some(text.clone());
         // A box showing a long paste shows its token, not its text: the
         // composer keeps what it had rather than a token for it.
-        if text.starts_with(PASTE_TOKEN) {
+        if text.contains(PASTE_TOKEN) {
             return;
         }
         self.set_composer(&text, window, cx);

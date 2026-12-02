@@ -213,7 +213,13 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // The box's prompt line is the last one on screen.
     let marker = lines.iter().rposition(|line| prompt_text(line).is_some())?;
     // It sits under the box's rule (a blank line may come between the two).
-    let above = marker.checked_sub(1)?;
+    // zanagsu: a pasted file path becomes a chip with a thumbnail drawn in
+    // kitty placeholder rows between the rule and the prompt line: they are
+    // part of the box, not text, and are skipped.
+    let mut above = marker.checked_sub(1)?;
+    while above > 0 && marker - above <= THUMB_ROWS && is_thumb_row(lines[above]) {
+        above -= 1;
+    }
     let rule = if is_rule(lines[above]) {
         above
     } else if above > 0 && is_blank(lines[above]) && is_rule(lines[above - 1]) {
@@ -276,6 +282,34 @@ fn is_rule(line: &str) -> bool {
     let line = line.trim_end();
     let rules = line.chars().filter(|c| *c == RULE).count();
     rules >= 10 && rules * 2 >= line.chars().count()
+}
+
+/// How many thumbnail rows a box may carry above its prompt line.
+const THUMB_ROWS: usize = 12;
+
+/// A row a thumbnail is drawn in: only private-use cells (kitty's Unicode
+/// placeholder, U+10EEEE, and its diacritics) and spaces.
+fn is_thumb_row(line: &str) -> bool {
+    let mut any = false;
+    for c in line.chars() {
+        match c {
+            c if c.is_whitespace() => {}
+            '\u{10EEEE}' => any = true,
+            // Combining marks kitty uses to number the placeholder's row/column.
+            '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0487}' | '\u{0591}'..='\u{05C7}'
+            | '\u{0610}'..='\u{065F}' | '\u{06D6}'..='\u{06ED}' | '\u{0730}'..='\u{074A}'
+            | '\u{07EB}'..='\u{07F3}' | '\u{0816}'..='\u{082D}' | '\u{0951}'..='\u{0954}'
+            | '\u{0F82}'..='\u{0F87}' | '\u{135D}'..='\u{135F}' | '\u{17DD}'
+            | '\u{193A}'..='\u{193B}' | '\u{1A17}'..='\u{1A18}' | '\u{1A75}'..='\u{1A7C}'
+            | '\u{1B6B}'..='\u{1B73}' | '\u{1CD0}'..='\u{1CF9}' | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20F0}' | '\u{2CEF}'..='\u{2CF1}' | '\u{2DE0}'..='\u{2DFF}'
+            | '\u{A66F}'..='\u{A67D}' | '\u{A69E}'..='\u{A69F}' | '\u{A6F0}'..='\u{A6F1}'
+            | '\u{A8E0}'..='\u{A8F1}' | '\u{FE20}'..='\u{FE2F}' => {}
+            c if ('\u{F0000}'..='\u{10FFFF}').contains(&c) => any = true,
+            _ => return false,
+        }
+    }
+    any
 }
 
 fn is_blank(line: &str) -> bool {
@@ -424,6 +458,16 @@ pub fn parse_event(line: &str) -> Option<PaneEvent> {
 
 #[cfg(test)]
 mod tests {
+    /// zanagsu: a pasted path's thumbnail rows between the rule and the prompt
+    /// line still leave a box to read.
+    #[test]
+    fn a_box_with_a_thumbnail_is_still_the_box() {
+        let rule = "\u{2500}".repeat(40);
+        let thumb = "\u{10EEEE}\u{0305}\u{10EEEE}\u{030D}  ";
+        let screen = format!("hola\n{rule}\n{thumb}\n{thumb}\n\u{203a} hola como estas? video\n  main | AUTO\n");
+        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("hola como estas? video"));
+    }
+
     use super::*;
 
     #[test]

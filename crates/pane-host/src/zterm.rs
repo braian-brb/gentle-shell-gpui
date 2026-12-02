@@ -264,13 +264,17 @@ impl PaneHost for ZtermHost {
                 if tail.is_empty() {
                     return Ok(());
                 }
+                // The cursor goes to the end first: the person may have left
+                // it mid-text in zterm.
+                let number = pane.to_string();
+                self.output(&["keys", number.as_str(), "end"])?;
                 return self.send(pane, tail, false);
             }
             if let Some(gone) = from.strip_prefix(to) {
                 let presses = gone.chars().count();
                 if presses <= 64 {
                     let number = pane.to_string();
-                    let mut args = vec!["keys", number.as_str()];
+                    let mut args = vec!["keys", number.as_str(), "end"];
                     args.extend(std::iter::repeat_n("backspace", presses));
                     return self.output(&args).map(|_| ());
                 }
