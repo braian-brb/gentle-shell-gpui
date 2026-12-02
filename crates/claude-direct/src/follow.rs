@@ -109,6 +109,10 @@ pub struct Follow {
     /// The prompts Claude Code queued behind the turn, in its own order, for
     /// the app's `N queued` line.
     queued: Vec<String>,
+    /// Prompts this bridge typed into the pane while a turn ran: the app draws
+    /// its own bubble for them, so the transcript's `queued_command` copy is
+    /// not drawn a second time.
+    typed_here: Vec<String>,
     /// The ask the pane waits on, with the dialog id the app answers, and the
     /// last one shown (a host repeats it while it waits).
     ask: Option<(String, Ask)>,
@@ -179,6 +183,7 @@ impl Follow {
             stopping: None,
             switched: false,
             queued: Vec::new(),
+            typed_here: Vec::new(),
             ask: None,
             last_ask: None,
             ask_seq: 0,
@@ -648,7 +653,14 @@ impl Follow {
         // and sends it when the turn ends, which is what the app expects when
         // it steers — and no second `agent_start` goes out: the turn in course
         // owns the tab.
-        match self.type_over_ask(&message, out) {
+        let typed = self.type_over_ask(&message, out);
+        if typed.is_ok() && self.busy {
+            // Mid-turn, Claude Code files the prompt as an attachment, not as
+            // the person's `user` record: remembering it here keeps the chat
+            // from drawing the app's own bubble twice.
+            self.typed_here.push(message.clone());
+        }
+        match typed {
             Ok(()) => {}
             Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
         }
@@ -945,8 +957,39 @@ impl Follow {
         if self.observe(record) {
             self.publish_lists(out)?;
         }
-        let events = self.stream.feed(record);
+        let mut events = Vec::new();
+        // zanagsu: a message the person sent while Claude Code was working is
+        // filed as a `queued_command` attachment, not a `user` record: the
+        // chat shows it in its place as their message, images and all. One
+        // this tab typed (sent from the app) is already there as its pending
+        // bubble, so it is not drawn again.
+        if let Some(prompt) = resume::queued_command(record) {
+            let text = queued_text(&prompt);
+            if !text.is_empty() {
+                let mine = self.sent_from_here(&text);
+                self.delivered(&text, out)?;
+                if !mine {
+                    events.extend(self.stream.feed(&prompt));
+                }
+            }
+        }
+        let feed = self.stream.feed(record);
+        events.extend(feed);
         self.emit(&events, out)
+    }
+
+    /// Whether `text` is a prompt this bridge typed while a turn ran: the app
+    /// already shows it, so the transcript's own copy is dropped once.
+    fn sent_from_here(&mut self, text: &str) -> bool {
+        let Some(ix) = self
+            .typed_here
+            .iter()
+            .position(|typed| typed.trim() == text.trim())
+        else {
+            return false;
+        };
+        self.typed_here.remove(ix);
+        true
     }
 
     /// A prompt Claude Code queued behind the turn (`queue-operation`:
@@ -1751,6 +1794,20 @@ fn text_of(content: &Value) -> String {
             .filter_map(|part| part["text"].as_str())
             .collect::<Vec<_>>()
             .join("\n"),
+    }
+}
+
+/// The text of a message turned from a `queued_command` attachment, for
+/// matching it against what this bridge typed.
+fn queued_text(prompt: &Value) -> String {
+    match &prompt["message"]["content"] {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
     }
 }
 
@@ -2585,6 +2642,110 @@ mod tests {
         assert_eq!(events[0]["data"]["disposition"], "queued");
         assert!(of_type(&events, "agent_start").is_empty());
         assert!(of_type(&events, "queue_update").is_empty());
+    }
+
+    /// A message the person sent from zterm while Claude Code worked: Claude
+    /// Code files it as an attachment, and the chat shows it in its place.
+    fn mid_turn(prompt: Value, mode: &str) -> Value {
+        json!({
+            "type": "attachment",
+            "isSidechain": false,
+            "attachment": {
+                "type": "queued_command",
+                "prompt": prompt,
+                "commandMode": mode,
+                "origin": {"kind": "human"},
+                "humanTurn": true,
+            },
+        })
+    }
+
+    #[test]
+    fn a_message_sent_while_the_turn_ran_is_the_persons_message() {
+        let (mut follow, _) = follow(FakeHost::default());
+        // The queue label the app draws counts it while it waits.
+        let mut label = Vec::new();
+        follow
+            .record(
+                &json!({"type": "queue-operation", "operation": "enqueue", "content": "cuanto es asi quiza"}),
+                &mut label,
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        follow
+            .record(&mid_turn(json!("cuanto es asi quiza"), "prompt"), &mut out)
+            .unwrap();
+        let events = events_from(&out);
+        let starts = of_type(&events, "message_start");
+        assert_eq!(starts.len(), 1, "{events:?}");
+        assert_eq!(starts[0]["message"]["role"], "user");
+        assert_eq!(starts[0]["message"]["content"], "cuanto es asi quiza");
+        assert_eq!(
+            of_type(&events, "message_end")[0]["message"]["content"],
+            "cuanto es asi quiza"
+        );
+        // It is in the chat now: the `N queued` label drops it.
+        assert!(follow.queued.is_empty(), "{:?}", follow.queued);
+    }
+
+    #[test]
+    fn a_message_with_a_pasted_image_keeps_it() {
+        let (mut follow, _) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        follow
+            .record(
+                &mid_turn(
+                    json!([
+                        {"type": "text", "text": "tampoco se ve en el historial lo que mando aca [Image #1]"},
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}},
+                    ]),
+                    "prompt",
+                ),
+                &mut out,
+            )
+            .unwrap();
+        let events = events_from(&out);
+        let content = of_type(&events, "message_end")[0]["message"]["content"]
+            .as_array()
+            .expect("blocks")
+            .clone();
+        assert_eq!(
+            content[0],
+            json!({"type": "text", "text": "tampoco se ve en el historial lo que mando aca [Image #1]"})
+        );
+        assert_eq!(
+            content[1],
+            json!({"type": "image", "data": "QUJD", "mimeType": "image/png"})
+        );
+    }
+
+    #[test]
+    fn a_message_sent_from_the_app_is_not_shown_twice() {
+        let (mut follow, _) = follow(FakeHost::default());
+        follow.busy = true;
+        let mut out = Vec::new();
+        follow
+            .command(
+                &json!({"id": "9", "type": "prompt", "message": "mirá esto", "streamingBehavior": "steer"}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(of_type(&events_from(&out), "message_start").len(), 0);
+        // The transcript files it as the same attachment: the app's own bubble
+        // already shows it, so nothing comes out.
+        let mut out = Vec::new();
+        follow
+            .record(&mid_turn(json!("mirá esto"), "prompt"), &mut out)
+            .unwrap();
+        let events = events_from(&out);
+        assert!(of_type(&events, "message_start").is_empty(), "{events:?}");
+        // Bled once, no more: a message the person types in zterm after it is
+        // theirs to show.
+        follow
+            .record(&mid_turn(json!("mir"), "prompt"), &mut out)
+            .unwrap();
+        let events = events_from(&out);
+        assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
     }
 
     #[test]

@@ -9,6 +9,12 @@
 //! into the box, it never presses Enter. A prompt sent from the composer is
 //! submitted by the bridge, which only presses Enter when the box already
 //! holds it; so a prompt sent while a push is on its way waits for that push.
+//!
+//! The person's text in the pane is never wiped from here: a push only types
+//! into a box that still holds what this side last saw ([`takes_push`]). A box
+//! somebody wrote in since — the person, in zterm — wins, and the composer
+//! takes its text instead of typing over it. A share that just started knows
+//! nothing about the box, so it never pushes before its first read either.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,8 +45,31 @@ const PASTE_TOKEN: &str = "[Pasted text #";
 enum Msg {
     /// The pane's box, under the push count it was read with.
     Read(Option<String>, u64),
-    /// A push landed: reads asked for before it are stale.
-    Pushed,
+    /// A push landed: reads asked for before it are stale. It carries the text
+    /// the box holds now, `None` when the pane took nothing.
+    Pushed(Option<String>),
+    /// The box was not what this side last saw, so the push never went: the
+    /// box is as it is now and its text wins over the composer's.
+    BoxWins(Option<String>),
+}
+
+/// What the push thread types into the pane, and the box it must find to do
+/// it: the box as this side last saw it.
+struct Push {
+    text: String,
+    known: Option<String>,
+}
+
+/// Whether a push still owns the box: only while the box holds exactly what
+/// this side last saw. Anything else means somebody wrote in the pane (the
+/// person, in zterm), and their text wins — the desktop never empties or
+/// replaces it. A box this side never read, or one it cannot read now, takes
+/// no push either.
+fn takes_push(box_now: Option<&str>, known: Option<&str>) -> bool {
+    match (box_now, known) {
+        (Some(box_now), Some(known)) => box_now == known,
+        _ => false,
+    }
 }
 
 /// The composer's draft and the followed pane's input box as one.
@@ -58,7 +87,7 @@ pub(in crate::features::session) struct DraftShare {
     /// What the threads report.
     rx: Option<Receiver<Msg>>,
     /// What the push thread types into the pane.
-    pushes: Option<Sender<String>>,
+    pushes: Option<Sender<Push>>,
     /// Applies the above while the tab is on screen.
     task: Option<Task<()>>,
     /// The pane this share speaks to.
@@ -115,7 +144,7 @@ impl SessionView {
         let host: Arc<dyn PaneHost> = Arc::from(host);
         let pane = follow.pane;
         let (tx, rx) = std::sync::mpsc::channel();
-        let (pushes, push_rx) = std::sync::mpsc::channel::<String>();
+        let (pushes, push_rx) = std::sync::mpsc::channel::<Push>();
         self.draft.rx = Some(rx);
         self.draft.pushes = Some(pushes);
         self.draft.pane = Some(pane);
@@ -136,12 +165,23 @@ impl SessionView {
             }
         });
         // The pushes, one at a time and in order: the box is emptied with
-        // Claude Code's own key and the text is typed in, never submitted.
+        // Claude Code's own key and the text is typed in, never submitted. The
+        // box is read here first: a push only goes while it still holds what
+        // this side last saw, so nothing the person wrote in zterm is wiped.
         std::thread::spawn(move || {
-            while let Ok(text) = push_rx.recv() {
-                let _ = host.set_draft(pane, &text);
+            while let Ok(push) = push_rx.recv() {
+                let now = host.draft(pane);
+                if !takes_push(now.as_deref(), push.known.as_deref()) {
+                    epoch.fetch_add(1, Ordering::SeqCst);
+                    if tx.send(Msg::BoxWins(now)).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                let typed = host.set_draft(pane, &push.text).is_ok();
                 epoch.fetch_add(1, Ordering::SeqCst);
-                if tx.send(Msg::Pushed).is_err() {
+                let text = typed.then_some(push.text);
+                if tx.send(Msg::Pushed(text)).is_err() {
                     return;
                 }
             }
@@ -186,13 +226,18 @@ impl SessionView {
             return false;
         }
         let mut reads: Vec<(Option<String>, u64)> = Vec::new();
-        let mut pushed = false;
+        let mut pushed: Option<Option<String>> = None;
+        let mut box_wins = None;
         let mut open = true;
         if let Some(rx) = self.draft.rx.as_ref() {
             loop {
                 match rx.try_recv() {
                     Ok(Msg::Read(draft, seen)) => reads.push((draft, seen)),
-                    Ok(Msg::Pushed) => pushed = true,
+                    Ok(Msg::Pushed(text)) => pushed = Some(text),
+                    Ok(Msg::BoxWins(draft)) => {
+                        pushed = Some(None);
+                        box_wins = Some(draft);
+                    }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         open = false;
@@ -201,11 +246,21 @@ impl SessionView {
                 }
             }
         }
-        if pushed {
+        if let Some(pushed) = pushed {
             self.draft.pushing = false;
+            // What the box holds now is what was typed into it.
+            match pushed {
+                Some(text) => self.draft.known = Some(text),
+                None => self.draft.known = None,
+            }
             if let Some((message, images)) = self.draft.held.take() {
                 self.send_prompt_with(message, images, cx);
             }
+        }
+        if let Some(draft) = box_wins {
+            // The person's text in the pane is the draft: the composer takes
+            // it, whether or not they were typing here.
+            self.draft_take(draft, window, cx);
         }
         // The newest read no push has made stale.
         let epoch = self.draft.epoch.load(Ordering::SeqCst);
@@ -250,13 +305,44 @@ impl SessionView {
         // The pane's box only replaces a composer this side has not changed
         // since the last time the two agreed: the person's own text is never
         // overwritten or wiped by a read.
-        let untouched =
-            composer.is_empty() || self.draft.known.as_deref() == Some(composer.as_str());
+        // A share that just started (nothing seen yet) takes a box that holds
+        // text: what was written in zterm wins over a stale composer.
+        let untouched = composer.is_empty()
+            || self.draft.known.as_deref() == Some(composer.as_str())
+            || (self.draft.known.is_none() && !text.is_empty());
         self.draft.known = Some(text.clone());
         // A box holding a long paste shows its token, not its text.
         if untouched && composer != text && !text.starts_with(PASTE_TOKEN) {
             self.set_composer(&text, window, cx);
         }
+    }
+
+    /// The pane's box wins the draft: the composer takes it and nothing is
+    /// typed into the pane. The person's own text in the box is never wiped by
+    /// a composer this side was about to push.
+    fn draft_take(&mut self, draft: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.pushing = false;
+        self.draft.typed_at = None;
+        let Some(text) = draft else {
+            // No box on screen (a dialog, the welcome): nothing to take.
+            return;
+        };
+        // The box still shows the prompt just sent (the bridge has not pressed
+        // Enter yet): that is no draft to take. The push is tried again later.
+        if self.draft.sent.as_deref().is_some_and(|sent| sent.trim() == text.trim()) {
+            self.draft.typed_at = Some(Instant::now());
+            return;
+        }
+        if self.draft.known.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        self.draft.known = Some(text.clone());
+        // A box showing a long paste shows its token, not its text: the
+        // composer keeps what it had rather than a token for it.
+        if text.starts_with(PASTE_TOKEN) {
+            return;
+        }
+        self.set_composer(&text, window, cx);
     }
 
     /// Type what the person wrote here into the pane, once they stopped.
@@ -273,22 +359,28 @@ impl SessionView {
         if self.draft.known.as_deref() == Some(text.as_str()) {
             return;
         }
+        // Nothing is pushed into a box this side never read: a tab that just
+        // came on screen (or back, after a reload) has no idea what the box
+        // holds, and typing into it would wipe what the person wrote there.
+        if self.draft.known.is_none() {
+            return;
+        }
         self.draft_push_text(text);
     }
 
-    /// Hand `text` to the thread that types it into the pane's box.
+    /// Hand `text` to the thread that types it into the pane's box, with the
+    /// box this side last saw: the thread reads the box and only types when it
+    /// still holds that.
     fn draft_push_text(&mut self, text: String) {
-        if self.draft.pushes.is_none() {
+        let Some(pushes) = self.draft.pushes.clone() else {
             return;
-        }
-        self.draft.known = Some(text.clone());
+        };
+        let push = Push {
+            known: self.draft.known.clone(),
+            text,
+        };
         self.draft.pushing = true;
-        let sent = self
-            .draft
-            .pushes
-            .as_ref()
-            .is_some_and(|pushes| pushes.send(text).is_ok());
-        if !sent {
+        if pushes.send(push).is_err() {
             self.draft_stop();
         }
     }
@@ -343,5 +435,28 @@ impl SessionView {
         self.draft.sent = Some(message.to_string());
         self.draft.held = Some((message.to_string(), std::mem::take(images)));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::takes_push;
+
+    /// The person typed in the composer and somebody typed in zterm meanwhile:
+    /// the box is not what this side last saw, so it wins and no push goes.
+    /// This is the bug where a draft written in zterm was wiped with ctrl+u.
+    #[test]
+    fn a_box_somebody_else_wrote_in_takes_no_push() {
+        // The box still holds what this side read: the push goes.
+        assert!(takes_push(Some("lo que escribí acá"), Some("lo que escribí acá")));
+        // Somebody wrote in the pane since that read: their text wins.
+        assert!(!takes_push(Some("lo que escribí en zterm"), Some("lo que escribí acá")));
+        assert!(!takes_push(Some("texto nuevo"), Some("")));
+        // A box this side never read, or cannot read now (a dialog, the
+        // welcome), takes no push: a share that just started types nothing.
+        assert!(!takes_push(Some(""), None));
+        assert!(!takes_push(Some("texto"), None));
+        assert!(!takes_push(None, Some("texto")));
+        assert!(!takes_push(None, None));
     }
 }
