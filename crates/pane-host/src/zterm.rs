@@ -51,10 +51,22 @@ impl ZtermHost {
         argv
     }
 
+    /// zanagsu: [`Self::output`] with `text` last, after `--` (and after
+    /// the session, which `--` would take as text).
+    fn output_text(&self, args: &[&str], text: &str) -> Result<String> {
+        let mut argv = self.argv(args);
+        argv.push("--".to_string());
+        argv.push(text.to_string());
+        self.run(argv)
+    }
+
     /// Run a command and hand back its stdout; the failure names what zterm
     /// said.
     fn output(&self, args: &[&str]) -> Result<String> {
-        let argv = self.argv(args);
+        self.run(self.argv(args))
+    }
+
+    fn run(&self, argv: Vec<String>) -> Result<String> {
         let output = Command::new(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
@@ -280,12 +292,13 @@ impl PaneHost for ZtermHost {
 
     fn rename_space(&self, space: u64, name: &str) -> Result<()> {
         let space = space.to_string();
-        self.output(&["space", "rename", space.as_str(), name]).map(|_| ())
+        // zanagsu: `--` after the session, so a name like `--x` is a name.
+        self.output_text(&["space", "rename", space.as_str()], name.trim()).map(|_| ())
     }
 
     fn rename_tab(&self, pane: u64, name: &str) -> Result<()> {
         let pane = pane.to_string();
-        self.output(&["tab", "rename", pane.as_str(), name]).map(|_| ())
+        self.output_text(&["tab", "rename", pane.as_str()], name.trim()).map(|_| ())
     }
 
     fn focus(&self, pane: u64) -> Result<()> {
