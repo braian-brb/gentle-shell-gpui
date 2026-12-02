@@ -270,7 +270,13 @@ impl Follow {
                     continue;
                 }
                 let incoming = match serde_json::from_str::<Value>(line.trim()) {
-                    Ok(command) => Incoming::Command(command),
+                    Ok(command) => {
+                        // zanagsu: a prompt pasting images stops for it.
+                        if command["type"] == "abort" {
+                            crate::images::abort_seen();
+                        }
+                        Incoming::Command(command)
+                    }
                     Err(error) => Incoming::Command(json!({
                         "type": "parse",
                         "error": format!("Failed to parse command: {error}"),
@@ -705,7 +711,9 @@ impl Follow {
         images: &[std::path::PathBuf],
         out: &mut impl Write,
     ) -> Result<()> {
-        let refused = match self.type_prompt(message, images) {
+        // The images already in the box, so a retry does not paste them again.
+        let mut pasted = 0;
+        let refused = match self.type_prompt(message, images, &mut pasted) {
             Err(error) if is_ask_refusal(&error) => error,
             done => return done,
         };
@@ -717,7 +725,7 @@ impl Follow {
         let mut last = refused;
         for _ in 0..ASK_RETRIES {
             std::thread::sleep(ASK_RETRY_GAP);
-            match self.type_prompt(message, images) {
+            match self.type_prompt(message, images, &mut pasted) {
                 Err(error) if is_ask_refusal(&error) => last = error,
                 done => return done,
             }
@@ -731,7 +739,12 @@ impl Follow {
     /// first, so the prompt goes out alone. zanagsu: each image path is
     /// pasted on its own first (the pane attaches it as `[Image #N]`), and a
     /// shared draft is never taken as the prompt then: it lacks them.
-    fn type_prompt(&self, message: &str, images: &[std::path::PathBuf]) -> Result<()> {
+    fn type_prompt(
+        &self,
+        message: &str,
+        images: &[std::path::PathBuf],
+        pasted: &mut usize,
+    ) -> Result<()> {
         match self.host.draft(self.pane) {
             Some(draft) if draft == message && images.is_empty() => {
                 return self.host.send(self.pane, "", true);
@@ -742,7 +755,7 @@ impl Follow {
             }
             _ => {}
         }
-        crate::images::paste(self.host.as_ref(), self.pane, images)?;
+        crate::images::paste(self.host.as_ref(), self.pane, images, pasted)?;
         self.host.send(self.pane, message, true)
     }
 
@@ -752,6 +765,7 @@ impl Follow {
     /// interrupted (the pane's state lags), and the tick presses Esc again
     /// when the first one went to something else (a dialog).
     fn abort(&mut self, id: Value, out: &mut impl Write) -> Result<()> {
+        crate::images::abort_done();
         self.pending_model = None;
         if let Err(error) = self.host.keys(self.pane, &["esc"]) {
             return self.fail_error(out, id, "abort", &format!("{error:#}"));
@@ -851,11 +865,14 @@ impl Follow {
                 // send none (Claude Code's tabbed question dialog); the
                 // transcript's pending `AskUserQuestion` is enough to ask.
                 let ask = event.ask.clone().or_else(|| {
-                    self.transcript.as_deref().and_then(pending_question).map(|_| Ask {
-                        kind: "question".to_string(),
-                        tool: questions::TOOL.to_string(),
-                        ..Ask::default()
-                    })
+                    self.transcript
+                        .as_deref()
+                        .and_then(pending_question)
+                        .map(|_| Ask {
+                            kind: "question".to_string(),
+                            tool: questions::TOOL.to_string(),
+                            ..Ask::default()
+                        })
                 });
                 if let Some(ask) = ask {
                     self.show_ask(ask, out)?;
@@ -962,7 +979,10 @@ impl Follow {
         let events = match live_item(&screen) {
             Some((head, text)) if Some(&head) != self.settled_head.as_ref() => {
                 // Inline code is drawn between powerline caps (U+E0B6 / U+E0B4).
-                let text: String = text.chars().filter(|c| !('\u{e0b0}'..='\u{e0bf}').contains(c)).collect();
+                let text: String = text
+                    .chars()
+                    .filter(|c| !('\u{e0b0}'..='\u{e0bf}').contains(c))
+                    .collect();
                 let window: Vec<String> = text.lines().map(str::to_string).collect();
                 // A new `●` item starts over; the same item grows (and scrolls).
                 if head.starts_with("● ") && self.live_acc_head.as_ref() != Some(&head) {
@@ -970,7 +990,8 @@ impl Follow {
                     self.live_acc_head = Some(head.clone());
                 }
                 merge_live(&mut self.live_acc, &window);
-                self.stream.live(&join_live(&self.live_acc, screen_width(&screen)))
+                self.stream
+                    .live(&join_live(&self.live_acc, screen_width(&screen)))
             }
             _ => {
                 self.live_acc.clear();
@@ -1592,9 +1613,9 @@ fn is_typed_prompt(record: &Value) -> bool {
         && record["origin"]["kind"]
             .as_str()
             .is_none_or(|kind| kind == "human")
-        && record["message"]["content"]
-            .as_str()
-            .is_some_and(|text| !text.trim_start().starts_with('<') && !text.starts_with("[Request interrupted"))
+        && record["message"]["content"].as_str().is_some_and(|text| {
+            !text.trim_start().starts_with('<') && !text.starts_with("[Request interrupted")
+        })
 }
 
 /// The model a session record says the pane runs, against `current`, as the
@@ -1744,7 +1765,8 @@ fn pending_question(path: &Path) -> Option<(String, Value)> {
     const WINDOW: u64 = 512 * 1024;
     let mut file = std::fs::File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(WINDOW))).ok()?;
+    file.seek(SeekFrom::Start(length.saturating_sub(WINDOW)))
+        .ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
@@ -1756,7 +1778,11 @@ fn pending_question(path: &Path) -> Option<(String, Value)> {
         if record["isSidechain"] == true {
             continue;
         }
-        for block in record["message"]["content"].as_array().into_iter().flatten() {
+        for block in record["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
             match block["type"].as_str() {
                 Some("tool_use") if block["name"] == questions::TOOL => {
                     if let Some(id) = block["id"].as_str() {
@@ -1764,7 +1790,9 @@ fn pending_question(path: &Path) -> Option<(String, Value)> {
                     }
                 }
                 Some("tool_result")
-                    if pending.as_ref().is_some_and(|(id, _)| block["tool_use_id"] == id.as_str()) =>
+                    if pending
+                        .as_ref()
+                        .is_some_and(|(id, _)| block["tool_use_id"] == id.as_str()) =>
                 {
                     pending = None;
                 }
@@ -2050,7 +2078,11 @@ impl Stream {
             return Vec::new();
         }
         let mut events = Vec::new();
-        if record["type"] != "assistant" {
+        // zanagsu: only a record that changes what the screen shows (a prompt,
+        // a tool result) takes the live block away; the bookkeeping written
+        // mid-turn (`queue-operation`, `attachment`, `system`, hooks, meta) is
+        // not this message's end, and closing on it made the answer blink.
+        if record["type"] == "user" && record["isMeta"] != true {
             events.extend(self.unlive());
         }
         // A slash command is two records, the call and what it printed: the
@@ -2391,7 +2423,12 @@ fn merge_live(acc: &mut Vec<String>, window: &[String]) {
 /// zanagsu: the pane's width in columns less the two of indent the live text
 /// loses: the longest row on its screen (the rule under the answer fills it).
 fn screen_width(screen: &str) -> usize {
-    screen.lines().map(|line| line.chars().count()).max().unwrap_or(0).saturating_sub(2)
+    screen
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(2)
 }
 
 /// zanagsu: the live lines as markdown that keeps the answer's own breaks
@@ -2404,8 +2441,12 @@ fn join_live(lines: &[String], width: usize) -> String {
     let item = |line: &str| {
         let t = line.trim_start();
         let digits = t.trim_start_matches(|c: char| c.is_ascii_digit());
-        t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.starts_with("> ")
-            || t.starts_with('#') || t.starts_with('|')
+        t.starts_with("- ")
+            || t.starts_with("* ")
+            || t.starts_with("+ ")
+            || t.starts_with("> ")
+            || t.starts_with('#')
+            || t.starts_with('|')
             || (digits.len() < t.len() && (digits.starts_with(". ") || digits.starts_with(") ")))
     };
     let mut out = String::new();
@@ -2414,7 +2455,10 @@ fn join_live(lines: &[String], width: usize) -> String {
         let fence = line.trim_start().starts_with("```");
         if at > 0 {
             let above = &lines[at - 1];
-            let first_word = line.split_whitespace().next().map_or(0, |w| w.chars().count());
+            let first_word = line
+                .split_whitespace()
+                .next()
+                .map_or(0, |w| w.chars().count());
             let wrapped = !fenced
                 && !fence
                 && !line.trim().is_empty()
@@ -2424,7 +2468,12 @@ fn join_live(lines: &[String], width: usize) -> String {
                 && above.chars().count() + 1 + first_word > width;
             if wrapped {
                 out.push(' ');
-            } else if fenced || fence || line.trim().is_empty() || above.trim().is_empty() || item(line) {
+            } else if fenced
+                || fence
+                || line.trim().is_empty()
+                || above.trim().is_empty()
+                || item(line)
+            {
                 out.push('\n');
             } else {
                 out.push_str("  \n");
@@ -2451,11 +2500,13 @@ fn elapsed_status(line: &str) -> bool {
 fn carries_item(record: &Value) -> bool {
     record["type"] == "assistant"
         && record["isSidechain"] != true
-        && record["message"]["content"].as_array().is_some_and(|blocks| {
-            blocks
-                .iter()
-                .any(|block| matches!(block["type"].as_str(), Some("text" | "tool_use")))
-        })
+        && record["message"]["content"]
+            .as_array()
+            .is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .any(|block| matches!(block["type"].as_str(), Some("text" | "tool_use")))
+            })
 }
 
 /// zanagsu: `GSG_FOLLOW_TRACE=<file>` logs each event the bridge emits with
@@ -2466,7 +2517,11 @@ fn trace_event(record: &Value) {
     let Some(path) = std::env::var_os("GSG_FOLLOW_TRACE") else {
         return;
     };
-    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
         return;
     };
     let ms = std::time::SystemTime::now()
@@ -2487,7 +2542,10 @@ fn trace_event(record: &Value) {
         "{ms} {} chars={} {}",
         record["type"].as_str().unwrap_or("?"),
         text.chars().count(),
-        text.chars().take(40).collect::<String>().replace('\n', "\\n")
+        text.chars()
+            .take(40)
+            .collect::<String>()
+            .replace('\n', "\\n")
     );
 }
 
@@ -2499,7 +2557,9 @@ fn live_item(screen: &str) -> Option<(String, String)> {
     let spinner = |line: &str| {
         let line = line.trim_start();
         let mut chars = line.chars();
-        chars.next().is_some_and(|glyph| !glyph.is_alphanumeric() && glyph != '●' && glyph != '▎')
+        chars
+            .next()
+            .is_some_and(|glyph| !glyph.is_alphanumeric() && glyph != '●' && glyph != '▎')
             && (line.contains("… (") || elapsed_status(line))
     };
     let rule = |line: &str| line.starts_with('─') || line.starts_with("› ") || line == "›";
@@ -2527,7 +2587,12 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         }
         let rest: Vec<String> = lines[first..end]
             .iter()
-            .map(|line| line.strip_prefix("  ").unwrap_or(line).trim_end().to_string())
+            .map(|line| {
+                line.strip_prefix("  ")
+                    .unwrap_or(line)
+                    .trim_end()
+                    .to_string()
+            })
             .collect();
         let text = rest.join("\n").trim_end().to_string();
         return Some((lines[first].trim_end().to_string(), text));
@@ -2536,7 +2601,12 @@ fn live_item(screen: &str) -> Option<(String, String)> {
     if let Some(first) = head.strip_prefix("● ") {
         let mut text = vec![first.to_string()];
         for line in &lines[start + 1..end] {
-            text.push(line.strip_prefix("  ").unwrap_or(line).trim_end().to_string());
+            text.push(
+                line.strip_prefix("  ")
+                    .unwrap_or(line)
+                    .trim_end()
+                    .to_string(),
+            );
         }
         let text = text.join("\n").trim_end().to_string();
         return (!text.is_empty()).then(|| (head.to_string(), text));
@@ -2594,7 +2664,9 @@ mod tests {
     /// as they came: the live item is what the pane draws as its answer.
     fn screen(name: &str) -> String {
         std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/screens").join(name),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fixtures/screens")
+                .join(name),
         )
         .unwrap()
     }
@@ -2623,7 +2695,10 @@ mod tests {
         let scr = screen("layout-b-head.txt");
         let (_, text) = live_item(&scr).unwrap();
         let joined = join_live(&v(&text), screen_width(&scr));
-        assert!(joined.starts_with("LIVE-1: Arranca el día con café.  \nLIVE-2: "), "{joined}");
+        assert!(
+            joined.starts_with("LIVE-1: Arranca el día con café.  \nLIVE-2: "),
+            "{joined}"
+        );
         // A list and a code block as in the pane; a wrapped line is joined.
         let scr = screen("list-and-code.txt");
         let (_, text) = live_item(&scr).unwrap();
@@ -2643,7 +2718,10 @@ mod tests {
         // The head of an answer streaming in, no spinner (just the rule).
         let (head, text) = live_item(&screen("answer-head.txt")).unwrap();
         assert_eq!(head, "● 1. Sonó el despertador.");
-        assert!(text.starts_with("1. Sonó el despertador.\n2. Hacía frío."), "{text}");
+        assert!(
+            text.starts_with("1. Sonó el despertador.\n2. Hacía frío."),
+            "{text}"
+        );
         assert!(text.ends_with("11. Até"), "{text}");
         // Scrolled: the `●` is off the top, the rest is the answer.
         let (_, text) = live_item(&screen("answer-scrolled.txt")).unwrap();
@@ -2655,13 +2733,22 @@ mod tests {
         // The other layout (status line on top, `❀ Working… 4s` under the text).
         let (head, text) = live_item(&screen("layout-b-head.txt")).unwrap();
         assert!(head.starts_with("● LIVE-1: "), "{head}");
-        assert!(text.ends_with("LIVE-8: Suena una guitarra lejana"), "{text}");
+        assert!(
+            text.ends_with("LIVE-8: Suena una guitarra lejana"),
+            "{text}"
+        );
         let (_, text) = live_item(&screen("layout-b-scrolled.txt")).unwrap();
-        assert!(text.starts_with("LIVE-20: Un libro queda abierto en la mesa."), "{text}");
+        assert!(
+            text.starts_with("LIVE-20: Un libro queda abierto en la mesa."),
+            "{text}"
+        );
         assert_eq!(live_item(&screen("layout-b-thinking.txt")), None);
         // After a tool card, the answer, still streaming.
         let (head, text) = live_item(&screen("tool-then-answer.txt")).unwrap();
-        assert_eq!(head, "● 1. Leí el archivo \u{e0b6}/tmp/lv0/w/a.txt\u{e0b4} con la herramienta Read.");
+        assert_eq!(
+            head,
+            "● 1. Leí el archivo \u{e0b6}/tmp/lv0/w/a.txt\u{e0b4} con la herramienta Read."
+        );
         assert!(text.ends_with("2. El"), "{text}");
         let (_, text) = live_item(&screen("answer-streaming-after-tool.txt")).unwrap();
         assert!(text.ends_with("15. El número"), "{text}");
@@ -2678,6 +2765,8 @@ mod tests {
         calls: Arc<Mutex<Vec<String>>>,
         /// zanagsu: what the pane's screen shows.
         screen: Arc<Mutex<String>>,
+        /// zanagsu: submits refused as an ask (`"code":"ask"`) before one goes.
+        refuse_submits: Arc<Mutex<usize>>,
     }
 
     impl FakeHost {
@@ -2725,6 +2814,11 @@ mod tests {
             Ok(EventStream::from_parts(child, stdout))
         }
         fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()> {
+            let mut refuse = self.refuse_submits.lock().unwrap();
+            if submit && *refuse > 0 {
+                *refuse -= 1;
+                return Err(anyhow!(r#"{{"code":"ask"}}"#));
+            }
             self.calls
                 .lock()
                 .unwrap()
@@ -2939,7 +3033,12 @@ mod tests {
             json!({"type": "assistant", "message": {"id": "m6", "content": [{"type": "tool_use", "id": "t6", "name": "Bash", "input": {"command": "ls"}}]}})
         )
         .unwrap();
-        writeln!(file, "{}", json!({"type": "system", "subtype": "turn_duration", "durationMs": 10})).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": 10})
+        )
+        .unwrap();
         file.flush().unwrap();
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
@@ -2985,7 +3084,10 @@ mod tests {
 
         // Its record lands in the same message, once, and the screen's item
         // is then the chat's.
-        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m6", "content": [{"type": "text", "text": "Miro los videos uno por uno."}]}})).unwrap();
         file.flush().unwrap();
         let mut out = Vec::new();
@@ -2995,7 +3097,10 @@ mod tests {
         assert!(of_type(&events, "message_start").is_empty(), "{events:?}");
         let ends = of_type(&events, "message_end");
         assert_eq!(ends.len(), 1, "{events:?}");
-        assert_eq!(ends[0]["message"]["content"], json!([{"type": "text", "text": "Miro los videos uno por uno."}]));
+        assert_eq!(
+            ends[0]["message"]["content"],
+            json!([{"type": "text", "text": "Miro los videos uno por uno."}])
+        );
         assert_eq!(events.last().unwrap()["type"], "message_end");
 
         // A tool drawn before its record: live, then the call in its place.
@@ -3013,7 +3118,16 @@ mod tests {
             .iter()
             .filter_map(|event| event["assistantMessageEvent"]["type"].as_str())
             .collect();
-        assert_eq!(updates, ["text_start", "text_end", "toolcall_start", "toolcall_delta", "toolcall_end"]);
+        assert_eq!(
+            updates,
+            [
+                "text_start",
+                "text_end",
+                "toolcall_start",
+                "toolcall_delta",
+                "toolcall_end"
+            ]
+        );
 
         // The screen moving on to something that is not an item (thinking)
         // takes nothing away; a record that is not this message closes it.
@@ -3026,7 +3140,66 @@ mod tests {
         follow.close_turn(&mut out, false).unwrap();
         let events = events_from(&out);
         let ends = of_type(&events, "message_end");
-        assert_eq!(ends.last().unwrap()["message"]["content"], json!([]), "{events:?}");
+        assert_eq!(
+            ends.last().unwrap()["message"]["content"],
+            json!([]),
+            "{events:?}"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn mid_turn_bookkeeping_keeps_the_live_block() {
+        let path = copy("follow-live-bookkeeping.jsonl");
+        let host = FakeHost::watch(&path);
+        let screen = host.screen.clone();
+        let show = |item: &str| {
+            *screen.lock().unwrap() = format!(
+                "▎ mirá los videos\n\n{item}\n\n✻ Germinating… (3s · ↓ 10 tokens)\n\n  ● main\n─ ✿ working… ─\n› \n"
+            )
+        };
+        let (mut follow, _) = follow(host);
+        show("");
+        follow.busy = true;
+        follow.settle();
+        let mut out = Vec::new();
+        show("● Miro los videos");
+        follow.live(&mut out).unwrap();
+        // The person types in the pane while Claude answers, and hooks run:
+        // none of it is the screen's item changing.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for record in [
+            json!({"type": "queue-operation", "operation": "enqueue", "content": "y el otro"}),
+            json!({"type": "system", "subtype": "informational", "content": "hook"}),
+            json!({"type": "attachment", "attachment": {"type": "hook_success", "content": ""}}),
+            json!({"type": "user", "isMeta": true, "message": {"role": "user", "content": "meta"}}),
+            json!({"type": "queue-operation", "operation": "remove", "content": "y el otro"}),
+        ] {
+            writeln!(file, "{record}").unwrap();
+            file.flush().unwrap();
+            follow.tail(&mut out).unwrap();
+            show("● Miro los videos\n  uno por uno.");
+            follow.live(&mut out).unwrap();
+        }
+        let events = events_from(&out);
+        assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
+        assert!(of_type(&events, "message_end").is_empty(), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|event| event["assistantMessageEvent"]["content"] == ""),
+            "the live text never blanks: {events:?}"
+        );
+        // Its record still replaces it in the same message.
+        writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m6", "content": [{"type": "text", "text": "Miro los videos uno por uno."}]}})).unwrap();
+        file.flush().unwrap();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        let events = events_from(&out);
+        assert!(of_type(&events, "message_start").is_empty(), "{events:?}");
         let _ = std::fs::remove_file(path);
     }
 
@@ -3122,6 +3295,43 @@ mod tests {
         path(&calls[1], ".jpg");
         assert_eq!(calls[2], "send 7 compará con true");
         assert_eq!(of_type(&events_from(&out), "agent_start").len(), 1);
+    }
+
+    /// zanagsu: an ask that refuses the text after the images went in: the
+    /// retry types the text, not the images again (`[Image #N]` twice).
+    #[test]
+    fn a_retry_over_an_ask_does_not_paste_the_images_again() {
+        let host = FakeHost::default();
+        *host.refuse_submits.lock().unwrap() = 2;
+        let (mut follow, calls) = follow(host);
+        let mut out = Vec::new();
+        let png = "iVBORw0KGgo=";
+        follow
+            .command(
+                &json!({"id": "1", "type": "prompt", "message": "mirá [Image #1] ",
+                "images": [
+                    {"type": "image", "data": png, "mimeType": "image/png"},
+                    {"type": "image", "data": png, "mimeType": "image/png"},
+                ]}),
+                &mut out,
+            )
+            .unwrap();
+        let calls = calls.lock().unwrap().clone();
+        let pasted: Vec<_> = calls
+            .iter()
+            .filter(|call| call.ends_with(" false"))
+            .collect();
+        assert_eq!(pasted.len(), 2, "{calls:?}");
+        assert_eq!(calls.last().unwrap(), "send 7 mirá true", "{calls:?}");
+        for call in pasted {
+            let path = call
+                .strip_prefix("send 7 ")
+                .unwrap()
+                .strip_suffix(" false")
+                .unwrap();
+            let _ = std::fs::remove_file(path);
+        }
+        assert!(String::from_utf8_lossy(&out).contains("\"success\":true"));
     }
 
     #[test]
@@ -3416,19 +3626,28 @@ mod tests {
         follow.on_event(&ask, &mut out).unwrap();
         let first = events_from(&out).pop().unwrap();
         assert_eq!(first["method"], "select");
-        assert_eq!(first["title"], "(1/2) Database: Which database should the service use?");
+        assert_eq!(
+            first["title"],
+            "(1/2) Database: Which database should the service use?"
+        );
         assert_eq!(first["options"][1], "SQLite — One file, no server");
         assert_ne!(first["options"], json!(permissions::OPTIONS));
 
         let answer = |id: &Value, value: &str, follow: &mut Follow| {
             let mut out = Vec::new();
             follow
-                .answer_ask(&json!({"type": "extension_ui_response", "id": id, "value": value}), &mut out)
+                .answer_ask(
+                    &json!({"type": "extension_ui_response", "id": id, "value": value}),
+                    &mut out,
+                )
                 .unwrap();
             events_from(&out).pop()
         };
         let second = answer(&first["id"], "MySQL — The classic", &mut follow).unwrap();
-        assert_eq!(second["title"], "(2/2) Features: Which features should ship first?");
+        assert_eq!(
+            second["title"],
+            "(2/2) Features: Which features should ship first?"
+        );
         // The host repeating its ask (or its notification) changes nothing.
         let mut repeat = Vec::new();
         let again = pane_host::parse_event(
@@ -3438,8 +3657,16 @@ mod tests {
         follow.on_event(&again, &mut repeat).unwrap();
         assert!(repeat.is_empty(), "{}", String::from_utf8_lossy(&repeat));
         let second = answer(&second["id"], "[ ] Auth — Login and sessions", &mut follow).unwrap();
-        let second = answer(&second["id"], "[ ] Billing — Plans and invoices", &mut follow).unwrap();
-        assert!(calls.lock().unwrap().is_empty(), "nothing typed before the end");
+        let second = answer(
+            &second["id"],
+            "[ ] Billing — Plans and invoices",
+            &mut follow,
+        )
+        .unwrap();
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "nothing typed before the end"
+        );
         assert!(answer(&second["id"], "Done", &mut follow).is_none());
         assert_eq!(
             calls.lock().unwrap().clone(),
@@ -3471,11 +3698,15 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/ask-user-question.jsonl");
         let (mut follow, _calls) = follow(FakeHost::watch(&transcript));
         let mut out = Vec::new();
-        let ask = pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"ask","initial":true}"#).unwrap();
+        let ask = pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"ask","initial":true}"#)
+            .unwrap();
         follow.on_event(&ask, &mut out).unwrap();
         let first = events_from(&out).pop().unwrap();
         assert_eq!(first["method"], "select");
-        assert_eq!(first["title"], "(1/2) Database: Which database should the service use?");
+        assert_eq!(
+            first["title"],
+            "(1/2) Database: Which database should the service use?"
+        );
     }
 
     #[test]

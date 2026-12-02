@@ -127,9 +127,16 @@ impl Agent {
         self.thread.iter().rev().find_map(|item| match item {
             Item::Tool { name, args, .. } => {
                 let args: Value = serde_json::from_str(args).unwrap_or(Value::Null);
-                let subject = ["description", "command", "file_path", "pattern", "url", "prompt"]
-                    .iter()
-                    .find_map(|key| args[*key].as_str().filter(|s| !s.trim().is_empty()));
+                let subject = [
+                    "description",
+                    "command",
+                    "file_path",
+                    "pattern",
+                    "url",
+                    "prompt",
+                ]
+                .iter()
+                .find_map(|key| args[*key].as_str().filter(|s| !s.trim().is_empty()));
                 Some(match subject {
                     Some(subject) => first_line(subject),
                     None => name.clone(),
@@ -570,6 +577,14 @@ impl Desktop {
                 {
                     agent.status = if failed { "failed" } else { "done" }.to_string();
                     agent.active_tool = None;
+                    // zanagsu: its end, as `close` stamps it, so its row
+                    // lingers its seconds instead of leaving at once.
+                    if agent.ended_at.is_none() {
+                        agent.ended_at = record["timestamp"]
+                            .as_str()
+                            .and_then(iso_ms)
+                            .or_else(|| Some(now()));
+                    }
                     changed = true;
                 }
                 if let Some(id) = self.job_of_tool.get(call).cloned()
@@ -585,7 +600,9 @@ impl Desktop {
     }
 
     /// What a list event is about: identity, status and the step a row shows.
-    /// A message moving a thread is not a list change.
+    /// A message moving a thread is not a list change. zanagsu: the tokens
+    /// count by the thousand, so each record of a running subagent does not
+    /// publish (and redraw) the lists again.
     pub fn change_marker(&self) -> String {
         let agents: Vec<String> = self
             .order
@@ -599,7 +616,7 @@ impl Desktop {
                     agent.last_step(),
                     agent.active_tool.as_deref().unwrap_or(""),
                     agent.now().unwrap_or_default(),
-                    agent.usage.values().map(|u| u.1).sum::<u64>()
+                    agent.usage.values().map(|u| u.1).sum::<u64>() / 1000
                 )
             })
             .collect();
@@ -932,6 +949,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// zanagsu: a subagent its parent's tool result closes carries its end,
+    /// as one closed by its notification does, so its row lingers.
+    #[test]
+    fn a_subagent_closed_by_its_result_stamps_its_end() {
+        let mut desktop = Desktop::default();
+        desktop.observe(&json!({"type": "system", "subtype": "task_started",
+            "task_type": "local_agent", "task_id": "toolu_1", "tool_use_id": "toolu_1",
+            "timestamp": "2026-12-02T06:00:00.000Z"}));
+        desktop.observe(
+            &json!({"type": "assistant", "parent_tool_use_id": "toolu_1",
+            "timestamp": "2026-12-02T06:00:01.000Z",
+            "message": {"id": "m1", "content": [{"type": "text", "text": "busco"}]}}),
+        );
+        let changed = desktop.observe(&json!({"type": "user",
+            "timestamp": "2026-12-02T06:00:09.000Z",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "listo"}]}}));
+        assert!(changed);
+        let agents = desktop.subagents();
+        let agent = &agents["agents"][0];
+        assert_eq!(agent["status"], "done", "{agents}");
+        assert_eq!(
+            desktop.agents["toolu_1"].ended_at,
+            iso_ms("2026-12-02T06:00:09.000Z")
+        );
+    }
+
+    /// zanagsu: a record of a running subagent that only moves its tokens a
+    /// little does not change the list's marker (no redraw per record).
+    #[test]
+    fn the_marker_counts_tokens_by_the_thousand() {
+        let mut desktop = Desktop::default();
+        desktop.observe(&json!({"type": "system", "subtype": "task_started",
+            "task_type": "local_agent", "task_id": "toolu_1", "tool_use_id": "toolu_1"}));
+        let before = desktop.change_marker();
+        if let Some(agent) = desktop.agents.get_mut("toolu_1") {
+            agent.usage.insert("m1".to_string(), (10, 120, 0));
+        }
+        assert_eq!(desktop.change_marker(), before);
+        if let Some(agent) = desktop.agents.get_mut("toolu_1") {
+            agent.usage.insert("m2".to_string(), (10, 1500, 0));
+        }
+        assert_ne!(desktop.change_marker(), before);
+    }
+
     #[test]
     fn only_what_is_served_is_advertised() {
         let capabilities = Desktop::capabilities();
@@ -973,6 +1035,10 @@ mod tests {
 
 /// zanagsu: the first non-empty line of `text`, cut at 120 characters.
 fn first_line(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
     cut(line, 120)
 }

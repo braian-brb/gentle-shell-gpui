@@ -65,6 +65,40 @@ pub(super) fn resolve(path: &str, cwd: &Path) -> PathBuf {
 /// like a path (`/`, `~/`, `./`, `../`) or names an existing file under `cwd`,
 /// or when each space is escaped (`a\ b.mp4`); a quote around prose does not.
 pub(super) fn media_in(text: &str, cwd: &Path, images: bool) -> Vec<PathBuf> {
+    media_in_parts(&[text], cwd, images)
+}
+
+/// [`media_in`] over `parts` joined by newlines, remembered by their hash:
+/// the views call it on every frame, and the scan (with an `is_file` per
+/// bare name) runs once per text, not once per frame. A text that changes
+/// (a streaming answer) is scanned again; the memo is dropped whole when it
+/// grows past `MEMO_MAX` texts.
+pub(super) fn media_in_parts(parts: &[&str], cwd: &Path, images: bool) -> Vec<PathBuf> {
+    const MEMO_MAX: usize = 2048;
+    thread_local! {
+        static MEMO: std::cell::RefCell<std::collections::HashMap<u64, Vec<PathBuf>>> =
+            Default::default();
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    parts.hash(&mut hasher);
+    cwd.hash(&mut hasher);
+    images.hash(&mut hasher);
+    let key = hasher.finish();
+    if let Some(found) = MEMO.with(|memo| memo.borrow().get(&key).cloned()) {
+        return found;
+    }
+    let found = scan_media(&parts.join("\n"), cwd, images);
+    MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.len() >= MEMO_MAX {
+            memo.clear();
+        }
+        memo.insert(key, found.clone());
+    });
+    found
+}
+
+fn scan_media(text: &str, cwd: &Path, images: bool) -> Vec<PathBuf> {
     const MAX_MEDIA: usize = 6;
     let mut found: Vec<PathBuf> = Vec::new();
     let separators = |c: char| {

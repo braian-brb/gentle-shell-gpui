@@ -1741,13 +1741,17 @@ impl SessionView {
                 images,
                 ..
             } => {
-                let named = format!(
-                    "{}\n{}\n{}",
-                    args["file_path"].as_str().unwrap_or_default(),
-                    args["path"].as_str().unwrap_or_default(),
-                    output
-                );
-                file_thumbs::media_in(&named, &self.cwd, images.is_empty())
+                // Memoized by the parts' hash: no join, scan or disk check
+                // per frame (a long Bash output is scanned once).
+                file_thumbs::media_in_parts(
+                    &[
+                        args["file_path"].as_str().unwrap_or_default(),
+                        args["path"].as_str().unwrap_or_default(),
+                        output,
+                    ],
+                    &self.cwd,
+                    images.is_empty(),
+                )
             }
             _ => Vec::new(),
         };

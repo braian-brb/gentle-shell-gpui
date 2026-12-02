@@ -4,6 +4,7 @@
 //! its own before the text.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -18,37 +19,96 @@ use serde_json::Value;
 const ATTACH_WAIT: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const ATTACH_WAIT: Duration = Duration::ZERO;
+/// The most all of one prompt's images wait together: the bridge's command
+/// thread is held meanwhile (no abort, no other prompt).
+#[cfg(not(test))]
+const TOTAL_WAIT: Duration = Duration::from_secs(4);
+#[cfg(test)]
+const TOTAL_WAIT: Duration = Duration::ZERO;
 const ATTACH_POLL: Duration = Duration::from_millis(50);
+/// Screen reads that may fail before the waiting stops (it cannot tell).
+const READ_MISSES: usize = 2;
 
-/// Paste each path into `pane` on its own, waiting for the box to show its
-/// `[Image #N]` before the next one (a box it cannot read waits the most).
-pub fn paste(host: &dyn PaneHost, pane: u64, paths: &[PathBuf]) -> Result<()> {
-    paste_within(host, pane, paths, ATTACH_WAIT)
+/// zanagsu: aborts the stdin reader saw and the bridge handled. One pending
+/// (seen, not handled yet: it waits behind the prompt pasting) stops the
+/// paste, so the abort does not wait the images out.
+static ABORTS_SEEN: AtomicUsize = AtomicUsize::new(0);
+static ABORTS_DONE: AtomicUsize = AtomicUsize::new(0);
+
+/// The stdin reader read an `abort` command.
+pub fn abort_seen() {
+    ABORTS_SEEN.fetch_add(1, Ordering::SeqCst);
 }
 
-fn paste_within(host: &dyn PaneHost, pane: u64, paths: &[PathBuf], wait: Duration) -> Result<()> {
-    for path in paths {
+/// The bridge handled an `abort` (never counted past the ones seen).
+pub fn abort_done() {
+    let seen = ABORTS_SEEN.load(Ordering::SeqCst);
+    let _ = ABORTS_DONE.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |done| {
+        (done < seen).then_some(done + 1)
+    });
+}
+
+fn abort_pending() -> bool {
+    ABORTS_SEEN.load(Ordering::SeqCst) > ABORTS_DONE.load(Ordering::SeqCst)
+}
+
+/// Paste each path into `pane` on its own, waiting for the box to show its
+/// `[Image #N]` before the next one. `pasted` counts the ones already in the
+/// box: a retry (the prompt refused over an ask) goes on after them instead
+/// of pasting them again.
+pub fn paste(host: &dyn PaneHost, pane: u64, paths: &[PathBuf], pasted: &mut usize) -> Result<()> {
+    paste_within(host, pane, paths, ATTACH_WAIT, TOTAL_WAIT, pasted)
+}
+
+fn paste_within(
+    host: &dyn PaneHost,
+    pane: u64,
+    paths: &[PathBuf],
+    wait: Duration,
+    total: Duration,
+    pasted: &mut usize,
+) -> Result<()> {
+    let deadline = Instant::now() + total;
+    let mut misses = 0;
+    for path in paths.iter().skip(*pasted) {
+        if abort_pending() {
+            anyhow::bail!("aborted while pasting images");
+        }
         let before = attached(host, pane);
+        if before.is_none() {
+            misses += 1;
+        }
         host.send(pane, &path.to_string_lossy(), false)?;
+        *pasted += 1;
         let start = Instant::now();
-        while attached(host, pane) <= before && start.elapsed() < wait {
+        while misses < READ_MISSES
+            && start.elapsed() < wait
+            && Instant::now() < deadline
+            && !abort_pending()
+        {
+            match attached(host, pane) {
+                Some(now) if now > before.unwrap_or(0) => break,
+                Some(_) => {}
+                None => misses += 1,
+            }
             std::thread::sleep(ATTACH_POLL);
         }
+    }
+    if abort_pending() && !paths.is_empty() {
+        anyhow::bail!("aborted while pasting images");
     }
     Ok(())
 }
 
 /// The `[Image #N]` attachments in the box: after the last `›` on screen
 /// (the image previews sit between the box's rule and its line, so the
-/// host's `draft` does not see it).
-fn attached(host: &dyn PaneHost, pane: u64) -> usize {
-    host.screen(pane)
-        .and_then(|screen| {
-            screen
-                .rsplit_once('›')
-                .map(|(_, rest)| rest.matches("[Image #").count())
-        })
-        .unwrap_or(0)
+/// host's `draft` does not see it). None when the screen cannot be read.
+fn attached(host: &dyn PaneHost, pane: u64) -> Option<usize> {
+    host.screen(pane).and_then(|screen| {
+        screen
+            .rsplit_once('›')
+            .map(|(_, rest)| rest.matches("[Image #").count())
+    })
 }
 
 /// Write each `{"data": <base64>, "mimeType": ...}` of the app's prompt to a
@@ -141,7 +201,15 @@ mod tests {
         let image = json!({"type": "image", "data": data, "mimeType": "image/png"});
         let paths = save(&[image.clone(), image]).unwrap();
         let start = Instant::now();
-        paste_within(host.as_ref(), pane, &paths, Duration::from_secs(3)).unwrap();
+        paste_within(
+            host.as_ref(),
+            pane,
+            &paths,
+            Duration::from_secs(3),
+            Duration::from_secs(4),
+            &mut 0,
+        )
+        .unwrap();
         eprintln!("pasted in {:?}", start.elapsed());
         let text = strip_tokens("what colors are [Image #1] [Image #2]? two words");
         host.send(pane, &text, true).unwrap();
