@@ -254,6 +254,31 @@ impl PaneHost for ZtermHost {
         Ok(())
     }
 
+    fn edit_draft(&self, pane: u64, from: &str, to: &str) -> Result<()> {
+        // A box that holds more than its first rows (wrapped or multi-line) or
+        // a long paste token gets the whole text again: the cursor may not sit
+        // at the end there.
+        let simple = !from.contains('\n') && !to.contains('\n');
+        if simple {
+            if let Some(tail) = to.strip_prefix(from) {
+                if tail.is_empty() {
+                    return Ok(());
+                }
+                return self.send(pane, tail, false);
+            }
+            if let Some(gone) = from.strip_prefix(to) {
+                let presses = gone.chars().count();
+                if presses <= 64 {
+                    let number = pane.to_string();
+                    let mut args = vec!["keys", number.as_str()];
+                    args.extend(std::iter::repeat_n("backspace", presses));
+                    return self.output(&args).map(|_| ());
+                }
+            }
+        }
+        self.set_draft(pane, to)
+    }
+
     fn attach_command(&self, pane: u64) -> Vec<String> {
         let pane = pane.to_string();
         self.argv(&["pane-attach", pane.as_str()])

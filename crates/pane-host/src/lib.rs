@@ -129,6 +129,13 @@ pub trait PaneHost: Send + Sync {
         Err(unsupported(self.kind(), "setting a draft"))
     }
 
+    /// zanagsu: take the box in `pane` from `from` (what it holds, as the
+    /// caller last saw it) to `to`, typing only the difference when the host
+    /// can: the end typed on, or erased with backspace. Never submits.
+    fn edit_draft(&self, pane: u64, _from: &str, to: &str) -> Result<()> {
+        self.set_draft(pane, to)
+    }
+
     /// zanagsu: the model the agent in `pane` was started with (`--model X`
     /// on its command line), as written there; `None` when it named none or
     /// the host cannot tell.

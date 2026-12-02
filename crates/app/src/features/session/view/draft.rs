@@ -30,14 +30,25 @@ use crate::features::session::ZtermFollow;
 use crate::features::session::attachments::Attachment;
 
 /// How often the pane's box is read while the tab is on screen.
-const READ_EVERY: Duration = Duration::from_millis(500);
+const READ_EVERY: Duration = Duration::from_millis(150);
 /// How long the typing here has to pause before it is typed in the pane.
-const TYPING_PAUSE: Duration = Duration::from_millis(400);
+const TYPING_PAUSE: Duration = Duration::from_millis(40);
 /// How long after that a read is still the person's own: a read asked for
 /// while they were typing says nothing about the box any more.
 const READ_GRACE: Duration = Duration::from_millis(300);
 /// The step the window applies what the threads reported at.
-const TICK: Duration = Duration::from_millis(120);
+const TICK: Duration = Duration::from_millis(30);
+/// How many times the push thread looks at a box that is not what this side
+/// last saw before it takes it as somebody else's: Claude Code draws a push a
+/// few ms after it lands, so a box read right then still shows the one before.
+const SETTLE_READS: u32 = 6;
+const SETTLE_STEP: Duration = Duration::from_millis(25);
+
+/// The box and a text as one draft: the box is read off the screen, where a
+/// trailing space does not show, so it never counts as a difference.
+fn same(a: &str, b: &str) -> bool {
+    a.trim_end() == b.trim_end()
+}
 /// A box showing a long paste shows this, not the text it holds.
 const PASTE_TOKEN: &str = "[Pasted text #";
 
@@ -67,7 +78,7 @@ struct Push {
 /// no push either.
 fn takes_push(box_now: Option<&str>, known: Option<&str>) -> bool {
     match (box_now, known) {
-        (Some(box_now), Some(known)) => box_now == known,
+        (Some(box_now), Some(known)) => same(box_now, known),
         _ => false,
     }
 }
@@ -170,7 +181,14 @@ impl SessionView {
         // this side last saw, so nothing the person wrote in zterm is wiped.
         std::thread::spawn(move || {
             while let Ok(push) = push_rx.recv() {
-                let now = host.draft(pane);
+                let mut now = host.draft(pane);
+                for _ in 0..SETTLE_READS {
+                    if takes_push(now.as_deref(), push.known.as_deref()) {
+                        break;
+                    }
+                    std::thread::sleep(SETTLE_STEP);
+                    now = host.draft(pane);
+                }
                 if !takes_push(now.as_deref(), push.known.as_deref()) {
                     epoch.fetch_add(1, Ordering::SeqCst);
                     if tx.send(Msg::BoxWins(now)).is_err() {
@@ -178,7 +196,9 @@ impl SessionView {
                     }
                     continue;
                 }
-                let typed = host.set_draft(pane, &push.text).is_ok();
+                // Only the difference is typed: the end typed on, or erased.
+                let from = push.known.as_deref().unwrap_or_default();
+                let typed = host.edit_draft(pane, from, &push.text).is_ok();
                 epoch.fetch_add(1, Ordering::SeqCst);
                 let text = typed.then_some(push.text);
                 if tx.send(Msg::Pushed(text)).is_err() {
@@ -299,7 +319,7 @@ impl SessionView {
             }
             self.draft.sent = None;
         }
-        if self.draft.known.as_deref() == Some(text.as_str()) {
+        if self.draft.known.as_deref().is_some_and(|known| same(known, &text)) {
             return;
         }
         // The pane's box only replaces a composer this side has not changed
@@ -308,11 +328,11 @@ impl SessionView {
         // A share that just started (nothing seen yet) takes a box that holds
         // text: what was written in zterm wins over a stale composer.
         let untouched = composer.is_empty()
-            || self.draft.known.as_deref() == Some(composer.as_str())
+            || self.draft.known.as_deref().is_some_and(|known| same(known, &composer))
             || (self.draft.known.is_none() && !text.is_empty());
         self.draft.known = Some(text.clone());
         // A box holding a long paste shows its token, not its text.
-        if untouched && composer != text && !text.starts_with(PASTE_TOKEN) {
+        if untouched && !same(&composer, &text) && !text.starts_with(PASTE_TOKEN) {
             self.set_composer(&text, window, cx);
         }
     }
@@ -333,7 +353,7 @@ impl SessionView {
             self.draft.typed_at = Some(Instant::now());
             return;
         }
-        if self.draft.known.as_deref() == Some(text.as_str()) {
+        if self.draft.known.as_deref().is_some_and(|known| same(known, &text)) {
             return;
         }
         self.draft.known = Some(text.clone());
