@@ -9,6 +9,11 @@ pub const TEXT: &str = match option_env!("HOT_UI_TEXT") {
     None => "hot-ui v1",
 };
 
+/// The base fingerprint this build was compiled against: plain data, so the
+/// base reads it before calling any code of this `.so`.
+#[unsafe(no_mangle)]
+pub static HOT_UI_BASE_ID: [u8; 16] = hot_gpui::base_id();
+
 struct Root;
 
 impl Render for Root {
