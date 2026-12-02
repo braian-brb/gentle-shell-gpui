@@ -16,6 +16,9 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 # rebuild, safe TypeIds); const = incremental (needs the gpui fix).
 # HOT_LINKER=lld|cc: lld links the dylibs faster. Changing PROFILE or
 # LINKER rebuilds the deps once (their own dir per profile).
+# HOT_CRATE_TYPE=dylib|cdylib: cdylib skips the crate metadata nobody reads
+# (the base dlopens it): about half the reload time.
+crate_type=${HOT_CRATE_TYPE:-dylib}
 profile=${HOT_PROFILE:-dev} metadata=${HOT_METADATA:-new} linker=${HOT_LINKER:-cc}
 flags="-C prefer-dynamic"
 [ "$linker" = lld ] && flags="$flags -C link-arg=-fuse-ld=lld"
@@ -28,7 +31,7 @@ app() {
     # TypeIds and old observers read new globals with the old layout.
     meta=""
     [ "$metadata" = new ] && meta="-C metadata=hot$(date +%s%N)"
-    (cd "$here" && cargo rustc -q --locked --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type dylib -- $meta)
+    (cd "$here" && cargo rustc -q --locked --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type "$crate_type" -- $meta)
 }
 case "${1:-}" in
 app) app ;;
