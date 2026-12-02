@@ -752,6 +752,8 @@ impl Follow {
             Some(draft) if !draft.is_empty() => {
                 // Not emptied (a long paste, a box it cannot read): typed anyway.
                 let _ = self.host.set_draft(self.pane, "");
+                // Clearing drops any [Image #N] already in the box: paste them again.
+                *pasted = 0;
             }
             _ => {}
         }
