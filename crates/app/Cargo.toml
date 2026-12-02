@@ -21,6 +21,7 @@ image = { version = "0.25", default-features = false, features = ["png", "bmp", 
 serde.workspace = true
 serde_json.workspace = true
 gentle-core = { path = "../core" }
+gentle-keep = { path = "../keep" }
 pane-host = { path = "../pane-host" }
 pi-rpc = { path = "../pi-rpc" }
 gpui-kit = { version = "0.9.0", features = ["syntect"] }

@@ -2411,6 +2411,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gentle-keep"
+version = "0.1.30"
+dependencies = [
+ "alacritty_terminal",
+ "async-channel",
+]
+
+[[package]]
 name = "gentle-shell-gpui"
 version = "0.1.30"
 dependencies = [
@@ -2428,6 +2436,7 @@ dependencies = [
  "flate2",
  "fontdb",
  "gentle-core",
+ "gentle-keep",
  "gpui-kit",
  "gpui-pre",
  "gtk",
