@@ -106,6 +106,8 @@ pub struct Bridge {
     assistant_messages: u64,
     tool_calls: u64,
     tool_results: u64,
+    /// zanagsu: this session's floor in Gentle Tower.
+    tower: crate::tower::Tower,
     sender: Sender<Incoming>,
 }
 
@@ -117,6 +119,7 @@ impl Bridge {
         let mut bridge = Bridge::new(options, sender);
         let stdout = std::io::stdout();
         let mut out = stdout.lock();
+        bridge.sync_tower();
         loop {
             let outcome = match bridge.next(&receiver) {
                 Step::Command(command) => bridge.command(&command, &mut out),
@@ -133,6 +136,7 @@ impl Bridge {
                     continue;
                 }
             };
+            bridge.sync_tower();
             if bridge.closed && !bridge.busy {
                 break;
             }
@@ -203,6 +207,7 @@ impl Bridge {
             assistant_messages: 0,
             tool_calls: 0,
             tool_results: 0,
+            tower: crate::tower::Tower::new(crate::tower::hub_dir()),
             sender,
         }
     }
@@ -356,6 +361,7 @@ impl Bridge {
     }
 
     fn record(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        self.tower.observe(record);
         // A tool asking for permission is the person's decision, not a turn:
         // it goes out as a dialog and comes back as a control response.
         if record["type"] == "control_request" {
@@ -640,6 +646,28 @@ impl Bridge {
             }
             _ => None,
         }
+    }
+
+    /// zanagsu: the Tower floor follows the bridge's state (written only
+    /// when it changed).
+    fn sync_tower(&mut self) {
+        let tower = &mut self.tower;
+        tower.model = self.model.clone();
+        tower.effort = models::effort(&self.thinking).map(str::to_string);
+        tower.window = self.context_window;
+        tower.name = self.session_name.clone();
+        tower.cwd = Some(self.cwd.clone());
+        if let Some(id) = &self.session_id {
+            tower.session_id = Some(id.clone());
+        }
+        if self.cost > 0.0 {
+            tower.cost = self.cost;
+        }
+        tower.subagents = self.desktop.subagents()["agents"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        tower.publish();
     }
 
     /// Tell the app its lists moved, so the rail and the jobs chip follow the

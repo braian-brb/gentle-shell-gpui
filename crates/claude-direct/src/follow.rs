@@ -77,6 +77,8 @@ pub fn run(options: Options) -> Result<()> {
 }
 
 pub struct Follow {
+    /// zanagsu: this session's floor in Gentle Tower.
+    tower: crate::tower::Tower,
     host: Box<dyn PaneHost>,
     pane: u64,
     model: String,
@@ -186,6 +188,7 @@ impl Follow {
             usage_last: Value::Null,
             sums: (0, 0, 0, 0),
             summed: HashSet::new(),
+            tower: crate::tower::Tower::new(crate::tower::hub_dir()),
             desktop: Desktop::default(),
             widget: 0,
             published: String::new(),
@@ -229,6 +232,7 @@ impl Follow {
             }
             self.tail(&mut out)?;
             self.tick(&mut out)?;
+            self.sync_tower();
             // zanagsu: the plan chip follows the usage while the pane is
             // followed (looked at every `usage::WATCH`, told when it moved).
             if let Some(snapshots) = self.usage.changed(false) {
@@ -576,6 +580,23 @@ impl Follow {
     /// zanagsu: the real model's window. The transcript never carries `[1m]`,
     /// so the records name the base id whatever the model is: the settings
     /// model's suffix decides, or a use past the listed window.
+    /// zanagsu: the Tower floor follows the pane (written only when it
+    /// changed). No cost: the transcript does not carry it.
+    fn sync_tower(&mut self) {
+        let window = self.context_window();
+        let tower = &mut self.tower;
+        tower.model = self.model.clone();
+        tower.window = window;
+        if let Some(id) = &self.claude_session {
+            tower.session_id = Some(id.clone());
+        }
+        tower.subagents = self.desktop.subagents()["agents"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        tower.publish();
+    }
+
     fn context_window(&self) -> u64 {
         let mut window = crate::catalog::catalog().entry(&self.model).context;
         if window <= 200_000
@@ -831,6 +852,7 @@ impl Follow {
     }
 
     fn record(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        self.tower.observe(record);
         self.note_model(record, out)?;
         // zanagsu: Claude Code's own record of an Esc is the turn's end.
         if is_interrupt(record) {
