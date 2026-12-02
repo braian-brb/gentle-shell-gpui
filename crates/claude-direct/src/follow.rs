@@ -1269,10 +1269,10 @@ fn pending_question(path: &Path) -> Option<(String, Value)> {
                         pending = Some((id.to_string(), block["input"].clone()));
                     }
                 }
-                Some("tool_result") => {
-                    if pending.as_ref().is_some_and(|(id, _)| block["tool_use_id"] == id.as_str()) {
-                        pending = None;
-                    }
+                Some("tool_result")
+                    if pending.as_ref().is_some_and(|(id, _)| block["tool_use_id"] == id.as_str()) =>
+                {
+                    pending = None;
                 }
                 _ => {}
             }

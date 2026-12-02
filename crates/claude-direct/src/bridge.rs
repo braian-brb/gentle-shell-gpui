@@ -853,7 +853,7 @@ impl Bridge {
         if let Some(id) = command["id"].as_str()
             && self.questions.contains_key(id)
         {
-            let Some(answer) = self.answer_question(&id.to_string(), command, out)? else {
+            let Some(answer) = self.answer_question(id, command, out)? else {
                 return Ok(());
             };
             let Some(claude) = self.claude.as_mut() else {
