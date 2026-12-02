@@ -308,9 +308,10 @@ focused() { z ls | jq -r 'select(.focused) | .pane'; }
 key -M alt i -m alt
 want=$(z ls | jq -s -r '[.[] | select(.space == 2 and .tab == 2)][0].pane')
 t0=$(date +%s%N)
-wtype -M alt 2 -m alt
+key -M alt 2 -m alt
+until_is "$want" dump_shown || fail "Alt+2 shows $(dump_shown) in the desktop, wanted $want"
 ms=$(rwait "$want" "$LIMIT_MS" focused) || fail "after Alt+2 zterm has pane $(focused) focused, wanted $want (${ms} ms)"
-echo "   zterm focus: $(( ($(date +%s%N) - t0) / 1000000 )) ms after keydown"
+echo "   zterm focus: $(( ($(date +%s%N) - t0) / 1000000 )) ms after Alt+2 (wtype -s 300 included)"
 z focus "$p1" >/dev/null
 ms=$(rwait "$p1" "$LIMIT_MS" dump_shown) || fail "after zterm focus $p1 the desktop shows $(dump_shown) (${ms} ms)"
 echo "   desktop follows zterm focus: ${ms} ms"
