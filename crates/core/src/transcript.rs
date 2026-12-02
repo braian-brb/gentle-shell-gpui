@@ -180,6 +180,9 @@ pub struct Transcript {
     pub items: Vec<Item>,
     /// Index into `items` of the assistant message being streamed.
     streaming: Option<usize>,
+    /// Item whose message came marked `"live": true` (a followed pane's
+    /// screen shown before its record): its text draws while it streams.
+    live_item: Option<usize>,
     pub running: bool,
     pub last_usage: Option<Usage>,
     /// Changes not yet taken by the view: see [`Transcript::take_dirty`].
@@ -197,6 +200,7 @@ impl Default for Transcript {
         Self {
             items: Vec::new(),
             streaming: None,
+            live_item: None,
             running: false,
             last_usage: None,
             dirty: Some(Dirty {
@@ -229,6 +233,11 @@ pub struct Effects {
 impl Transcript {
     /// Take the changes since the last call (`None`: nothing changed).
     /// The assistant message being streamed, if any.
+    /// Whether item `ix` is a live-marked message (see `live_item`).
+    pub fn is_live_item(&self, ix: usize) -> bool {
+        self.live_item == Some(ix)
+    }
+
     pub fn streaming_item(&self) -> Option<usize> {
         self.streaming
     }
@@ -597,6 +606,7 @@ impl Transcript {
                     error: None,
                 });
                 self.streaming = Some(self.items.len() - 1);
+                self.live_item = (message["live"] == true).then(|| self.items.len() - 1);
             }
             _ => {}
         }

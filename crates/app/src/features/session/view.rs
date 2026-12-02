@@ -1246,6 +1246,10 @@ impl SessionView {
                 let mut column = v_flex().w_full().gap_3();
                 // The answer shows whole once the message ends, not as it
                 // streams in: half-built tables and lists jump around.
+                // (A followed pane's live-marked message is the exception: it
+                // is shown as it comes, until its record replaces it.)
+                let live_marked = *streaming && self.transcript.is_live_item(ix);
+                let shows_text = !*streaming || live_marked;
                 let has_text = !*streaming
                     && blocks
                         .iter()
@@ -1255,14 +1259,18 @@ impl SessionView {
                 // moving indicator); when it's done, the line fades and the
                 // text, shown whole at once, fades in along it.
                 let settle = self.answer_settle(ix, *streaming);
-                let text_alpha = settle.map_or(1., |k| k * k * (3. - 2. * k));
+                let text_alpha = if live_marked {
+                    1.
+                } else {
+                    settle.map_or(1., |k| k * k * (3. - 2. * k))
+                };
                 let mut thinking_live = false;
                 // The answer starts a step away from the thought before it,
                 // so the eye finds where to begin reading.
                 let mut after_thought = false;
                 for (block_ix, block) in blocks.iter().enumerate() {
                     match block {
-                        Block::Text(_) if *streaming => {}
+                        Block::Text(_) if !shows_text => {}
                         Block::Text(text) => {
                             if let Some((state, ..)) = self.markdown.get(&(ix, block_ix)) {
                                 column = column.child(

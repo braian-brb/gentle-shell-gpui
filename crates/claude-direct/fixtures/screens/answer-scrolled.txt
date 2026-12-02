@@ -1,0 +1,24 @@
+ ✿ w  /tmp/lv0/w                                                         rail »
+
+  3. Me levanté despacio.
+  4. Puse la pava al fuego.
+  5. El café olía fuerte.
+  6. Abrí la ventana un poco.
+  7. Entró aire de mar.
+  8. Busqué las llaves.
+  9. Estaban en el bolsillo.
+  10. Me puse la campera azul.
+  11. Até los cordones.
+  12. Cerré la puerta con cuidado.
+  13. La escalera crujió.
+  14. En la calle había poca gente.
+  15. Un perro me olfateó los zapatos.
+  16. Doblé en la esquina.
+  17. La panadería ya tenía luz.
+  18. Compré dos medialunas.
+  19. Se
+
+─ ✿ working… ──────────────────────────────────────────────── esc to interrupt ─
+
+› 
+ 0 │ AUTO                           claude-haiku-5-5 · medium │ ctx ▱▱▱▱▱▱▱▱ 3%

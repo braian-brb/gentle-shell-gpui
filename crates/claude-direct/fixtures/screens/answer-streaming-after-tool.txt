@@ -1,0 +1,24 @@
+ ✿ w  /tmp/lv0/w                                                         rail »
+
+
+
+● 1. Leí el archivo /tmp/lv0/w/a.txt con la herramienta Read.
+  2. El archivo tiene dos líneas.
+  3. La línea 1 dice "hola".
+  4. La línea 2 está vacía.
+  5. No hay nada más después de esa segunda línea.
+  6. La palabra "hola" es un saludo informal en español.
+  7. Es el texto más corto que se puede escribir en un archivo.
+  8. No aparece ningún nombre propio.
+  9. No aparece ninguna fecha.
+  10. No aparece ningún número salvo los de numeración de la herramienta.
+  11. No hay signos de puntuación en la línea 1.
+  12. No hay tildes ni caracteres especiales.
+  13. La línea 2 ocupa un salto de línea sin contenido.
+  14. Read muestra cada línea con su número y una tabulación.
+  15. El número
+
+─ ✿ working… ──────────────────────────────────────────────── esc to interrupt ─
+
+› 
+ 0 │ AUTO                           claude-haiku-5-5 · medium │ ctx ▱▱▱▱▱▱▱▱ 4%

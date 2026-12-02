@@ -1,0 +1,145 @@
+#!/bin/sh
+# zanagsu: the follow tab shows what a REAL Claude Code pane is drawing, live.
+# Headless sway + a zterm session of its own (never the real ones), the
+# desktop pointed at it, a pane running `claude --model claude-haiku-5-5`.
+# A prompt asks for 60 numbered lines (`LIVE-<n>: ...`, no tools); the script
+# times when the first one is on the pane (`zterm read --visible`, every
+# 100 ms) against when the bridge emits it to the desktop (GSG_FOLLOW_TRACE,
+# a wall-clock log of each event), and checks the real record then replaces
+# the live block without duplicating or skipping it.
+#
+# USES THE REAL CLAUDE ACCOUNT (HOME is the real one, for its login) and one
+# haiku turn of ~60 lines per run. It leaves a session file under
+# ~/.claude/projects for its temp dir; the script removes it.
+#
+#   zanagsu/e2e-live.sh        (target/dist/gentle-shell-gpui + gsg-claude-direct)
+#   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=… MAX_MS=500  KEEP=1 (keeps tmp + shots)
+#   FRAMES=1 saves each screen read of the pane under $tmp/frames (fixtures).
+#
+# Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 when it passes.
+set -eu
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+GS=$(realpath "${GS_BIN:-$here/target/dist/gentle-shell-gpui}")
+BRIDGE=$(realpath "${BRIDGE_BIN:-$(dirname "$GS")/gsg-claude-direct}")
+ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
+MAX_MS=${MAX_MS:-500}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-live.XXXXXX")
+S=e2e
+
+# Nothing may point at the live session; and none of Claude Code's own env,
+# or the pane's claude would think it is a child session and save no transcript.
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK \
+    ZTERM_SESSION ZTERM_PANE ZTERM_AGENT_ID ZTERM_AGENT_PID
+for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z_]*\)=.*/\1/p'); do unset "$v"; done
+export XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" \
+    XDG_CONFIG_HOME="$tmp/config" ZTERM_STATE_DIR="$tmp/agents" \
+    ZTERM_CONFIG="$tmp/config/zterm/config.toml" ZTERM_BIN="$ZTERM" \
+    GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" SHELL=/bin/sh \
+    GSG_FOLLOW_TRACE="$tmp/trace.log"
+mkdir -p "$XDG_RUNTIME_DIR/zterm" "$ZTERM_STATE_DIR" "$tmp/config/zterm" \
+    "$tmp/config/gentle-shell-gpui" "$tmp/data" "$tmp/shots" "$tmp/w1" "$tmp/bin"
+chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
+: >"$ZTERM_CONFIG"
+echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
+cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOT
+{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" } } } }
+EOT
+ln -s "$BRIDGE" "$tmp/bin/gsg-claude-direct"
+export PATH="$tmp/bin:$PATH"
+w1=$(cd "$tmp/w1" && pwd -P)
+
+pids=""
+cleanup() {
+    "$ZTERM" --kill-session "$S" >/dev/null 2>&1 || true
+    for p in $pids; do kill "$p" 2>/dev/null || true; done
+    rm -rf "$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
+    if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
+}
+trap cleanup EXIT
+z() { "$ZTERM" "$@" --session "$S"; }
+shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
+now() { date +%s%3N; }
+fail() {
+    echo "FAIL: $*"; shot fail
+    echo "--- screen"; z read "$pane" --visible 2>&1 | tail -n 14 || true
+    echo "--- trace"; tail -n 12 "$tmp/trace.log" 2>/dev/null || true
+    tail -n 15 "$tmp/gs.log" 2>/dev/null | sed 's/^/gs| /'
+    KEEP=1; exit 1
+}
+wait_for() { n=0; lim=$(($1 * 10)); shift; until "$@" >/dev/null 2>&1; do n=$((n + 1)); [ $n -gt $lim ] && return 1; sleep 0.1; done; }
+
+echo "== up"
+"$ZTERM" --server --session "$S" --cwd "$w1" 2>>"$tmp/zterm.log" &
+pids="$pids $!"
+wait_for 6 z ls || fail "zterm server did not start"
+pane=$(z ls | jq -r .pane | head -n1)
+printf 'output HEADLESS-1 resolution 1400x1000\ndefault_border none\n' >"$tmp/sway.conf"
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 &
+pids="$pids $!"
+wait_for 6 sh -c "ls $XDG_RUNTIME_DIR/wayland-* >/dev/null" || fail "sway did not start"
+WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
+export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
+(cd "$w1" && exec "$GS") >"$tmp/gs.log" 2>&1 &
+pids="$pids $!"
+wait_for 30 sh -c "[ \"\$(swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length')\" != 0 ]" || fail "no desktop window"
+sleep 3
+wtype -s 300 -k Escape; sleep 0.4
+
+echo "== real claude (haiku) in pane $pane"
+# The pane's claude gets the real XDG dirs (the user's mods and their layout
+# live there); the desktop and zterm keep the tmp ones.
+z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state claude --model claude-haiku-5-5" >/dev/null
+z keys "$pane" Enter >/dev/null
+wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
+sleep 1
+z send "$pane" "Escribí 60 líneas con el formato 'LIVE-<n>: <una frase corta>' (n de 1 a 60), sin usar tools ni nada más." >/dev/null
+z keys "$pane" Enter >/dev/null
+t_send=$(now)
+t_pane=""; t_idle=""; n=0
+while [ $n -lt 1200 ]; do
+    n=$((n + 1))
+    t=$(now)
+    scr=$(z read "$pane" --visible 2>/dev/null) || scr=""
+    [ -z "${FRAMES:-}" ] || { mkdir -p "$tmp/frames"; printf '%s\n' "$scr" >"$tmp/frames/$n-$t.txt"; }
+    if [ -z "$t_pane" ] && printf '%s\n' "$scr" | grep -q 'LIVE-1:'; then
+        t_pane=$t
+        sleep 0.4; shot 1a-live-0.4s; sleep 1; shot 1b-live-1.5s; sleep 1.5; shot 1c-live-3s
+    fi
+    if [ -n "$t_pane" ] && printf '%s\n' "$scr" | grep -q 'LIVE-60:' && printf '%s\n' "$scr" | grep -q 'waiting for input'; then t_idle=$t; break; fi
+    sleep 0.1
+done
+[ -n "$t_pane" ] || fail "the answer never reached the pane"
+[ -n "$t_idle" ] || fail "the turn did not end in 2 min"
+echo "   pane showed LIVE-1 $((t_pane - t_send)) ms after the prompt; turn done $((t_idle - t_send)) ms"
+sleep 12 # the real records land (6-11 s late); then the live block must be gone
+shot 2-after-record
+
+# The bridge's own log: wall-clock ms, event, chars, first 40 chars.
+grep -a ' message_update ' "$tmp/trace.log" | grep -a 'LIVE-' | head -n 3 | sed 's/^/   trace| /'
+t_bridge=$(grep -a ' message_update ' "$tmp/trace.log" | grep -a 'LIVE-' | head -n1 | cut -d' ' -f1)
+[ -n "$t_bridge" ] || fail "the bridge never emitted live text (trace has no live message_update with LIVE-)"
+delta=$((t_bridge - t_pane))
+echo "   pane -> bridge: $delta ms (limit $MAX_MS)"
+[ "$delta" -le "$MAX_MS" ] || fail "text reached the desktop bridge $delta ms after the pane (> $MAX_MS)"
+
+# One message for the answer: every message_start gets its message_end, the
+# final one holds LIVE-1..LIVE-60 once, and nothing live comes after it.
+starts=$(grep -ac ' message_start ' "$tmp/trace.log" || true)
+ends=$(grep -ac ' message_end ' "$tmp/trace.log" || true)
+final=$(grep -an ' message_end .*LIVE-' "$tmp/trace.log" | cut -d: -f1)
+echo "   message_start=$starts message_end=$ends final message_end with LIVE at trace lines: $(echo $final)"
+[ "$starts" = "$ends" ] || fail "message_start ($starts) != message_end ($ends): a live message was left open or doubled"
+[ "$(echo "$final" | wc -w)" = 1 ] || fail "the answer was closed more than once"
+after=$(sed -n "$((final + 1)),\$p" "$tmp/trace.log" | grep -ac 'LIVE-' || true)
+[ "$after" = 0 ] || fail "$after events with the answer after its record replaced the live block"
+chars=$(sed -n "${final}p" "$tmp/trace.log" | sed 's/.* chars=\([0-9]*\) .*/\1/')
+echo "   final answer: $chars chars"
+# The desktop itself: where the answer's first lines go (under the prompt
+# bubble), in the shot taken while it streamed (1b, 1.5 s after the pane showed
+# it), must have text pixels (mean of a thresholded crop; empty is ~0).
+ink() { magick "$tmp/shots/$1.png" -crop 1090x100+50+170 -colorspace Gray -threshold 30% -format '%[fx:mean]' info: 2>/dev/null || echo 0; }
+live_ink=$(ink 1b-live-1.5s); end_ink=$(ink 2-after-record)
+echo "   desktop ink under Working... at 1.5 s (answer area): $live_ink (after the record: $end_ink)"
+awk -v a="$live_ink" -v b="$end_ink" 'BEGIN { exit !(a > 0.005) }' || fail "the bridge emitted the live text but the desktop drew none of it (a live-marked message must draw while it streams: crates/app view.rs, transcript live_item)"
+echo "OK: live text reached the bridge $delta ms after the pane (limit $MAX_MS), once, with its record replacing it"
