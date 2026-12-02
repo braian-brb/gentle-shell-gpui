@@ -595,6 +595,12 @@ impl Bridge {
                     Some(answer) => answer,
                     None => self.desktop.answer(&request),
                 };
+                // zanagsu: the app drops a `rate_limit` that comes before it
+                // has the capabilities, so the plan chip stayed empty until
+                // the numbers moved: told again right after them.
+                if request["method"] == "capabilities" {
+                    self.usage = crate::usage::Watch::default();
+                }
                 desktop::response(request_id.as_deref(), answer)
             }
             Err(error) => desktop::response(

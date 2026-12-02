@@ -130,6 +130,11 @@ pub struct Link {
     pub poll: Option<gpui_kit::Task<()>>,
 }
 
+/// zanagsu: how often the panes are read again with no event from the host:
+/// an agent typed in a shell pane says nothing until its own hook runs, and
+/// the tab must turn into its chat as it starts.
+const REREAD: Duration = Duration::from_millis(500);
+
 impl Link {
     /// The panes as the last read reported them.
     pub fn rows(&self) -> &[PaneInfo] {
@@ -205,7 +210,7 @@ impl Link {
             let mut last = Instant::now() - Duration::from_secs(10);
             loop {
                 let wanted = dirty.swap(false, Ordering::Relaxed);
-                if !wanted && last.elapsed() < Duration::from_secs(3) {
+                if !wanted && last.elapsed() < REREAD {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
