@@ -10,8 +10,9 @@ use hot_gpui::gpui;
 use std::time::Duration;
 
 use hot_gpui::gpui::{
-    AnyView, App, AppContext, BorrowAppContext, Context, FocusHandle, Global, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, Styled, Window, actions, div, px, rgb,
+    AnyView, App, AppContext, BorrowAppContext, Bounds, Context, Element, ElementId, FocusHandle, Global,
+    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, ParentElement,
+    Pixels, Render, Style, Styled, Window, actions, div, px, rgb,
 };
 
 /// Changed by the e2e test before a rebuild; shown in the window and its title.
@@ -55,6 +56,7 @@ impl Render for Root {
             .text_color(rgb(0xffffff))
             .text_size(px(48.))
             .child(TEXT)
+            .child(Probe)
     }
 }
 
@@ -127,4 +129,79 @@ pub fn hot_ui_mount(window: &mut Window, cx: &mut App) -> AnyView {
     let focus = root.read(cx).focus.clone();
     window.focus(&focus, cx);
     root.into()
+}
+
+/// Element state kept by GPUI between frames, indexed by `TypeId`; its layout
+/// changes between v1 and v2 like `State`. Every slot of `pad` holds `PAD`:
+/// a state written by another build shows up as a wrong length or value.
+struct ProbeState {
+    frames: u64,
+    pad: [u64; PAD],
+}
+
+static PROBE_REPORTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+struct Probe;
+
+impl IntoElement for Probe {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Probe {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        Some("probe".into())
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (window.request_layout(Style::default(), [], cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        window.with_element_state::<ProbeState, _>(id.unwrap(), |prev, _| {
+            let fresh = prev.is_none();
+            let s = prev.unwrap_or(ProbeState { frames: 0, pad: [PAD as u64; PAD] });
+            let ok = s.pad.len() == PAD && s.pad.iter().all(|&v| v == PAD as u64);
+            use std::sync::atomic::Ordering::Relaxed;
+            if !ok || (s.frames >= 1 && PROBE_REPORTED.fetch_add(1, Relaxed) == 0) {
+                eprintln!(
+                    "hot-ui[{TEXT}] probe element state: fresh_at_mount={fresh} frames={} ok={ok} pad0={}",
+                    s.frames, s.pad[0]
+                );
+            }
+            ((), ProbeState { frames: s.frames + 1, ..s })
+        })
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        // Keep frames coming so the probe runs after every reload.
+        window.request_animation_frame();
+    }
 }

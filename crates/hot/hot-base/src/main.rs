@@ -11,6 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use hot_gpui::gpui;
 use hot_gpui::gpui::{
     AnyView, App, AppContext, Bounds, Context, IntoElement, ParentElement, Render, Styled,
     Window, WindowBounds, WindowHandle, WindowOptions, div, px, size,
@@ -105,17 +106,35 @@ fn main() {
     };
     eprintln!("hot-base: pid {} base {} loaded build 1", std::process::id(), hot_gpui::BASE_ID);
     hot_gpui::gpui_platform::application().run(move |cx: &mut App| {
+        // Hot mode: from here on every task spawned outside stable mode is a UI
+        // task that dies at the next reset (gpui patched by zanagsu/hot-gpui.patch).
+        gpui::hot::enable();
+        gpui::hot::stable(|| run_stable(cx, exe, loaded, mount));
+    });
+}
+
+/// Everything the base does is stable: window, file watcher, its own timer.
+fn run_stable(cx: &mut App, exe: PathBuf, mut loaded: Loaded, mount: Mount) {
+    {
         let bounds = Bounds::centered(None, size(px(800.), px(500.)), cx);
         let handle: WindowHandle<Shell> = cx
             .open_window(
                 WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
                 |window, cx| {
-                    let child = mount(window, cx);
+                    let child = gpui::hot::ui(|| mount(window, cx));
                     cx.new(|_| Shell { child })
                 },
             )
             .unwrap();
         cx.activate(true);
+        // A stable task: must keep ticking across reloads.
+        cx.spawn(async move |cx| {
+            for n in 0.. {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                eprintln!("hot-base: stable tick {n}");
+            }
+        })
+        .detach();
         let path = ui_path();
         cx.spawn(async move |cx| {
             let mut seen = mtime(&path);
@@ -136,8 +155,11 @@ fn main() {
                 let (reason, want) = match load(&mut loaded) {
                     Ok(mount) => {
                         let n = loaded.count;
+                        // Unmount: gpui forgets every task, callback, global and frame
+                        // state of the old build. Then mount the new one in UI mode.
+                        cx.update(|cx| cx.hot_reset());
                         let _ = handle.update(cx, |shell, window, cx| {
-                            shell.child = mount(window, cx);
+                            shell.child = gpui::hot::ui(|| mount(window, cx));
                             cx.notify();
                         });
                         if std::env::var_os("HOT_DLCLOSE").is_some() && loaded.libs.len() > 1 {
@@ -181,5 +203,5 @@ fn main() {
             }
         })
         .detach();
-    });
+    }
 }
