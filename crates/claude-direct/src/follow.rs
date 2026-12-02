@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use pane_host::{Ask, PaneEvent, PaneHost};
@@ -45,6 +45,13 @@ use crate::resume::{self, Command};
 
 /// How often the transcript is checked for new records.
 pub(crate) const POLL: Duration = Duration::from_millis(250);
+
+/// zanagsu: how long a `/model` waits for Claude Code's `Switch model?`.
+const MODEL_SWITCH_WAIT: Duration = Duration::from_secs(4);
+/// zanagsu: how long an Esc waits for its interrupt record before another
+/// goes, and how many go before the tab ends the turn itself.
+const ABORT_RETRY: Duration = Duration::from_millis(1500);
+const ABORT_TRIES: u8 = 3;
 
 /// What reaches the loop while it runs.
 pub(crate) enum Incoming {
@@ -86,6 +93,17 @@ pub struct Follow {
     /// The conversation as it was when the tab opened, for `get_messages`.
     messages: Vec<Value>,
     busy: bool,
+    /// zanagsu: a model asked for with `/model` and not confirmed by the
+    /// transcript yet, with when it was asked: Claude Code may show its
+    /// `Switch model?` dialog, which the tick answers.
+    pending_model: Option<(String, Instant)>,
+    /// zanagsu: an abort in course: when the last Esc went and how many went.
+    /// The turn ends on the transcript's `[Request interrupted` record, not
+    /// on the Esc itself (the pane's state stays `working` a while).
+    stopping: Option<(Instant, u8)>,
+    /// zanagsu: the model changed during the turn: its replies still name the
+    /// old one and must not move the chip back.
+    switched: bool,
     /// The prompts Claude Code queued behind the turn, in its own order, for
     /// the app's `N queued` line.
     queued: Vec<String>,
@@ -149,6 +167,9 @@ impl Follow {
             stream: Stream::default(),
             messages: Vec::new(),
             busy: false,
+            pending_model: None,
+            stopping: None,
+            switched: false,
             queued: Vec::new(),
             ask: None,
             last_ask: None,
@@ -201,6 +222,7 @@ impl Follow {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             self.tail(&mut out)?;
+            self.tick(&mut out)?;
             // zanagsu: the plan chip follows the usage while the pane is
             // followed (looked at every `usage::WATCH`, told when it moved).
             if let Some(snapshots) = self.usage.changed(false) {
@@ -490,6 +512,10 @@ impl Follow {
         {
             return self.fail_error(out, id, "set_model", &format!("{error:#}"));
         }
+        // zanagsu: a session with history answers `/model` with its `Switch
+        // model?` dialog (even mid-turn); left open it eats the next Esc. The
+        // tick says yes to it, and the chip moves on the `Set model to` record.
+        self.pending_model = Some((entry.id.clone(), Instant::now()));
         self.respond(out, id, "set_model", self.model_object(), true)
     }
 
@@ -557,10 +583,22 @@ impl Follow {
     /// A record that names the pane's model (a reply, or `/model`'s own
     /// answer) moves the tab's chip when it is another one.
     fn note_model(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        // zanagsu: a typed prompt starts a request on the model chosen now;
+        // until then a reply still names the one it was started on.
+        if is_typed_prompt(record) {
+            self.switched = false;
+        }
+        if self.switched && record["type"] == "assistant" {
+            return Ok(());
+        }
         let current = self.model_known.then_some(self.model.as_str());
         let Some(model) = pane_model(record, current) else {
             return Ok(());
         };
+        if record["type"] == "user" {
+            self.pending_model = None;
+            self.switched = true;
+        }
         self.model_known = true;
         if model == self.model {
             return Ok(());
@@ -611,25 +649,71 @@ impl Follow {
         self.host.send(self.pane, message, true)
     }
 
+    /// Esc in the pane, Claude Code's own interrupt — always, even when this
+    /// side thinks the turn is over: the app only asks while it shows one
+    /// running. zanagsu: the turn ends when the transcript says it was
+    /// interrupted (the pane's state lags), and the tick presses Esc again
+    /// when the first one went to something else (a dialog).
     fn abort(&mut self, id: Value, out: &mut impl Write) -> Result<()> {
+        self.pending_model = None;
+        if let Err(error) = self.host.keys(self.pane, &["esc"]) {
+            return self.fail_error(out, id, "abort", &format!("{error:#}"));
+        }
         if self.busy {
-            // Esc in the pane is Claude Code's own interrupt.
-            if let Err(error) = self.host.keys(self.pane, &["esc"]) {
-                return self.fail_error(out, id, "abort", &format!("{error:#}"));
-            }
-            self.busy = false;
-            self.emit(
-                &[
-                    json!({"type": "agent_end", "messages": [], "willRetry": false, "costUsd": 0.0}),
-                    json!({"type": "agent_settled", "aborted": true}),
-                ],
-                out,
-            )?;
+            self.stopping = Some((Instant::now(), 1));
             // Esc drops what Claude Code had queued behind the turn, so the
             // label says nothing waits any more.
             self.clear_queue(out)?;
         }
         self.respond(out, id, "abort", Value::Null, true)
+    }
+
+    /// zanagsu: what waits on the pane rather than on an event: a model
+    /// switch dialog to confirm, and an abort whose interrupt record has not
+    /// come.
+    fn tick(&mut self, out: &mut impl Write) -> Result<()> {
+        if let Some((model, since)) = self.pending_model.clone() {
+            if since.elapsed() > MODEL_SWITCH_WAIT {
+                self.pending_model = None;
+            } else if let Some(screen) = self.host.screen(self.pane)
+                && screen.contains("Switch model?")
+            {
+                self.host.keys(self.pane, &["enter"])?;
+                // The record confirms it; one Claude Code does not write
+                // (mid-turn) still moves the chip, the dialog having said yes.
+                self.switched = true;
+                self.pending_model = None;
+                if model != self.model {
+                    self.model = model;
+                    self.model_known = true;
+                    let event = json!({"type": "model_changed", "model": self.model_object()});
+                    self.write(out, &event)?;
+                }
+            }
+        }
+        if let Some((last, sent)) = self.stopping {
+            if !self.busy {
+                self.stopping = None;
+            } else if self
+                .host
+                .screen(self.pane)
+                .is_some_and(|screen| !screen.contains("esc to interrupt"))
+            {
+                // An Esc before any reply writes no record: Claude Code puts
+                // the prompt back in its box and only its screen says so.
+                self.stopping = None;
+                return self.close_turn(out, true);
+            } else if last.elapsed() >= ABORT_RETRY {
+                if sent >= ABORT_TRIES {
+                    // Nothing came: the tab stops waiting rather than spin.
+                    self.stopping = None;
+                    return self.close_turn(out, true);
+                }
+                self.host.keys(self.pane, &["esc"])?;
+                self.stopping = Some((Instant::now(), sent + 1));
+            }
+        }
+        Ok(())
     }
 
     /// One event of the pane: its new state and, when the host says so, the
@@ -734,6 +818,19 @@ impl Follow {
 
     fn record(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
         self.note_model(record, out)?;
+        // zanagsu: Claude Code's own record of an Esc is the turn's end.
+        if is_interrupt(record) {
+            let events = self.stream.feed(record);
+            self.emit(&events, out)?;
+            self.stopping = None;
+            return self.close_turn(out, true);
+        }
+        // zanagsu: a prompt typed in the pane opens a turn even when the
+        // pane's state never left `working` (it lags after an interrupt).
+        if !self.busy && is_typed_prompt(record) {
+            self.busy = true;
+            self.emit(&[json!({"type": "agent_start"})], out)?;
+        }
         // A prompt waiting behind the turn is not the chat: it is the app's
         // `N queued` label until Claude Code sends it for real.
         if record["type"] == "queue-operation" {
@@ -1267,6 +1364,34 @@ impl Follow {
             "pendingMessageCount": 0,
         })
     }
+}
+
+/// zanagsu: Claude Code's record of an Esc: `[Request interrupted by user]`
+/// (or `… for tool use`), in the session itself.
+fn is_interrupt(record: &Value) -> bool {
+    record["type"] == "user"
+        && record["isSidechain"] != true
+        && record["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(std::iter::once(&record["message"]["content"]))
+            .filter_map(|part| part["text"].as_str().or(part.as_str()))
+            .any(|text| text.starts_with("[Request interrupted"))
+}
+
+/// zanagsu: the person's own prompt (typed in the pane), not a command's
+/// echo, a hook's note or a subagent's.
+fn is_typed_prompt(record: &Value) -> bool {
+    record["type"] == "user"
+        && record["isSidechain"] != true
+        && record["isMeta"] != true
+        && record["origin"]["kind"]
+            .as_str()
+            .is_none_or(|kind| kind == "human")
+        && record["message"]["content"]
+            .as_str()
+            .is_some_and(|text| !text.trim_start().starts_with('<') && !text.starts_with("[Request interrupted"))
 }
 
 /// The model a session record says the pane runs, against `current`, as the

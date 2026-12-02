@@ -117,6 +117,12 @@ pub trait PaneHost: Send + Sync {
         None
     }
 
+    /// What `pane` shows now, as text (its visible rows). `None` when the
+    /// host cannot say.
+    fn screen(&self, _pane: u64) -> Option<String> {
+        None
+    }
+
     /// Put `text` in the agent's input box in `pane`, never submitting it:
     /// the box is emptied first, with the agent's own key.
     fn set_draft(&self, _pane: u64, _text: &str) -> Result<()> {
