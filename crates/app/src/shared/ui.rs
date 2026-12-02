@@ -1493,6 +1493,39 @@ pub fn shimmer(text: impl Into<SharedString>, base: Hsla, highlight: Hsla) -> Di
         .child(frames_every(SLOW_FRAME))
 }
 
+/// Claude Code's working spinner, out and back: `· ✢ ✳ ✶ ✻ ✽`.
+const WORKING_GLYPHS: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+/// One working glyph's time on screen.
+const WORKING_FRAME: Duration = Duration::from_millis(120);
+
+/// The working glyph `seconds` into the loop.
+fn working_glyph_at(seconds: f32) -> &'static str {
+    let step = (seconds / WORKING_FRAME.as_secs_f32()) as usize;
+    WORKING_GLYPHS[step % WORKING_GLYPHS.len()]
+}
+
+/// `label` after a glyph stepping through Claude Code's spinner, the label
+/// breathing softly: an agent at work. Redraws every [`WORKING_FRAME`] while
+/// on screen; place it in a live slot so only the layer redraws.
+#[track_caller]
+pub(crate) fn working(label: impl Into<SharedString>, color: Hsla) -> Div {
+    let breath = gpui_kit::pulsating_between(0.55, 1.0)(live_phase(2.0));
+    h_flex()
+        .gap(rems(4. / 16.))
+        .whitespace_nowrap()
+        .text_color(color)
+        .child(
+            div()
+                .flex_none()
+                .w(rems(10. / 16.))
+                .flex()
+                .justify_center()
+                .child(working_glyph_at(live_clock())),
+        )
+        .child(div().opacity(breath).child(label.into()))
+        .child(frames_every(WORKING_FRAME))
+}
+
 /// A short bright streak orbiting a rounded box clockwise, its tail fading
 /// out, for work in progress (round the composer's action button while the
 /// agent works). It fills its bounds; `radius` is their corner radius,
@@ -1732,6 +1765,13 @@ pub fn format_duration(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn working_glyph_steps_out_and_back() {
+        let at = |frame: f32| working_glyph_at((frame + 0.5) * WORKING_FRAME.as_secs_f32());
+        let steps: Vec<_> = (0..11).map(|i| at(i as f32)).collect();
+        assert_eq!(steps, ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢", "·"]);
+    }
 
     /// A hand-made popover's keys, in a window: a list starting on row 1, a
     /// slider, and an Esc the host binds as the agent tab binds Abort.

@@ -82,6 +82,7 @@ impl SessionView {
                     format!("Waiting for an answer: {text}")
                 }
             });
+        let question_open = question.is_some() || !self.extension.dialogs.is_empty();
 
         let left = h_flex()
             .flex_1()
@@ -118,22 +119,28 @@ impl SessionView {
                     .child(ui::each_second())
                 })
                 .child(div().h(rems(10. / 16.)).w(px(1.)).bg(ui::border_strong()))
-                .map(|this| match (waiting, feed_phase, self.activity.phase) {
-                    _ if stopping => this.child(div().text_color(ui::muted()).child("✿ stopping…")),
-                    (Some(_), _, _) => this.child(
-                        div()
-                            .text_color(ui::petal())
-                            .child(format!("✿ waiting for {provider}…")),
-                    ),
-                    (None, Some(label), _) => {
-                        this.child(div().text_color(ui::petal()).child(format!("✿ {label}")))
+                .map(|this| {
+                    let label = match (waiting, feed_phase, self.activity.phase) {
+                        _ if stopping => {
+                            return this
+                                .child(div().text_color(ui::muted()).child("✿ stopping…"));
+                        }
+                        (Some(_), _, _) => format!("waiting for {provider}…"),
+                        (None, Some(label), _) => label,
+                        (None, None, Some(phase)) => format!("{phase}…"),
+                        (None, None, None) => "working…".to_string(),
+                    };
+                    if question_open {
+                        // Waiting on you: still.
+                        return this
+                            .child(div().text_color(ui::petal()).child(format!("✿ {label}")));
                     }
-                    (None, None, Some(phase)) => {
-                        this.child(div().text_color(ui::petal()).child(format!("✿ {phase}…")))
-                    }
-                    (None, None, None) => {
-                        this.child(div().text_color(ui::petal()).child("✿ working…"))
-                    }
+                    // Claude Code's spinner, stepping on the live layer.
+                    this.child(self.live_slots.slot("activity-working", move || {
+                        ui::working(label.clone(), ui::petal())
+                            .text_size(rems(11. / 16.))
+                            .into_any_element()
+                    }))
                 })
                 .when_some(current_tool, |this, tool| {
                     this.child(
