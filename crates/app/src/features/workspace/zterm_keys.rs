@@ -6,8 +6,8 @@
 //!
 //! | zterm | here |
 //! | --- | --- |
-//! | Alt+U I O J K L M , . | workspace 1..9 |
-//! | Alt+D / Alt+E | next / previous agent in the rail, across workspaces |
+//! | Alt+U I O J K L M , . | workspace 1..9 (zterm's space 1..9 in rail order when the sidebar mirrors zterm: the marked chip moves) |
+//! | Alt+D / Alt+E | next / previous agent in the rail, across workspaces (next / previous chip when mirroring zterm) |
 //! | Alt+Shift+D / Alt+Shift+E | move the workspace down / up |
 //! | Alt+A | the other kind fills the tab (terminal ↔ agent), the other one hidden; only this workspace's panes, an agent in the shell's live folder (else a new one: `alt_a_agent`, zanagsu = Claude Code, Opus 5.5, medium) |
 //! | Alt+C, Ctrl+Shift+N | new workspace in the current folder, with a terminal |
@@ -131,15 +131,15 @@ impl Workspace {
         }
         let root = goto!(
             root,
-            (Space1, 0, follow_workspace),
-            (Space2, 1, follow_workspace),
-            (Space3, 2, follow_workspace),
-            (Space4, 3, follow_workspace),
-            (Space5, 4, follow_workspace),
-            (Space6, 5, follow_workspace),
-            (Space7, 6, follow_workspace),
-            (Space8, 7, follow_workspace),
-            (Space9, 8, follow_workspace),
+            (Space1, 0, goto_space),
+            (Space2, 1, goto_space),
+            (Space3, 2, goto_space),
+            (Space4, 3, goto_space),
+            (Space5, 4, goto_space),
+            (Space6, 5, goto_space),
+            (Space7, 6, goto_space),
+            (Space8, 7, goto_space),
+            (Space9, 8, goto_space),
             (Tab1, 0, goto_tab),
             (Tab2, 1, goto_tab),
             (Tab3, 2, goto_tab),
@@ -151,16 +151,16 @@ impl Workspace {
             (Tab9, 8, goto_tab)
         );
         root.on_action(
-            cx.listener(|this, _: &NextSpace, window, cx| this.cycle_workspace(1, window, cx)),
+            cx.listener(|this, _: &NextSpace, window, cx| this.step_space(1, window, cx)),
         )
         .on_action(
-            cx.listener(|this, _: &PrevSpace, window, cx| this.cycle_workspace(-1, window, cx)),
+            cx.listener(|this, _: &PrevSpace, window, cx| this.step_space(-1, window, cx)),
         )
         .on_action(cx.listener(|this, _: &SwapAgentTerminal, window, cx| {
             this.swap_agent_terminal(window, cx)
         }))
-        .on_action(cx.listener(|this, _: &NextAgent, window, cx| this.cycle_agent(1, window, cx)))
-        .on_action(cx.listener(|this, _: &PrevAgent, window, cx| this.cycle_agent(-1, window, cx)))
+        .on_action(cx.listener(|this, _: &NextAgent, window, cx| this.alt_agent(1, window, cx)))
+        .on_action(cx.listener(|this, _: &PrevAgent, window, cx| this.alt_agent(-1, window, cx)))
         .on_action(
             cx.listener(|this, _: &MoveSpaceDown, window, cx| this.shift_workspace(1, window, cx)),
         )
@@ -192,6 +192,34 @@ impl Workspace {
         }))
         .on_action(cx.listener(|this, _: &MoveTabRight, _, cx| this.shift_tab(1, cx)))
         .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| this.shift_tab(-1, cx)))
+    }
+
+    /// Alt+U..Alt+.: space `index`. With the sidebar mirroring zterm, the
+    /// rail draws zterm's spaces, so the key goes to zterm's space `index`
+    /// in rail order (like a click on its chip, the marked one moves with
+    /// it); else to the desktop's own workspace.
+    fn goto_space(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.zterm_mirror() {
+            return self.zterm_goto_space(index, window, cx);
+        }
+        self.follow_workspace(index, window, cx)
+    }
+
+    /// The next / previous space, zterm's when the sidebar mirrors it.
+    fn step_space(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.zterm_mirror() {
+            return self.zterm_step_space(step, window, cx);
+        }
+        self.cycle_workspace(step, window, cx)
+    }
+
+    /// Alt+D / Alt+E: the next / previous agent; with the sidebar mirroring
+    /// zterm the rail has one chip per space, so the next / previous chip.
+    fn alt_agent(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.zterm_mirror() {
+            return self.zterm_step_space(step, window, cx);
+        }
+        self.cycle_agent(step, window, cx)
     }
 
     /// Workspace `index` (upstream's sidebar shows them all, nothing to fold).

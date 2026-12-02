@@ -673,13 +673,50 @@ impl Workspace {
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.zterm_link.select_space(space);
-                if let Some(row) = this.zterm_link.space_row(space).cloned() {
-                    this.open_zterm_pane(&row, window, cx);
-                }
-                cx.notify();
+                this.zterm_show_space(space, window, cx);
             }))
             .into_any_element()
+    }
+
+    /// zanagsu: zterm's space `index` in rail order, shown like a click on its
+    /// chip: marked current and its pane opened here.
+    pub(super) fn zterm_goto_space(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self.zterm_link.groups().get(index).map(|g| g.0) else {
+            return;
+        };
+        self.zterm_show_space(space, window, cx);
+    }
+
+    /// zanagsu: the next (`1`) or previous (`-1`) of zterm's spaces in rail
+    /// order, wrapping around.
+    pub(super) fn zterm_step_space(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let spaces: Vec<u64> = self.zterm_link.groups().iter().map(|g| g.0).collect();
+        if spaces.is_empty() {
+            return;
+        }
+        let now = self.zterm_link.current_space();
+        let at = spaces.iter().position(|s| Some(*s) == now).unwrap_or(0);
+        let to = (at as isize + step).rem_euclid(spaces.len() as isize) as usize;
+        self.zterm_show_space(spaces[to], window, cx);
+    }
+
+    /// Space `space` marked current and its pane opened here.
+    fn zterm_show_space(&mut self, space: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.zterm_link.select_space(space);
+        if let Some(row) = self.zterm_link.space_row(space).cloned() {
+            self.open_zterm_pane(&row, window, cx);
+        }
+        cx.notify();
     }
 
     // ---- the hooks -------------------------------------------------------
