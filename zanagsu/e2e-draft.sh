@@ -36,7 +36,7 @@ chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
 : >"$ZTERM_CONFIG"
 echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
 cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOT
-{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" } } } }
+{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" }, "share_draft": true } } }
 EOT
 ln -s "$BRIDGE" "$tmp/bin/gsg-claude-direct"
 export PATH="$tmp/bin:$PATH"
@@ -109,10 +109,10 @@ box_settles "hola desde el desktop" "typed"
 
 echo "== 2. Backspace in the composer -> erased in the box, for good"
 n_bs=8; bs
-box_settles "hola desde" "8 backspaces"
+box_settles "hola desde el" "8 backspaces"
 wtype -s 100 " x"
-box_settles "hola desde x" "typed after erasing"
-n_bs=12; bs
+box_settles "hola desde el x" "typed after erasing"
+n_bs=15; bs
 box_settles "" "erased all"
 
 echo "== 3. a draft that wraps in the box, then Backspace"
@@ -120,7 +120,7 @@ long="uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece cator
 wtype -s 300 "$long"
 box_settles "$long" "long typed"
 n_bs=12; bs
-box_settles "${long%treinta-y-tres}" "long, 12 backspaces"
+box_settles "$(printf %s "$long" | head -c $(( ${#long} - 12 )))" "long, 12 backspaces"
 shot 3-long
 
 echo "== 4. written in zterm -> the composer takes it"
