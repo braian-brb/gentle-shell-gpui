@@ -186,8 +186,19 @@ impl FollowPi {
             "prompt" | "steer" | "follow_up" => self.prompt(command, id, out),
             "abort" => self.abort(id, out),
             "get_messages" => {
-                let messages = self.messages.clone();
-                self.respond(out, id, "get_messages", json!({"messages": messages}))
+                // A tool call still waiting on its result (a dialog, a long
+                // command) is the turn under way: as history it would draw
+                // as failed, so it goes out as the live turn instead.
+                let split = unfinished_from(&self.messages).unwrap_or(self.messages.len());
+                let (done, live) = self.messages.split_at(split);
+                let (done, live) = (done.to_vec(), live.to_vec());
+                self.respond(out, id, "get_messages", json!({"messages": done}))?;
+                if !live.is_empty() {
+                    self.open_turn(out)?;
+                    let events: Vec<Value> = live.iter().flat_map(live_events).collect();
+                    self.emit(&events, out)?;
+                }
+                Ok(())
             }
             "get_commands" => self.respond(out, id, "get_commands", json!({"commands": []})),
             "get_state" => self.respond(out, id, "get_state", self.state_object()),
@@ -604,6 +615,21 @@ fn text_of(message: &Value) -> String {
         .filter_map(|block| block["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Where the branch's last assistant message starts when one of its tool
+/// calls has no result yet.
+fn unfinished_from(messages: &[Value]) -> Option<usize> {
+    let ix = messages.iter().rposition(|message| message["role"] == "assistant")?;
+    let calls = messages[ix]["content"].as_array()?.iter().filter(|block| block["type"] == "toolCall");
+    let answered: Vec<&Value> = messages[ix + 1..]
+        .iter()
+        .filter(|message| message["role"] == "toolResult")
+        .map(|message| &message["toolCallId"])
+        .collect();
+    let mut calls = calls.peekable();
+    calls.peek()?;
+    calls.any(|call| !answered.contains(&&call["id"])).then_some(ix)
 }
 
 /// One message the session file grew by, as the events Pi's RPC would have
