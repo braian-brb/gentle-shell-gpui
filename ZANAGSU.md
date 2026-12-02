@@ -173,12 +173,19 @@ instead (`app_profile::PATCHED_BUILD`).
    on a desktop launch (`main.rs`: `drop_inherited_engram_selection`).
 13. **Live reload** (Linux, not in `raw`) — like zterm's window: once a
    second the app checks its own binary; when a build replaces it, it holds
-   still for a second and no agent is mid-turn, the app quits (workspaces
+   still for a second and no agent of this process is mid-turn (tabs that
+   follow a zterm pane don't count: their agent survives in zterm), or 10 min
+   passed anyway (`GS_RELOAD_CAP_SECS`), the app quits (workspaces
    saved) and a detached `sh` reopens the new binary in the same profile, on
    Hyprland in the same workspace (`hyprctl eval hl.exec_cmd`, else plain
    `exec`). Terminals' shells and agents' processes restart; the layout comes
-   back. New file `workspace/hot_reload.rs`; hooks: `workspace/mod.rs`
-   (module, `watch_own_binary` after `follow_cwd`).
+   back. While it waits a title bar pill says so ("Reload pending · N
+   working · Xm", click = now); every step goes to
+   `$XDG_RUNTIME_DIR/gentle-shell-gpui-reload.log`. The relaunch passes the
+   user's `XDG_*_HOME` and data dir (`app_profile::user_var`). New file
+   `workspace/hot_reload.rs`; hooks: `workspace/mod.rs` (module,
+   `watch_own_binary` after `follow_cwd`), `workspace/render.rs` (the pill,
+   before the update pill).
 14. **The `claude` profile** — a built-in profile whose agent is
    `gsg-claude-direct` (Claude Code through its bridge) instead of Pi, and
    the `agent_kind` field that says so (`app_profile/mod.rs`: `AgentKind`,

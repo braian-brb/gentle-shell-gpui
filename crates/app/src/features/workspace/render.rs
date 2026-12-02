@@ -553,6 +553,23 @@ impl Render for Workspace {
                                                 .bg(ui::border()),
                                         )
                                     })
+                                    // zanagsu: a new build waiting or loading (hot_reload.rs)
+                                    .when_some(hot_reload::reload_badge(), |d, (label, tip)| {
+                                        d.child(
+                                            div()
+                                                .id("hot-reload-pill")
+                                                .cursor_pointer()
+                                                .hover(|s| s.opacity(0.8))
+                                                .tooltip(move |window, cx| {
+                                                    Tooltip::new(tip.clone()).build(window, cx)
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(|_, _, _| hot_reload::reload_now())
+                                                .child(ui::chip(label, ui::warning())),
+                                        )
+                                    })
                                     .when_some(
                                         crate::features::app_update::badge(cx),
                                         |d, (label, tip)| {
