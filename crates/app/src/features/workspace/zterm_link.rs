@@ -83,6 +83,7 @@ impl Workspace {
                     .await;
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     if this.zterm_link.poll_once() {
+                        this.zterm_open_awaited(window, cx);
                         this.zterm_promote(window, cx);
                         cx.notify();
                     }
@@ -1031,6 +1032,35 @@ impl Workspace {
         let cwd = self.root().display().to_string();
         self.zterm_link.create_space(&cwd);
         self.zterm_link.refresh_now();
+    }
+
+    /// zanagsu: Alt+C with the sidebar mirroring zterm: a new space in the
+    /// host, in `cwd`, like zterm's own Alt+C; its pane opens here once the
+    /// host lists it (`zterm_open_awaited`).
+    pub(super) fn zterm_new_space_in(&mut self, cwd: &Path) {
+        let known = self.zterm_link.rows().iter().map(|row| row.space).collect();
+        self.zterm_link.awaiting_space = Some(known);
+        self.zterm_link.create_space(&cwd.display().to_string());
+        self.zterm_link.refresh_now();
+    }
+
+    /// The space Alt+C asked for, once listed: shown, and its pane opened.
+    fn zterm_open_awaited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(known) = self.zterm_link.awaiting_space.as_ref() else {
+            return;
+        };
+        let Some(row) = self
+            .zterm_link
+            .rows()
+            .iter()
+            .find(|row| !known.contains(&row.space))
+            .cloned()
+        else {
+            return;
+        };
+        self.zterm_link.awaiting_space = None;
+        self.zterm_link.open.insert(row.space);
+        self.open_zterm_pane(&row, window, cx);
     }
 
     /// Close tab `tab` of `space` in the host (every pane of it), and the

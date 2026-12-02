@@ -108,6 +108,9 @@ pub struct Link {
     pub open: std::collections::HashSet<u64>,
     /// The space the rail last chose: whose tabs the top strip shows.
     pub selected: Option<u64>,
+    /// zanagsu: Alt+C asked the host for a space; the spaces there were then.
+    /// The first read with one more opens its pane here.
+    pub awaiting_space: Option<std::collections::HashSet<u64>>,
     /// The first read already chose the space to open.
     seeded: bool,
     rx: Option<Receiver<Msg>>,

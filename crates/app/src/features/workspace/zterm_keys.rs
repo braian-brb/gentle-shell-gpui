@@ -168,6 +168,18 @@ impl Workspace {
             cx.listener(|this, _: &MoveSpaceUp, window, cx| this.shift_workspace(-1, window, cx)),
         )
         .on_action(cx.listener(|this, _: &NewSpace, window, cx| {
+            // The sidebar shows zterm's spaces: the space is made there (a
+            // desktop workspace would not show), in the focused shell's folder.
+            if this.zterm_mirror() {
+                let cwd = this
+                    .focused_pane()
+                    .and_then(|id| this.panes.get(&id))
+                    .map(|pane| this.live_cwd(pane, cx))
+                    .unwrap_or_else(|| this.active_cwd(cx));
+                this.zterm_new_space_in(&cwd);
+                cx.notify();
+                return;
+            }
             // zterm's way: the new workspace opens with a terminal in it.
             let cwd = this.active_cwd(cx);
             this.create_workspace(None, cwd, window, cx);
@@ -387,7 +399,21 @@ impl Workspace {
 
     /// The folder a pane works in now: a terminal's shell after its `cd`s
     /// (from `/proc`), else the folder it opened in; an agent's own.
-    fn live_cwd(&self, pane: &Pane, cx: &App) -> PathBuf {
+    pub(super) fn live_cwd(&self, pane: &Pane, cx: &App) -> PathBuf {
+        // A terminal attached to a zterm pane: its shell is zterm's, whose
+        // folder zterm reports (the attach client's own never moves).
+        let attached = self.zterm_link.terminals.iter().find_map(|(number, id)| {
+            self.panes
+                .get(id)
+                .is_some_and(|p| std::ptr::eq(p, pane))
+                .then_some(*number)
+        });
+        if let Some(number) = attached
+            && let Some(row) = self.zterm_link.rows().iter().find(|r| r.id == number)
+            && Path::new(&row.cwd).is_dir()
+        {
+            return PathBuf::from(&row.cwd);
+        }
         pane.item
             .view
             .clone()
