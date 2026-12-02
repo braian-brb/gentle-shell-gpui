@@ -96,6 +96,10 @@ pub struct Follow {
     /// transcript last grew (or the turn opened): that item is already in the
     /// chat, so only a newer one is shown live.
     settled_head: Option<String>,
+    /// zanagsu: what the live block has shown so far (lines), so an answer
+    /// that scrolled off the pane's top keeps its beginning.
+    live_acc: Vec<String>,
+    live_acc_head: Option<String>,
     /// The conversation as it was when the tab opened, for `get_messages`.
     messages: Vec<Value>,
     busy: bool,
@@ -182,6 +186,8 @@ impl Follow {
             transcript_tail: Tail::default(),
             stream: Stream::default(),
             settled_head: None,
+            live_acc: Vec::new(),
+            live_acc_head: None,
             messages: Vec::new(),
             busy: false,
             pending_model: None,
@@ -957,9 +963,20 @@ impl Follow {
             Some((head, text)) if Some(&head) != self.settled_head.as_ref() => {
                 // Inline code is drawn between powerline caps (U+E0B6 / U+E0B4).
                 let text: String = text.chars().filter(|c| !('\u{e0b0}'..='\u{e0bf}').contains(c)).collect();
-                self.stream.live(&text)
+                let window: Vec<String> = text.lines().map(str::to_string).collect();
+                // A new `●` item starts over; the same item grows (and scrolls).
+                if head.starts_with("● ") && self.live_acc_head.as_ref() != Some(&head) {
+                    self.live_acc.clear();
+                    self.live_acc_head = Some(head.clone());
+                }
+                merge_live(&mut self.live_acc, &window);
+                self.stream.live(&self.live_acc.join("\n"))
             }
-            _ => self.stream.unlive(),
+            _ => {
+                self.live_acc.clear();
+                self.live_acc_head = None;
+                self.stream.unlive()
+            }
         };
         self.emit(&events, out)
     }
@@ -2271,7 +2288,7 @@ impl Stream {
             self.index = 0;
             events.push(json!({
                 "type": "message_start",
-                "message": {"role": "assistant", "content": [], "usage": self.usage},
+                "message": {"role": "assistant", "content": [], "usage": self.usage, "live": true},
             }));
         }
         let index = match &self.live {
@@ -2350,6 +2367,25 @@ impl Stream {
             },
         })]
     }
+}
+
+/// zanagsu: fold the pane's visible lines into what was shown: the window
+/// continues `acc` from some line on (its last line may have grown or
+/// re-wrapped), so what scrolled off the top stays; with no overlap the
+/// window replaces it.
+fn merge_live(acc: &mut Vec<String>, window: &[String]) {
+    if acc.len() >= 2 {
+        let last = acc.len() - 1;
+        for i in 0..last {
+            let fits = window.len() > last - i && (i..last).all(|j| acc[j] == window[j - i]);
+            if fits {
+                acc.truncate(i);
+                acc.extend(window.iter().cloned());
+                return;
+            }
+        }
+    }
+    *acc = window.to_vec();
 }
 
 /// zanagsu: the spinner of the layout that draws it as `❀ Working… 4s`.
@@ -2528,6 +2564,23 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/screens").join(name),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn live_text_keeps_what_scrolled_off() {
+        let v = |s: &str| s.lines().map(str::to_string).collect::<Vec<_>>();
+        let mut acc = Vec::new();
+        merge_live(&mut acc, &v("1\n2\n3"));
+        merge_live(&mut acc, &v("1\n2\n3 and\n4"));
+        assert_eq!(acc, v("1\n2\n3 and\n4"));
+        // Scrolled by two lines: the top two are kept.
+        merge_live(&mut acc, &v("3 and\n4\n5\n6"));
+        assert_eq!(acc, v("1\n2\n3 and\n4\n5\n6"));
+        merge_live(&mut acc, &v("4\n5\n6\n7"));
+        assert_eq!(acc, v("1\n2\n3 and\n4\n5\n6\n7"));
+        // Nothing in common: a new text.
+        merge_live(&mut acc, &v("x\ny"));
+        assert_eq!(acc, v("x\ny"));
     }
 
     #[test]
