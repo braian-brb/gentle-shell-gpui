@@ -1403,6 +1403,7 @@ pub(super) mod tests {
                     running: false,
                     needs_you: false,
                     follow: false,
+                    direct: false,
                     _subscriptions: Vec::new(),
                 },
             );

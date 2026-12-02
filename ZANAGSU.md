@@ -128,12 +128,22 @@ instead (`app_profile::PATCHED_BUILD`).
    It also lets the conversation and the composer use the whole pane
    (`session/view.rs`, `session/view/composer.rs`: `max_w_full` after
    upstream's 760 / 720 px).
-9. **zterm's rail** — with the flat frame and the tabs on top, a 34 px
-   column at the left: each workspace by its number with its activity dot
-   (a click goes there, like Alt+U I O …), and under the shown one its tabs
-   as kind icons in their state's colour (they act like the sidebar's rows).
+9. **zterm's rail** — with the flat frame and the tabs on top, a 48 px
+   column at the left: one 28 px chip per workspace with its number (a click
+   goes there, like Alt+U I O …), nothing else; the shown one's tabs are the
+   strip on top. The chip's border is its panes' heaviest state (ask > error
+   > working > done > idle: amber, red, the native running line, faint green,
+   none); one that asks hangs as a bubble on its top right corner (its kind
+   icon and `?`), the rest as 11 px avatars on its bottom edge (Claude's
+   asterisk, Pi's π, a shell's `>_`, ringed in their state's colour), three
+   and a `+N`. The shown workspace stands out: a 3 px accent bar on the
+   rail's edge, the chip tinted with the accent, its number bold and bright
+   (the others dim), and an accent border when no state draws one. A
+   desktop agent is Claude when it runs Claude direct or follows a zterm pane (`Pane.direct`, cached in `sync_chrome`), else Pi.
    New file `workspace/sidebars/zterm_rail.rs`. Hooks: `sidebars/mod.rs`
-   (module), `workspace/render.rs` (after the flat frame's hook).
+   (module), `workspace/render.rs` (after the flat frame's hook),
+   `workspace/mod.rs` (`Pane.direct`), `workspace/panes.rs` and
+   `workspace/tab_panel.rs` (its default).
 10. **The Files sidebar follows the terminal** (not in `raw`) — like zterm's
    explorer: once a second the focused pane's folder (a terminal's shell
    after its `cd`s, read from `/proc/<pid>/cwd`, so Linux only; an agent's

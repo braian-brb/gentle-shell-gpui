@@ -216,6 +216,9 @@ struct Pane {
     /// zanagsu: an agent tab that follows a pane host's pane (patch 14); it is
     /// opened again from the sidebar, never restored from a saved layout.
     follow: bool,
+    /// zanagsu: an agent that runs Claude Code through its bridge (Alt+A),
+    /// kept here like `running` so the rail never reads the session to draw.
+    direct: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -223,11 +226,16 @@ impl Pane {
     /// Re-read the title and activity; whether any changed.
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);
-        let (running, needs_you) = self.session.as_ref().map_or((false, false), |s| {
-            let s = s.read(cx);
-            (s.is_running(), s.needs_you())
-        });
-        let changed = title != self.title || running != self.running || needs_you != self.needs_you;
+        let (running, needs_you, direct) =
+            self.session.as_ref().map_or((false, false, false), |s| {
+                let s = s.read(cx);
+                (s.is_running(), s.needs_you(), s.is_claude_direct())
+            });
+        let changed = title != self.title
+            || running != self.running
+            || needs_you != self.needs_you
+            || direct != self.direct;
+        self.direct = direct;
         self.title = title;
         self.running = running;
         self.needs_you = needs_you;
