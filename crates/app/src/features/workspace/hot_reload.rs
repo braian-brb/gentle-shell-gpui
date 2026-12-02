@@ -1,18 +1,82 @@
 //! zanagsu: live reload (ZANAGSU.md), like zterm's window. Once a second the
 //! app looks at its own binary; when a build replaces it (and it stays put
-//! for a second, so the linker is done, and no pane is working, so no agent
-//! dies mid-turn) the workspaces are saved by the quit
+//! for a second, so the linker is done) the workspaces are saved by the quit
 //! hook, a detached helper waits for this process to exit and opens the new
 //! binary in the same profile. On Hyprland the new window lands where this
-//! one was (`hyprctl eval hl.exec_cmd` with a workspace rule). What ran in
-//! the terminals and agents is lost; the layout comes back. Linux, not `raw`.
+//! one was (`hyprctl eval hl.exec_cmd` with a workspace rule). Linux, not `raw`.
+//!
+//! An agent this process runs (a Pi or Claude direct tab mid-turn) would die
+//! with it, so the reload waits for those turns to end, but not forever: past
+//! the cap (10 min, `GS_RELOAD_CAP_SECS`) it reloads anyway (the conversation
+//! comes back, the turn is lost). Tabs that follow a zterm pane don't count:
+//! their agent lives in zterm's server and survives. Meanwhile the title bar
+//! shows a pill ("New build · reloading" / "Reload pending · N working ·
+//! Xm"); a click reloads now. Every step goes to
+//! `$XDG_RUNTIME_DIR/gentle-shell-gpui-reload.log` (stderr is /dev/null when
+//! Hyprland launches it).
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::*;
 use crate::features::app_profile;
+
+/// How long a new build waits for the turns of this process's agents (s).
+static CAP_SECS: AtomicU64 = AtomicU64::new(10 * 60);
+
+/// What the title bar pill shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Idle,
+    Pending { since: Instant, busy: usize },
+    Reloading,
+}
+
+static PHASE: Mutex<Phase> = Mutex::new(Phase::Idle);
+static FORCE: AtomicBool = AtomicBool::new(false);
+
+fn phase() -> Phase {
+    *PHASE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_phase(p: Phase) {
+    *PHASE.lock().unwrap_or_else(|e| e.into_inner()) = p;
+}
+
+fn cap() -> Duration {
+    Duration::from_secs(CAP_SECS.load(Ordering::Relaxed))
+}
+
+/// The pill's label and tooltip while a new build waits or loads.
+pub(super) fn reload_badge() -> Option<(SharedString, SharedString)> {
+    match phase() {
+        Phase::Idle => None,
+        Phase::Reloading => Some((
+            "New build · reloading".into(),
+            "Opening the new binary; workspaces come back".into(),
+        )),
+        Phase::Pending { since, busy } => {
+            let left = cap().saturating_sub(since.elapsed()).as_secs().div_ceil(60);
+            Some((
+                format!("Reload pending · {busy} working · {left}m").into(),
+                format!(
+                    "A new build is ready. It reloads when the {busy} agent turn(s) running \
+                     in this window end, or in {left} min anyway. Click to reload now."
+                )
+                .into(),
+            ))
+        }
+    }
+}
+
+/// The pill was clicked: reload on the next tick, busy or not.
+pub(super) fn reload_now() {
+    FORCE.store(true, Ordering::Release);
+}
 
 impl Workspace {
     pub(super) fn watch_own_binary(&self, cx: &mut Context<Self>) {
@@ -25,8 +89,16 @@ impl Workspace {
         let Some(start) = stamp(&exe) else {
             return;
         };
+        if let Some(secs) = std::env::var("GS_RELOAD_CAP_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+        {
+            CAP_SECS.store(secs, Ordering::Relaxed);
+        }
+        log(&format!("watching {}", exe.display()));
         cx.spawn(async move |this, cx| {
             let mut seen = start;
+            let mut since: Option<Instant> = None;
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Some(now) = stamp(&exe) else {
@@ -40,24 +112,91 @@ impl Workspace {
                     seen = now;
                     continue;
                 }
-                // An agent mid-turn would die with the app: wait for quiet.
+                let first = since.is_none();
+                let since = *since.get_or_insert_with(Instant::now);
+                // In-process agents mid-turn die with the app; zterm ones don't.
                 let busy = this
-                    .update(cx, |this, _| this.panes.values().any(|p| p.running))
-                    .unwrap_or(false);
-                if busy {
+                    .update(cx, |this, _| {
+                        this.panes.values().filter(|p| p.running && !p.follow).count()
+                    })
+                    .unwrap_or(0);
+                let forced = FORCE.swap(false, Ordering::AcqRel);
+                if first {
+                    log(&format!("new build on disk; {busy} agent turn(s) running here"));
+                }
+                if busy > 0 && !forced && since.elapsed() < cap() {
+                    let before = reload_badge().map(|b| b.0);
+                    set_phase(Phase::Pending { since, busy });
+                    if reload_badge().map(|b| b.0) != before {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    }
                     continue;
                 }
+                let why = if busy == 0 {
+                    "no agent turn running here".to_string()
+                } else if forced {
+                    format!("reload clicked with {busy} turn(s) running")
+                } else {
+                    format!("cap of {}s reached with {busy} turn(s) running", cap().as_secs())
+                };
+                log(&format!("reloading after {}s: {why}", since.elapsed().as_secs()));
+                set_phase(Phase::Reloading);
+                let _ = this.update(cx, |_, cx| cx.notify());
+                // A few frames for the pill before the window goes.
+                cx.background_executor().timer(Duration::from_millis(300)).await;
                 match spawn_reload(&exe) {
                     Ok(()) => {
                         cx.update(|cx| cx.quit());
                     }
-                    Err(e) => eprintln!("gentle-shell-gpui: live reload failed: {e}"),
+                    Err(e) => {
+                        log(&format!("live reload failed: {e}"));
+                        set_phase(Phase::Idle);
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    }
                 }
                 break;
             }
         })
         .detach();
     }
+}
+
+fn log_path() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join("gentle-shell-gpui-reload.log")
+}
+
+/// A timestamped line in the reload log.
+fn log(msg: &str) {
+    let secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let line = format!(
+        "{secs} {} [{}] pid {}: {msg}\n",
+        clock(secs),
+        app_profile::active().name,
+        std::process::id()
+    );
+    eprint!("gentle-shell-gpui: {line}");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path())
+    {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// `HH:MM:SS` local, from `date` (no time zone crate here); rare lines only.
+fn clock(secs: u64) -> String {
+    Command::new("date")
+        .arg(format!("-d@{secs}"))
+        .arg("+%T")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 /// The binary's modification time and size.
@@ -78,8 +217,22 @@ fn live_exe(exe: PathBuf) -> PathBuf {
 /// guard is free), then opens `exe` in this profile, on Hyprland where this
 /// window is.
 fn spawn_reload(exe: &Path) -> std::io::Result<()> {
+    // Launched by Hyprland, the new app gets the compositor's environment:
+    // what picks its config and data goes along (the user's values, not the
+    // ones the profile set).
+    let env: Vec<String> = [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "GENTLE_SHELL_GPUI_DATA_DIR",
+        "GS_RELOAD_CAP_SECS",
+    ]
+    .iter()
+    .filter_map(|k| app_profile::user_var(k).map(|v| format!("{k}={}", quote(&v.to_string_lossy()))))
+    .collect();
     let cmd = format!(
-        "{} {} {}",
+        "{}{} {} {}",
+        if env.is_empty() { String::new() } else { format!("env {} ", env.join(" ")) },
         quote(&exe.to_string_lossy()),
         app_profile::FLAG,
         quote(&app_profile::active().name)
@@ -92,11 +245,13 @@ fn spawn_reload(exe: &Path) -> std::io::Result<()> {
         None => format!("exec {cmd}"),
     };
     let pid = std::process::id();
+    let log = quote(&log_path().to_string_lossy());
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
         .arg(format!(
-            "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; {launch}"
+            "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; \
+             echo \"$(date +%s) $(date +%T) helper: pid {pid} gone after $i ticks, launching\" >> {log}; {launch}"
         ))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
