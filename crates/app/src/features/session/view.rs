@@ -274,7 +274,7 @@ impl SessionView {
             let (lo, len) = (
                 items[..from]
                     .iter()
-                    .rposition(|item| !steps::groupable(item) && assistant_visible(item))
+                    .rposition(|item| !steps::in_run(item)) // zanagsu: thoughts sit in runs
                     .map_or(0, |ix| ix + 1),
                 items.len(),
             );
