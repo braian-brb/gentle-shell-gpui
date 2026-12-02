@@ -1,6 +1,17 @@
 //! The reloadable UI: `hot_ui_mount` builds the root view the base shows.
+//!
+//! It also carries one case per reload rule (see ../README.md): an action
+//! with a key binding, a global whose layout changes between builds, a timer
+//! task and an `observe_global`. Every case prints `hot-ui[<TEXT>] ...` to
+//! stderr so the e2e can tell which build ran.
+use std::any::TypeId;
+// The Action derive expands to `gpui::...`: the name must exist at the crate root.
+use hot_gpui::gpui;
+use std::time::Duration;
+
 use hot_gpui::gpui::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px, rgb,
+    AnyView, App, AppContext, BorrowAppContext, Context, FocusHandle, Global, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Render, Styled, Window, actions, div, px, rgb,
 };
 
 /// Changed by the e2e test before a rebuild; shown in the window and its title.
@@ -9,11 +20,28 @@ pub const TEXT: &str = match option_env!("HOT_UI_TEXT") {
     None => "hot-ui v1",
 };
 
-struct Root;
+/// A build whose text ends in '2' gets a bigger global: the layout changes.
+const PAD: usize = if TEXT.as_bytes()[TEXT.len() - 1] == b'2' { 64 } else { 1 };
+
+actions!(hot, [Ping, GlobalPing]);
+
+/// App state kept in a GPUI global; its size differs between v1 and v2.
+struct State {
+    ticks: u64,
+    pad: [u64; PAD],
+}
+impl Global for State {}
+
+struct Root {
+    focus: FocusHandle,
+}
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .key_context("hot")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|_, _: &Ping, _, _| eprintln!("hot-ui[{TEXT}] ping (view handler)")))
             .size_full()
             .flex()
             .justify_center()
@@ -31,5 +59,67 @@ impl Render for Root {
 #[unsafe(no_mangle)]
 pub fn hot_ui_mount(window: &mut Window, cx: &mut App) -> AnyView {
     window.set_window_title(TEXT);
-    cx.new(|_| Root).into()
+    eprintln!(
+        "hot-ui[{TEXT}] mount: TypeId(State)={:?} TypeId(Ping)={:?} size_of(State)={} previous State present={}",
+        TypeId::of::<State>(),
+        TypeId::of::<Ping>(),
+        std::mem::size_of::<State>(),
+        cx.has_global::<State>(),
+    );
+
+    // Rule: key bindings are replaced, never added on top of the old build's.
+    if std::env::var_os("HOT_NO_CLEAR_KEYS").is_none() {
+        cx.clear_key_bindings();
+    }
+    cx.bind_keys([
+        KeyBinding::new("ctrl-p", Ping, Some("hot")),
+        KeyBinding::new("ctrl-g", GlobalPing, None),
+    ]);
+    // The case the rules forbid: an app-wide action listener (no way to remove it).
+    cx.on_action(|_: &GlobalPing, _| eprintln!("hot-ui[{TEXT}] globalping (cx.on_action)"));
+
+    // Rule: every global of the UI is set again BEFORE anything reads it.
+    cx.set_global(State { ticks: 0, pad: [0; PAD] });
+
+    // The case the rules forbid: an app-wide task, detached, that outlives the view.
+    cx.spawn(async move |cx| {
+        for _ in 0..1000 {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            eprintln!("hot-ui[{TEXT}] tick (app task, detached)");
+        }
+    })
+    .detach();
+    // ...and an observe_global kept alive forever.
+    cx.observe_global::<State>(|cx| {
+        let s = cx.global::<State>();
+        eprintln!("hot-ui[{TEXT}] observe_global (app, detached) ticks={} pad={}", s.ticks, s.pad.len());
+    })
+    .detach();
+
+    let root = cx.new(|cx: &mut Context<Root>| {
+        // The allowed form: tasks and subscriptions owned by the root view.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let alive = this.update(cx, |_, cx| {
+                    cx.update_global::<State, _>(|s, _| s.ticks += 1);
+                });
+                if alive.is_err() {
+                    eprintln!("hot-ui[{TEXT}] tick (view task) ends: view dropped");
+                    break;
+                }
+                eprintln!("hot-ui[{TEXT}] tick (view task)");
+            }
+        })
+        .detach();
+        cx.observe_global::<State>(|_, cx| {
+            let s = cx.global::<State>();
+            eprintln!("hot-ui[{TEXT}] observe_global (view) ticks={} pad={}", s.ticks, s.pad.len());
+        })
+        .detach();
+        Root { focus: cx.focus_handle() }
+    });
+    let focus = root.read(cx).focus.clone();
+    window.focus(&focus, cx);
+    root.into()
 }
