@@ -119,6 +119,25 @@ impl Agent {
         }
     }
 
+    /// zanagsu: its last step in one line: the last tool call's `description`
+    /// (else its command, path or pattern, else its name), or its last text.
+    fn now(&self) -> Option<String> {
+        self.thread.iter().rev().find_map(|item| match item {
+            Item::Tool { name, args, .. } => {
+                let args: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+                let subject = ["description", "command", "file_path", "pattern", "url", "prompt"]
+                    .iter()
+                    .find_map(|key| args[*key].as_str().filter(|s| !s.trim().is_empty()));
+                Some(match subject {
+                    Some(subject) => first_line(subject),
+                    None => name.clone(),
+                })
+            }
+            Item::Text(text) if !text.trim().is_empty() => Some(first_line(text)),
+            _ => None,
+        })
+    }
+
     fn value(&self) -> Value {
         let mut usage = json!({"total": self.total_tokens, "cost": 0.0});
         if !self.usage.is_empty() {
@@ -145,6 +164,10 @@ impl Agent {
             "activeTool": self.active_tool,
             "usage": usage,
         });
+        // zanagsu: one line of what it does now, for the strip above the composer.
+        if let Some(now) = self.now() {
+            value["now"] = json!(now);
+        }
         if let Some(first) = self.first_at {
             value["startedAt"] = json!(first);
             // A running one's time runs to now, on the app's clock.
@@ -566,11 +589,13 @@ impl Desktop {
             .filter_map(|id| self.agents.get(id))
             .map(|agent| {
                 format!(
-                    "{}:{}:{}:{}",
+                    "{}:{}:{}:{}:{}:{}",
                     agent.id,
                     agent.status,
                     agent.last_step(),
-                    agent.active_tool.as_deref().unwrap_or("")
+                    agent.active_tool.as_deref().unwrap_or(""),
+                    agent.now().unwrap_or_default(),
+                    agent.usage.values().map(|u| u.1).sum::<u64>()
                 )
             })
             .collect();
@@ -940,4 +965,10 @@ mod tests {
         assert_eq!(first["kind"], "event");
         assert_eq!(desktop.snapshot()["sequence"], 1);
     }
+}
+
+/// zanagsu: the first non-empty line of `text`, cut at 120 characters.
+fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    cut(line, 120)
 }

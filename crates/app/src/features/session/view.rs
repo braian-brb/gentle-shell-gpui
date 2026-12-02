@@ -26,6 +26,7 @@ use gentle_core::transcript::steps::{self, StepKind};
 use gentle_core::transcript::{Block, Item, NoticeLevel, ToolStatus, assistant_visible};
 
 mod activity;
+mod agents_strip; // zanagsu: the agents strip over the composer
 mod cards;
 mod composer;
 mod dialogs;
@@ -2691,6 +2692,7 @@ impl Render for SessionView {
             })
             .map(|main| {
                 let (composer, strip) = self.render_composer(rem_size, cx);
+                let strip_agents = self.render_agents_strip(cx);
                 // Bar docks the composer in a strip across the pane, on a
                 // hairline; Prompt adds its status strip along the bottom.
                 let dock = super::input_style::style(cx) == InputStyle::Bar;
@@ -2716,6 +2718,7 @@ impl Render for SessionView {
                                 .max_w(rems(720. / 16.))
                                 .gap_1p5()
                                 .children(self.render_path_menu(cx))
+                                .children(strip_agents)
                                 .child(composer),
                         ),
                 )

@@ -1845,6 +1845,8 @@ pub struct DesktopAgent {
     /// (the zterm bridge reads them off the subagent's transcript).
     pub started_at: Option<u64>,
     pub ended_at: Option<u64>,
+    /// zanagsu: one line of what it does now (its last tool call or text).
+    pub now: Option<String>,
 }
 
 impl DesktopAgent {
@@ -1870,6 +1872,7 @@ impl DesktopAgent {
             usage: DesktopAgentUsage::from_data(field_object(data, "usage")?)?,
             started_at: optional_u64_field(data, "startedAt")?,
             ended_at: optional_u64_field(data, "endedAt")?,
+            now: text_field(data, "now")?,
         })
     }
 }

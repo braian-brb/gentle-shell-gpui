@@ -230,7 +230,7 @@ impl SessionView {
             // side panel. The task list floats at the top of the
             // conversation instead (see `render_todo_island`).
             .when(!collapse, |this| this.children(self.render_widget_chips()))
-            .when(self.helpers_visible(), |this| {
+            .when(self.helpers_visible() && self.strip_rows().is_empty(), |this| {
                 this.child(self.render_helpers_chip(cx))
             })
             // Background jobs right after the helpers: how many run.

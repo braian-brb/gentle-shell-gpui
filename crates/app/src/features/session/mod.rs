@@ -264,6 +264,10 @@ pub struct SessionView {
     mode: Option<gentle_core::gentle_state::PermissionMode>,
     default_mode: Option<gentle_core::gentle_state::PermissionMode>,
     _agents_ticker: Task<()>,
+    /// zanagsu: the agents strip over the composer: its 1 s clock and the
+    /// row ↓ selected (`None` while typing).
+    strip_ticker: Option<Task<()>>,
+    strip_cursor: Option<usize>,
     /// The background job output on screen and its poll.
     job_output: agents::JobOutputView,
     todo: state::TodoIsland,
@@ -442,6 +446,7 @@ impl SessionView {
                             || this.history_picker_key(&event.keystroke, window, cx)
                             || this.model_picker_key(&event.keystroke, window, cx)
                             || this.path_menu_key(&event.keystroke, window, cx)
+                            || this.strip_key(&event.keystroke, window, cx)
                             || this.history_key(&event.keystroke, window, cx)
                             || this.slash_menu_key(&event.keystroke, window, cx)
                     })
@@ -509,6 +514,8 @@ impl SessionView {
                 &pi_rpc::resolve_homes().config,
             ),
             _agents_ticker: Task::ready(()),
+            strip_ticker: None,
+            strip_cursor: None,
             job_output: agents::JobOutputView::default(),
             todo: state::TodoIsland::default(),
             git: state::GitStatus::default(),
