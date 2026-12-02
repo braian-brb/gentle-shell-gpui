@@ -433,6 +433,14 @@ may be using.
    rebuilt it, `exec`s the new base (whole relaunch). Protocol and limits:
    `crates/hot/README.md`; test: `sh zanagsu/e2e-hot-app.sh`. The daily
    build and `features/workspace/hot_reload.rs` are untouched.
+   `HOT_METADATA=const` (incremental, about 6-8 s per reload instead of
+   20 s) builds against the patched gpui (`zanagsu/hot-gpui.patch`) through
+   `--config` and its own lock in `target/hot`, so the root `Cargo.lock` never
+   changes; the base then runs the generation protocol (`gpui::hot`, reset
+   after the old views park, the Kit re-initialised in stable mode). Measured
+   with `HOT_PROFILE=hot HOT_LINKER=lld`: dylib 7.5-7.8 s, cdylib 6.0-6.5 s;
+   it stays opt-in (default `new`) until the reviewer's open points in
+   `crates/hot/README.md` are covered.
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so

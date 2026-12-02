@@ -120,6 +120,47 @@ fn main() {
     eprintln!("hot-app-base: pid {} base {} loaded build 1", std::process::id(), hot_deps::BASE_ID);
     let assets = assets(&libs[0]);
     application().with_assets(assets).run(move |cx: &mut App| {
+        // zanagsu: with the patched gpui (HOT_METADATA=const, --cfg
+        // gentle_hot_gen) every task spawned outside stable mode dies at the
+        // next reset; the base, the Kit and what gentle-keep parks are stable
+        // (parked terminals and agents run on std threads, not gpui tasks).
+        #[cfg(gentle_hot_gen)]
+        hot::enable();
+        #[cfg(gentle_hot_gen)]
+        hot::stable(|| run_stable(cx, exe, libs, first));
+        #[cfg(not(gentle_hot_gen))]
+        run_stable(cx, exe, libs, first);
+    });
+}
+
+/// The Kit's globals, actions and theme: once at start and after every reset
+/// (which empties them), always in stable mode.
+fn init_stable(cx: &mut App) {
+    #[cfg(gentle_hot_gen)]
+    hot::stable(|| gpui_kit::init(cx));
+    #[cfg(not(gentle_hot_gen))]
+    gpui_kit::init(cx);
+}
+
+/// Runs `f` as UI code of the current generation.
+fn ui_mode<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(gentle_hot_gen)]
+    return hot::ui(f);
+    #[cfg(not(gentle_hot_gen))]
+    f()
+}
+
+/// Mounts a build in UI mode: its tasks die at the next reset.
+fn mount_ui(build: &Build, window: &mut Window, cx: &mut App) {
+    #[cfg(gentle_hot_gen)]
+    hot::ui(|| (build.mount)(window, cx));
+    #[cfg(not(gentle_hot_gen))]
+    (build.mount)(window, cx);
+}
+
+fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, first: Build) {
+    {
+        init_stable(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
             app_id: Some("dev.gentle-shell.gpui.hot".into()),
@@ -127,7 +168,7 @@ fn main() {
             ..Default::default()
         };
         let handle: AnyWindowHandle = cx.open_window(options, |_, cx| cx.new(|_| Placeholder)).unwrap().into();
-        let _ = handle.update(cx, |_, window, cx| { (first.mount)(window, cx); });
+        let _ = handle.update(cx, |_, window, cx| { mount_ui(&first, window, cx); });
         cx.activate(true);
         let path = app_path();
         cx.spawn(async move |cx| {
@@ -149,21 +190,34 @@ fn main() {
                         // (this update's end releases the entities); 3. the new
                         // build mounts and takes them back; 4. the new build
                         // ends what no pane of its layout will take (gentle_keep::retain).
-                        let r = handle.update(cx, |_, window, cx| {
+                        // As code of the old build: what its drops spawn dies at the reset.
+                        let r = handle.update(cx, |_, window, cx| ui_mode(|| {
                             if let Some(unmount) = current.unmount {
                                 unmount(cx);
                             }
                             hot_deps::gentle_keep::set_reloading(true);
                             window.replace_root(cx, |_, _| Placeholder);
                             window.refresh();
-                        });
+                        }));
                         // The last frame drawn still holds the shown views: one
                         // frame of the placeholder releases them (and they park).
                         cx.background_executor().timer(Duration::from_millis(200)).await;
+                        // Every view of the old build is gone (parked, with the old
+                        // globals still there): gpui forgets its tasks, callbacks,
+                        // globals and frame state (outside any window update; it
+                        // also resets the window), the Kit comes back, then the new
+                        // build mounts in UI mode.
+                        #[cfg(gentle_hot_gen)]
+                        if r.is_ok() {
+                            cx.update(|cx| {
+                                cx.hot_reset();
+                                init_stable(cx);
+                            });
+                        }
                         let r = r.and_then(|_| {
                             handle.update(cx, |_, window, cx| {
                                 hot_deps::gentle_keep::set_reloading(false);
-                                (next.mount)(window, cx);
+                                mount_ui(&next, window, cx);
                                 window.refresh();
                             })
                         });
@@ -215,5 +269,5 @@ fn main() {
             }
         })
         .detach();
-    });
+    }
 }

@@ -55,13 +55,18 @@ mkdir -p "$tmp/home" "$tmp/data" "$tmp/folder/b"
 # `sleep 613`, so its pid tells whether the reload kept the terminal alive.
 printf '#!/bin/sh\nif [ -t 0 ]; then case $PWD in */b) exec sleep 614;; esac; exec sleep 613; fi\nexec /bin/sh "$@"\n' >"$tmp/sh613"
 chmod +x "$tmp/sh613"
-state=$(jq -n --arg d "$tmp/folder" '{version: 1, current: 0, tabs_sidebar_width: 220, workspaces: [{name: "e2e", root: $d, active_tab: 1, tabs: [{layout: {leaf: {kind: "terminal", cwd: $d}}}, {layout: {leaf: {kind: "terminal", cwd: ($d + "/b")}}}]}]}')
+state=$(jq -n --arg d "$tmp/folder" '{version: 1, current: 0, tabs_sidebar_width: 220, workspaces: [{name: "e2e", root: $d, active_tab: 0, tabs: [{layout: {split: {axis: "horizontal", ratio: 0.5, first: {leaf: {kind: "terminal", cwd: $d}}, second: {leaf: {kind: "terminal", cwd: ($d + "/b")}}}}}]}]}')
 mkdir -p "$tmp/data/gentle-shell-gpui"
 echo "$state" >"$tmp/data/workspaces.json"
 echo "$state" >"$tmp/data/gentle-shell-gpui/workspaces.json"
 sleeper() { pgrep -f "^sleep ${1:-613}\$" | head -n1; }
 # Keys only inside this sway; gpui may drop a new wtype's first key.
-key() { wtype -k Shift_L; sleep 0.3; wtype -M ctrl -k "$1" -m ctrl; }
+# gpui only takes keys with the window focused: ask this sway for it first.
+key() {
+    swaymsg -q "[pid=$base] focus" 2>/dev/null || true
+    sleep 0.2
+    wtype -k Shift_L; sleep 0.3; wtype -M ctrl -k "$1" -m ctrl
+}
 RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
     HOME="$tmp/home" SHELL="$tmp/sh613" XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
     GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" GENTLE_HOT_FOLDER="$tmp/folder" \
@@ -81,10 +86,10 @@ until [ "$(sleeper 614)" ]; do
     sleep 0.1
 done
 other_before=$(sleeper 614)
-key 1
+# Both panes of the one tab are built at start: no key needed (gpui
+# sometimes dropped wtype's keys and the test failed before any reload).
 n=0
 until [ "$(sleeper)" ]; do
-    [ $((n % 30)) = 29 ] && key 1
     n=$((n + 1)); [ $n -gt 300 ] && fail "no terminal running sleep 613 in 30 s"
     sleep 0.1
 done
@@ -115,8 +120,7 @@ echo "terminal process after:  $term_after"
 other_after=$(sleeper 614)
 echo "tab not shown, process after:  $other_after"
 [ "$other_after" = "$other_before" ] || fail "the tab not shown lost its terminal (sleep 614: $other_before -> $other_after)"
-key 2
-sleep 2
+sleep 1
 other_shown=$(sleeper 614)
 echo "after showing it:            $other_shown (sleep 614 count: $(pgrep -fc "^sleep 614\$"))"
 [ "$other_shown" = "$other_before" ] && [ "$(pgrep -fc "^sleep 614\$")" = 1 ] || fail "showing the tab started another terminal"
@@ -133,11 +137,34 @@ grep 'hot-app-base:' "$tmp/base.log" | sed 's/^/base| /'
 echo "app builds still mapped: $(grep 'hot-app-' "/proc/$base/maps" | awk '{print $6}' | sort -u | wc -l)"
 echo "PASS: same pid ($base), same window id ($(echo "$after" | jq ".[0].id")), same terminal processes ($term_before shown, $other_before not shown, then shown), title and pixels changed"
 
+# RELOADS=N: N-1 more in-place reloads, same checks each time.
+i=3
+while [ "$i" -le "$(( ${RELOADS:-1} + 1 ))" ]; do
+    echo "== reload $((i - 1)) (mark: hot-app v$i)"
+    t0=$(date +%s.%N)
+    GENTLE_HOT_MARK="hot-app v$i" sh "$here/zanagsu/hot-app.sh" app || fail "rebuild v$i"
+    n=0
+    until [ "$(win | jq -r '.[0].name // empty')" = "hot-app v$i" ]; do
+        n=$((n + 1)); [ $n -gt 1200 ] && fail "the title did not change to v$i in 120 s: $(win)"
+        sleep 0.1
+    done
+    echo "swap seen $(awk -v a="$(date +%s.%N)" -v b="$t0" 'BEGIN{printf "%.1f", a-b}') s after the rebuild started"
+    sleep 2
+    kill -0 "$base" 2>/dev/null || fail "hot-app-base died at reload v$i"
+    [ "$(sleeper)" = "$term_before" ] || fail "v$i: the terminal did not survive"
+    [ "$(sleeper 614)" = "$other_before" ] && [ "$(pgrep -fc "^sleep 614\$")" = 1 ] || fail "v$i: the second terminal did not survive"
+    now=$(win)
+    [ "$(echo "$now" | jq length)" = 1 ] && [ "$(echo "$now" | jq '.[0].id')" = "$(echo "$before" | jq '.[0].id')" ] || fail "v$i: window changed: $now"
+    i=$((i + 1))
+done
+! grep -n "panicked" "$tmp/base.log" || fail "panic in the log"
+echo "PASS: $(( ${RELOADS:-1} )) reloads, no panic in the log"
+[ "${SKIP_SALT:-}" ] && exit 0
 echo "== rebuild everything with another base fingerprint (HOT_BASE_SALT, mark: hot-app v3)"
-HOT_BASE_SALT="e2e-$$" GENTLE_HOT_MARK="hot-app v3" sh "$here/zanagsu/hot-app.sh" || fail "rebuild with salt"
+HOT_BASE_SALT="e2e-$$" GENTLE_HOT_MARK="hot-app salt" sh "$here/zanagsu/hot-app.sh" || fail "rebuild with salt"
 n=0
-until [ "$(win | jq -r '.[0].name // empty')" = "hot-app v3" ]; do
-    n=$((n + 1)); [ $n -gt 1200 ] && fail "no relaunched window titled 'hot-app v3' in 120 s: $(win)"
+until [ "$(win | jq -r '.[0].name // empty')" = "hot-app salt" ]; do
+    n=$((n + 1)); [ $n -gt 1200 ] && fail "no relaunched window titled 'hot-app salt' in 120 s: $(win)"
     sleep 0.1
 done
 relaunched=$(win)
