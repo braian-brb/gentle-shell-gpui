@@ -286,9 +286,12 @@ impl Workspace {
                 self.open_agent_activity(id, session, helper.clone(), window, cx);
             }
             // zanagsu: a helper's thread as its own tab.
-            SessionEvent::OpenHelperPane { helper, pane } => {
-                self.open_helper_pane(helper.clone(), *pane, session.clone(), window, cx);
+            SessionEvent::OpenHelperPane { helper, label, pane } => {
+                let label = label.clone();
+                self.open_helper_pane(helper.clone(), label, *pane, session.clone(), window, cx);
             }
+            // zanagsu: a helper tab's strip picked `main`: show it.
+            SessionEvent::Reveal => self.reveal_pane(id, window, cx),
             SessionEvent::OpenProviders => self.open_providers(window, cx),
             // A double Ctrl+C on the idle agent closes its pane as ⌘W does.
             SessionEvent::CloseRequested => self.close_pane(id, window, cx),
@@ -584,17 +587,20 @@ impl Workspace {
     pub(super) fn open_helper_pane(
         &mut self,
         helper: String,
+        label: Option<String>,
         host_pane: Option<u64>,
         from: Entity<SessionView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(number) = host_pane {
-            let pane = self
-                .zterm_link
-                .rows()
-                .iter()
-                .find(|row| row.parent == Some(number))
+            // zanagsu: the child pane zterm named like the helper (by its
+            // Agent description), else the first child.
+            let rows = self.zterm_link.rows();
+            let children = || rows.iter().filter(|row| row.parent == Some(number));
+            let pane = children()
+                .find(|row| label.as_deref().is_some_and(|l| row.label == l))
+                .or_else(|| children().next())
                 .cloned();
             if let Some(row) = pane {
                 zterm_link::open_zterm_pane_of(self, &row, window, cx);

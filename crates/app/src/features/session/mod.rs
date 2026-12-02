@@ -96,6 +96,8 @@ pub enum SessionEvent {
     /// read-only chat tab of this agent's.
     OpenHelperPane {
         helper: String,
+        /// Its Agent description: the label of the pane it runs in.
+        label: Option<String>,
         /// The pane host's pane number this agent tab follows.
         pane: Option<u64>,
     },
@@ -139,6 +141,8 @@ pub enum SessionEvent {
     /// A second Ctrl+C on the idle agent: close its pane, as ⌘W does (its
     /// confirmations included).
     CloseRequested,
+    /// zanagsu: show this tab (a helper tab's strip picked `main`).
+    Reveal,
     /// The tab's folder is gone and the person chose a new conversation in
     /// the workspace's folder: the window moves the tab there
     /// ([`SessionView::change_cwd`]), leaving its saved one behind.
@@ -269,6 +273,9 @@ pub struct SessionView {
     /// row ↓ selected (`None` while typing).
     strip_ticker: Option<Task<()>>,
     strip_cursor: Option<usize>,
+    /// zanagsu: the agent tab this helper tab belongs to (its zterm pane's
+    /// parent), whose strip it shows too; set by the window.
+    strip_host: Option<view::StripHost>,
     /// The background job output on screen and its poll.
     job_output: agents::JobOutputView,
     todo: state::TodoIsland,
@@ -517,6 +524,7 @@ impl SessionView {
             _agents_ticker: Task::ready(()),
             strip_ticker: None,
             strip_cursor: None,
+            strip_host: None,
             job_output: agents::JobOutputView::default(),
             todo: state::TodoIsland::default(),
             git: state::GitStatus::default(),

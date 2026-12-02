@@ -551,10 +551,12 @@ impl SessionView {
             .right(out)
             .rounded_2xl()
             .border_1()
-            .border_color(if self.composer_focused {
-                ui::petal().opacity(0.45)
-            } else {
-                ui::border()
+            .border_color(match (self.strip_host_label().is_some(), self.composer_focused) {
+                // zanagsu: a helper tab writes to that helper: zterm's teal.
+                (true, true) => ui::teal(),
+                (true, false) => ui::teal().opacity(0.6),
+                (false, true) => ui::petal().opacity(0.45),
+                (false, false) => ui::border(),
             })
             .bg(ui::surface())
             .shadow_lg()
@@ -711,6 +713,24 @@ impl SessionView {
                     .w_full()
                     .min_w_0()
                     .child(self.composer_shell())
+                    // zanagsu: whose box this is, on its top edge, as zterm.
+                    .when_some(self.strip_host_label().map(str::to_owned), |d, label| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(-9.))
+                                .right(px(16.))
+                                .max_w(rems(320. / 16.))
+                                .truncate()
+                                .px_2()
+                                .rounded_sm()
+                                .bg(ui::teal())
+                                .text_color(ui::panel())
+                                .text_size(rems(11. / 16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(label),
+                        )
+                    })
                     .child(
                         pad(v_flex())
                             .relative()

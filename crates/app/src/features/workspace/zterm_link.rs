@@ -1644,3 +1644,30 @@ fn alt_a_command() -> String {
     }
     cmd
 }
+
+impl Workspace {
+    /// zanagsu: each helper tab (a followed zterm pane with a parent) learns
+    /// the agent tab of its parent pane, so its strip shows that tab's rows
+    /// and can go back to it. Cheap: a tab only redraws when its link changes.
+    pub(super) fn sync_strip_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session_of = |pane: &crate::shared::pane::PaneId| {
+            self.panes.get(pane).and_then(|p| p.session.clone())
+        };
+        let mut links = Vec::new();
+        for (number, pane) in &self.zterm_link.panes {
+            let Some(view) = session_of(pane) else {
+                continue;
+            };
+            let row = self.zterm_link.rows().iter().find(|row| row.id == *number);
+            let host = row
+                .and_then(|row| row.parent)
+                .and_then(|parent| self.zterm_link.panes.get(&parent))
+                .and_then(session_of)
+                .map(|host| (host.downgrade(), row.map(zterm_tab_name).unwrap_or_default()));
+            links.push((view, host));
+        }
+        for (view, host) in links {
+            view.update(cx, |view, cx| view.set_strip_host(host, window, cx));
+        }
+    }
+}

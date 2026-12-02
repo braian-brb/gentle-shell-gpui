@@ -93,6 +93,8 @@ fn cut(text: &str, limit: usize) -> String {
 struct Agent {
     id: String,
     agent: String,
+    /// zanagsu: the Agent call's `description`: the name zterm gives its pane.
+    description: Option<String>,
     status: String,
     model: Option<String>,
     thread: Vec<Item>,
@@ -173,6 +175,9 @@ impl Agent {
             "activeTool": self.active_tool,
             "usage": usage,
         });
+        if let Some(description) = &self.description {
+            value["description"] = json!(description);
+        }
         // zanagsu: one line of what it does now, for the strip above the composer.
         if let Some(now) = self.now() {
             value["now"] = json!(now);
@@ -339,6 +344,7 @@ impl Desktop {
                                 .filter(|kind| !kind.is_empty())
                                 .unwrap_or("subagent")
                                 .to_string(),
+                            description: Some(description.to_string()).filter(|d| !d.is_empty()),
                             status: "running".to_string(),
                             model: record["model"].as_str().map(str::to_string),
                             thread: Vec::new(),
