@@ -11,14 +11,24 @@
 #   sh zanagsu/hot-app.sh run      run the base (after a build)
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
-export CARGO_TARGET_DIR="$here/target/hot" RUSTFLAGS="-C prefer-dynamic"
-out=$CARGO_TARGET_DIR/debug
+# HOT_PROFILE=dev|hot (hot: optimized deps, see [profile.hot]).
+# HOT_METADATA=new|const: new = fresh -C metadata per app build (full
+# rebuild, safe TypeIds); const = incremental (needs the gpui fix).
+# HOT_LINKER=lld|cc: lld links the dylibs faster. Changing PROFILE or
+# LINKER rebuilds the deps once (their own dir per profile).
+profile=${HOT_PROFILE:-dev} metadata=${HOT_METADATA:-new} linker=${HOT_LINKER:-cc}
+flags="-C prefer-dynamic"
+[ "$linker" = lld ] && flags="$flags -C link-arg=-fuse-ld=lld"
+export CARGO_TARGET_DIR="$here/target/hot" RUSTFLAGS="$flags"
+if [ "$profile" = dev ]; then out=$CARGO_TARGET_DIR/debug; else out=$CARGO_TARGET_DIR/$profile; fi
 app() {
     # The [lib] is rlib only (the daily build never links a dylib): the dylib
     # comes from `cargo rustc --crate-type`.
     # A fresh -C metadata per build: otherwise its types keep the old build's
     # TypeIds and old observers read new globals with the old layout.
-    (cd "$here" && cargo rustc -q --locked -p gentle-shell-gpui --lib --features hot --crate-type dylib -- -C metadata=hot$(date +%s%N))
+    meta=""
+    [ "$metadata" = new ] && meta="-C metadata=hot$(date +%s%N)"
+    (cd "$here" && cargo rustc -q --locked --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type dylib -- $meta)
 }
 case "${1:-}" in
 app) app ;;
@@ -29,7 +39,7 @@ run)
 *)
     # Same package and features as app(): any other selection resolves some dep
     # differently and rebuilds libhot_deps.so under another hash.
-    (cd "$here" && cargo rustc -q --locked -p gentle-shell-gpui --features hot --bin hot-app-base)
+    (cd "$here" && cargo rustc -q --locked --profile "$profile" -p gentle-shell-gpui --features hot --bin hot-app-base)
     app
     ;;
 esac

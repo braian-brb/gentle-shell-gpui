@@ -40,3 +40,17 @@ inherits = "release"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# zanagsu: hot mode (zanagsu/hot-app.sh HOT_PROFILE=hot). Dependencies
+# optimized once (they live in libhot_deps.so, never reloaded); the app crate
+# stays at opt-level 0, no debuginfo, so the reload compiles as fast as possible.
+[profile.hot]
+inherits = "dev"
+debug = false
+incremental = true
+
+[profile.hot.package."*"]
+opt-level = 3
+
+[profile.hot.package.gentle-shell-gpui]
+opt-level = 0
