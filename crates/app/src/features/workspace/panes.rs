@@ -273,6 +273,10 @@ impl Workspace {
             SessionEvent::OpenAgentActivity(helper) => {
                 self.open_agent_activity(id, session, helper.clone(), window, cx);
             }
+            // zanagsu: a helper's thread as its own tab.
+            SessionEvent::OpenHelperPane { helper, pane } => {
+                self.open_helper_pane(helper.clone(), *pane, session.clone(), window, cx);
+            }
             SessionEvent::OpenProviders => self.open_providers(window, cx),
             // A double Ctrl+C on the idle agent closes its pane as ⌘W does.
             SessionEvent::CloseRequested => self.close_pane(id, window, cx),
@@ -379,6 +383,8 @@ impl Workspace {
             PaneKind::Tower => factories.tower,
             // zanagsu: built by the zterm link, not by a folder factory.
             PaneKind::Agent => None,
+            // zanagsu: built by the Agents window's "Open in tab".
+            PaneKind::SubagentChat => None,
         };
         let Some(factory) = factory else {
             window.push_notification(
@@ -516,6 +522,78 @@ impl Workspace {
         id
     }
 
+    /// zanagsu: a pane showing helper `helper` of agent tab `parent`: the
+    /// helper's thread, read-only, as the Agents window's Chat tab draws it.
+    pub(super) fn open_subagent_chat(
+        &mut self,
+        parent: Entity<SessionView>,
+        helper: String,
+        cwd: PathBuf,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PaneId> {
+        let label = helper.clone();
+        let view = cx
+            .new(|cx| crate::features::session::SubagentChatView::new(parent, helper.clone(), cx));
+        let focus = view.read(cx).focus_handle(cx);
+        let title: Rc<dyn Fn(&App) -> SharedString> =
+            Rc::new(move |_| SharedString::from(format!("Subagent {label}")));
+        let id = self.alloc_id();
+        let mut pane = Pane {
+            item: PaneItem {
+                kind: PaneKind::SubagentChat,
+                view: view.into(),
+                focus,
+                title,
+                unsaved: None,
+            },
+            session: None,
+            cwd,
+            path: None,
+            session_file: None,
+            conversation: 0,
+            title: SharedString::default(),
+            running: false,
+            needs_you: false,
+            follow: false,
+            _subscriptions: Vec::new(),
+        };
+        pane.sync_chrome(cx);
+        self.panes.insert(id, pane);
+        Some(id)
+    }
+
+    /// zanagsu: a subagent's thread as its own tab: the pane host's pane it
+    /// runs in (a pane whose `parent` is the pane this agent tab follows),
+    /// else a new read-only chat pane of the desktop.
+    pub(super) fn open_helper_pane(
+        &mut self,
+        helper: String,
+        host_pane: Option<u64>,
+        from: Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(number) = host_pane {
+            let pane = self
+                .zterm_link
+                .rows()
+                .iter()
+                .find(|row| row.parent == Some(number))
+                .cloned();
+            if let Some(row) = pane {
+                zterm_link::open_zterm_pane_of(self, &row, window, cx);
+                return;
+            }
+        }
+        // No pane of the host runs it: the thread becomes a read-only chat
+        // pane of the agent tab that asked for it.
+        let cwd = from.read(cx).cwd().clone();
+        if let Some(id) = self.open_subagent_chat(from, helper, cwd, window, cx) {
+            self.push_pane_tab(id, window, cx);
+        }
+    }
+
     pub(super) fn new_pane(
         &mut self,
         kind: PaneKind,
@@ -534,6 +612,8 @@ impl Workspace {
             | PaneKind::History
             | PaneKind::Canvas
             | PaneKind::Tower => self.new_factory_pane(kind, target, window, cx),
+            // zanagsu: built from the Agents window, never from a folder.
+            PaneKind::SubagentChat => None,
         }
     }
 
@@ -631,6 +711,9 @@ impl Workspace {
                 }
                 return Some(id);
             }
+            // zanagsu: a helper's chat is opened from the Agents window, so
+            // a saved one is simply not restored.
+            PaneKind::SubagentChat => return None,
         };
         // Saved with its own folder, wherever it opened.
         if let Some(pane) = self.panes.get_mut(&id) {
