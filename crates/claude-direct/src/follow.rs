@@ -1914,6 +1914,9 @@ struct Stream {
     tools: HashMap<String, (String, Value)>,
     /// A slash command whose output has not arrived yet.
     command: Option<String>,
+    /// zanagsu: the message that ended last, so the rest of its tool calls
+    /// (parallel ones, written one record each) don't open another.
+    ended: Option<String>,
 }
 
 impl Stream {
@@ -2011,9 +2014,14 @@ impl Stream {
             return Vec::new();
         }
         let mut events = Vec::new();
+        let parts = message["content"].as_array().cloned().unwrap_or_default();
+        // zanagsu: a message ends at its first tool call (below); the calls
+        // after it under the same id are only tools starting, not a message.
+        let more_calls = self.ended.as_deref() == Some(id)
+            && parts.iter().all(|part| part["type"] == "tool_use");
         // One API message arrives as one record per block, all under the same
         // id: the first opens the message, the rest add to it.
-        if self.id.as_deref() != Some(id) {
+        if self.id.as_deref() != Some(id) && !more_calls {
             events.extend(self.close());
             self.id = Some(id.to_string());
             self.open = true;
@@ -2025,7 +2033,7 @@ impl Stream {
                 "message": {"role": "assistant", "content": [], "usage": self.usage},
             }));
         }
-        for part in message["content"].as_array().cloned().unwrap_or_default() {
+        for part in parts {
             match part["type"].as_str() {
                 Some("text") => {
                     let text = part["text"].as_str().unwrap_or_default().to_string();
@@ -2049,15 +2057,25 @@ impl Stream {
                 }
                 Some("tool_use") => {
                     let call = part["id"].as_str().unwrap_or_default().to_string();
-                    if self
-                        .blocks
-                        .iter()
-                        .any(|block| block["type"] == "toolCall" && block["id"] == call.as_str())
+                    if self.tools.contains_key(&call)
+                        || self.blocks.iter().any(|block| {
+                            block["type"] == "toolCall" && block["id"] == call.as_str()
+                        })
                     {
                         continue;
                     }
                     let name = part["name"].as_str().unwrap_or_default().to_string();
                     let arguments = part["input"].clone();
+                    if !self.open {
+                        events.push(json!({
+                            "type": "tool_execution_start",
+                            "toolCallId": call.clone(),
+                            "toolName": name.clone(),
+                            "args": arguments.clone(),
+                        }));
+                        self.tools.insert(call, (name, arguments));
+                        continue;
+                    }
                     let index = self.next_index();
                     events.push(self.update(
                         index,
@@ -2094,7 +2112,16 @@ impl Stream {
         // tool call) may not come for a while — Claude Code writes it after
         // the permission prompt — so the message ends here, and what follows
         // under the same id opens one of its own, as the history reader does.
-        if self.blocks.iter().any(|block| block["type"] == "text") {
+        //
+        // zanagsu: a tool call ends it too. Pi's message ends before its tools
+        // run; one left open while they did kept its item streaming, so the
+        // chat drew its "Working…" above the tool card and a second one at
+        // the end once the tool was done (two at once on every tool turn).
+        if self
+            .blocks
+            .iter()
+            .any(|block| matches!(block["type"].as_str(), Some("text" | "toolCall")))
+        {
             events.extend(self.close());
         }
         events
@@ -2133,7 +2160,7 @@ impl Stream {
             return Vec::new();
         }
         self.open = false;
-        self.id = None;
+        self.ended = self.id.take(); // zanagsu: see `ended`
         let content = std::mem::take(&mut self.blocks);
         if content.is_empty() {
             return Vec::new();
@@ -2193,7 +2220,7 @@ mod tests {
 
     use pane_host::{EventStream, PaneInfo};
 
-    fn fixture() -> PathBuf {
+    pub(super) fn fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/follow-transcript.jsonl")
     }
 
@@ -2465,8 +2492,9 @@ mod tests {
         assert_eq!(ends.len(), 1, "{events:?}");
         assert_eq!(ends[0]["message"]["content"][1]["text"], "Miro los videos.");
 
-        // The tool call that comes later under the same id is a message of
-        // its own, and the answer's text stays the last text.
+        // zanagsu: the tool call that comes later under the same id only
+        // starts the tool (no second, empty message), and the answer's text
+        // stays the last text.
         writeln!(
             file,
             "{}",
@@ -2478,7 +2506,7 @@ mod tests {
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
         let events = events_from(&out);
-        assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
+        assert_eq!(of_type(&events, "message_start").len(), 0, "{events:?}");
         assert_eq!(of_type(&events, "tool_execution_start").len(), 1);
         assert_eq!(follow.last_text, "Miro los videos.");
         let _ = std::fs::remove_file(path);
@@ -3169,3 +3197,7 @@ mod tests {
         assert!(list_events(&out).contains(&"agents_update".to_string()));
     }
 }
+
+#[cfg(test)]
+#[path = "follow_replay.rs"]
+mod replay;

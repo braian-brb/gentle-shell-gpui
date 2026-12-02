@@ -1078,7 +1078,7 @@ name = "claude-direct"
 version = "0.1.30"
 dependencies = [
  "anyhow",
- "base64 0.23.1",
+ "gentle-core",
  "pane-host",
  "serde",
  "serde_json",
