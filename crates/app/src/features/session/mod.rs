@@ -621,6 +621,11 @@ impl SessionView {
         self.direct = Some(agent);
     }
 
+    /// zanagsu: this tab runs Claude Code through its bridge (Alt+A).
+    pub fn is_claude_direct(&self) -> bool {
+        self.direct.is_some()
+    }
+
     /// The zterm pane this tab follows, if it follows one.
     pub fn zterm_follow(&self) -> Option<&ZtermFollow> {
         self.follow.as_ref()

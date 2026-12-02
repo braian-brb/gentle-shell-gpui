@@ -346,6 +346,9 @@ impl Workspace {
         } else {
             PaneKind::Agent
         };
+        // Alt+A opens Claude direct: a plain Pi agent (one restored after a
+        // restart, the layout keeps no agent type) is not one to go back to.
+        let direct_only = app_profile::active().alt_a.agent().is_some();
         // This workspace's panes, this tab first, then the others in order.
         let order = std::iter::once(space.active)
             .chain((0..space.tabs.len()).filter(|t| *t != space.active));
@@ -357,6 +360,12 @@ impl Workspace {
             .flatten()
             .filter_map(|id| {
                 let pane = self.panes.get(&id)?;
+                if direct_only
+                    && pane.item.kind == PaneKind::Agent
+                    && !pane.session.as_ref().is_some_and(|s| s.read(cx).is_claude_direct())
+                {
+                    return None;
+                }
                 Some((id, pane.item.kind, same_dir(&self.live_cwd(pane, cx))))
             })
             .collect();
