@@ -341,6 +341,7 @@ impl Follow {
     }
 
     fn write(&self, out: &mut impl Write, record: &Value) -> Result<()> {
+        trace_event(record);
         writeln!(out, "{record}")?;
         out.flush()?;
         Ok(())
@@ -950,6 +951,8 @@ impl Follow {
         };
         let events = match live_item(&screen) {
             Some((head, text)) if Some(&head) != self.settled_head.as_ref() => {
+                // Inline code is drawn between powerline caps (U+E0B6 / U+E0B4).
+                let text: String = text.chars().filter(|c| !('\u{e0b0}'..='\u{e0bf}').contains(c)).collect();
                 self.stream.live(&text)
             }
             _ => self.stream.unlive(),
@@ -2345,6 +2348,33 @@ impl Stream {
     }
 }
 
+/// zanagsu: `GSG_FOLLOW_TRACE=<file>` logs each event the bridge emits with
+/// a wall-clock stamp (ms since epoch), for e2e-live.sh to compare with the
+/// moment the pane showed the text.
+fn trace_event(record: &Value) {
+    use std::io::Write as _;
+    let Some(path) = std::env::var_os("GSG_FOLLOW_TRACE") else {
+        return;
+    };
+    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let text = record["assistantMessageEvent"]["content"]
+        .as_str()
+        .or_else(|| record["content"].as_str())
+        .unwrap_or("");
+    let _ = writeln!(
+        file,
+        "{ms} {} chars={} {}",
+        record["type"].as_str().unwrap_or("?"),
+        text.chars().count(),
+        text.chars().take(40).collect::<String>().replace('\n', "\\n")
+    );
+}
+
 /// zanagsu: the last item Claude Code draws above its spinner, as its head
 /// line and the text to show live: an answer (`● …`) or a tool line (`▎ …`).
 /// `None` when the screen shows neither (thinking, a dialog, the welcome).
@@ -2393,7 +2423,10 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         let text = text.join("\n").trim_end().to_string();
         return (!text.is_empty()).then(|| (head.to_string(), text));
     }
-    if let Some(tool) = head.strip_prefix('▎') {
+    // A tool card is `▎  read a.txt   ✓ 0.2s` (two spaces after the bar). The
+    // person's prompt and the `▎ ❀ Working… 4s` status above the spinner use
+    // one space and are not an item of the answer.
+    if let Some(tool) = head.strip_prefix("▎  ") {
         let tool = tool.trim();
         return (!tool.is_empty()).then(|| (head.to_string(), format!("`▸ {tool}`")));
     }
@@ -2455,6 +2488,38 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::copy(fixture(), &path).unwrap();
         path
+    }
+
+    /// Real screens of Claude Code (haiku 5.5, `zterm read --visible`), kept
+    /// as they came: the live item is what the pane draws as its answer.
+    fn screen(name: &str) -> String {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/screens").join(name),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn live_item_on_real_screens() {
+        // Thinking: the spinner sits under `▎ ❀ Working… 4s`, which is not text.
+        assert_eq!(live_item(&screen("thinking.txt")), None);
+        // Prompt just sent: nothing to show yet.
+        assert_eq!(live_item(&screen("prompt-sent.txt")), None);
+        // The head of an answer streaming in, no spinner (just the rule).
+        let (head, text) = live_item(&screen("answer-head.txt")).unwrap();
+        assert_eq!(head, "● 1. Sonó el despertador.");
+        assert!(text.starts_with("1. Sonó el despertador.\n2. Hacía frío."), "{text}");
+        assert!(text.ends_with("11. Até"), "{text}");
+        // Scrolled: the `●` is off the top, the rest is the answer.
+        let (_, text) = live_item(&screen("answer-scrolled.txt")).unwrap();
+        assert!(text.starts_with("3. Me levanté despacio."), "{text}");
+        assert!(text.ends_with("19. Se"), "{text}");
+        // After a tool card, the answer, still streaming.
+        let (head, text) = live_item(&screen("tool-then-answer.txt")).unwrap();
+        assert_eq!(head, "● 1. Leí el archivo \u{e0b6}/tmp/lv0/w/a.txt\u{e0b4} con la herramienta Read.");
+        assert!(text.ends_with("2. El"), "{text}");
+        let (_, text) = live_item(&screen("answer-streaming-after-tool.txt")).unwrap();
+        assert!(text.ends_with("15. El número"), "{text}");
     }
 
     /// A host in memory: nobody runs anything, and what the caller did shows
@@ -2789,7 +2854,7 @@ mod tests {
         assert_eq!(events.last().unwrap()["type"], "message_end");
 
         // A tool drawn before its record: live, then the call in its place.
-        show("● Miro los videos\n  uno por uno.\n\n▎ Bash ls");
+        show("● Miro los videos\n  uno por uno.\n\n▎  Bash ls");
         let mut out = Vec::new();
         follow.live(&mut out).unwrap();
         writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m7", "content": [{"type": "tool_use", "id": "t7", "name": "Bash", "input": {"command": "ls"}}]}})).unwrap();
