@@ -10,6 +10,7 @@ mod bridge;
 mod catalog;
 mod desktop;
 mod follow;
+mod follow_pi;
 mod map;
 mod models;
 mod permissions;
@@ -27,6 +28,7 @@ fn main() -> Result<()> {
     // A follow tab speaks for a pane that already runs Claude Code: nothing is
     // launched, the pane's transcript is read.
     match options.follow_pane {
+        Some(_) if options.follow_format.as_deref() == Some("pi") => follow_pi::run(options),
         Some(_) => follow::run(options),
         None => bridge::Bridge::run(options),
     }
