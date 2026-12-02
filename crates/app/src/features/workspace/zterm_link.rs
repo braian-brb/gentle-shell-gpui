@@ -76,7 +76,7 @@ impl Workspace {
         self.zterm_link.poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(250))
+                    .timer(Duration::from_millis(50))
                     .await;
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     if this.zterm_link.poll_once() {

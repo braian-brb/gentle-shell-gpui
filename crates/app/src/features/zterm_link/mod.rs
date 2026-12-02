@@ -180,6 +180,9 @@ impl Link {
 
         let events_host = host.clone();
         let events_tx = tx.clone();
+        // zanagsu: an event wakes the reader at once instead of at its next
+        // 100 ms look, so the rail follows zterm in well under 150 ms.
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel::<()>();
         let events_dirty = dirty.clone();
         std::thread::spawn(move || {
             // A host that goes away (or the session's socket) must not spin.
@@ -197,6 +200,7 @@ impl Link {
                 while let Some(event) = stream.next_event() {
                     let Ok(event) = event else { break };
                     events_dirty.store(true, Ordering::Relaxed);
+                    let _ = wake_tx.send(());
                     if let Some(state) = event.state()
                         && events_tx
                             .send(Msg::State(event.pane, state.to_string()))
@@ -216,7 +220,11 @@ impl Link {
             loop {
                 let wanted = dirty.swap(false, Ordering::Relaxed);
                 if !wanted && last.elapsed() < REREAD {
-                    std::thread::sleep(Duration::from_millis(100));
+                    if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
+                        wake_rx.recv_timeout(Duration::from_millis(100))
+                    {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                     continue;
                 }
                 last = Instant::now();
