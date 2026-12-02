@@ -192,8 +192,17 @@ impl Workspace {
     /// A workspace: its chip, a click goes there.
     fn rail_space(&self, space: &SpaceEntry, cx: &mut Context<Self>) -> Stateful<Div> {
         let index = space.index;
-        let tip = space.tooltip();
         let agents = self.rail_agents(index);
+        // The orchestrator: the first agent in tab order, else the first shell.
+        let lead = agents
+            .iter()
+            .position(|a| a.who != Who::Shell)
+            .or((!agents.is_empty()).then_some(0));
+        let tip: SharedString = match lead.map(|i| agents[i].who) {
+            Some(Who::Claude) => format!("{} · Claude", space.tooltip()).into(),
+            Some(Who::Pi) => format!("{} · Pi", space.tooltip()).into(),
+            _ => space.tooltip(),
+        };
         let st = heaviest(&agents);
         let urgent = agents
             .iter()
@@ -201,7 +210,7 @@ impl Workspace {
         let rest: Vec<Agent> = agents
             .iter()
             .enumerate()
-            .filter(|(i, _)| Some(*i) != urgent)
+            .filter(|(i, _)| Some(*i) != urgent && Some(*i) != lead)
             .map(|(_, a)| *a)
             .collect();
         let urgent = urgent.map(|i| agents[i]);
@@ -340,14 +349,31 @@ impl Workspace {
             .items_center()
             .justify_center()
             .font_family(ui::mono())
-            .text_size(ui::code_rems(13.))
             .text_color(number)
-            .when(space.current, |d| {
-                d.bg(ui::accent().opacity(0.28))
-                    .font_weight(FontWeight::BOLD)
-            })
+            .when(space.current, |d| d.bg(ui::accent().opacity(0.28)))
             .when(!space.current, |d| d.hover(|d| d.bg(ui::surface_hover())))
-            .child((index + 1).to_string())
+            // The orchestrator big in the middle, the number small in the
+            // corner; an empty workspace keeps its number in the middle.
+            .map(|d| match lead.map(|i| agents[i].who) {
+                Some(who) => d.child(kind_icon(who, who.color(), 14.)).child(
+                    div()
+                        .absolute()
+                        .top(r(3.))
+                        .left(r(3.))
+                        .text_size(r(9.))
+                        .line_height(r(9.))
+                        .font_weight(if space.current {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::SEMIBOLD
+                        })
+                        .child((index + 1).to_string()),
+                ),
+                None => d
+                    .text_size(ui::code_rems(13.))
+                    .when(space.current, |d| d.font_weight(FontWeight::BOLD))
+                    .child((index + 1).to_string()),
+            })
             .children(border)
             .children(hang)
             .children(bubble);

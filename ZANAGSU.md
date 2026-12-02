@@ -129,12 +129,14 @@ instead (`app_profile::PATCHED_BUILD`).
    (`session/view.rs`, `session/view/composer.rs`: `max_w_full` after
    upstream's 760 / 720 px).
 9. **zterm's rail** — with the flat frame and the tabs on top, a 48 px
-   column at the left: one 28 px chip per workspace with its number (a click
-   goes there, like Alt+U I O …), nothing else; the shown one's tabs are the
+   column at the left: one 28 px chip per workspace (a click goes there, like
+   Alt+U I O …), nothing else: its orchestrator (the first agent in tab
+   order, else its shell) as a big icon in the middle and its number small in
+   the top left corner, or just the number when it has no panes; the shown one's tabs are the
    strip on top. The chip's border is its panes' heaviest state (ask > error
    > working > done > idle: amber, red, the native running line, faint green,
    none); one that asks hangs as a bubble on its top right corner (its kind
-   icon and `?`), the rest as 11 px avatars on its bottom edge (Claude's
+   icon and `?`), the others as 11 px avatars on its bottom edge (Claude's
    asterisk, Pi's π, a shell's `>_`, ringed in their state's colour), three
    and a `+N`. The shown workspace stands out: a 3 px accent bar on the
    rail's edge, the chip tinted with the accent, its number bold and bright
