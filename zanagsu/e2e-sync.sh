@@ -252,6 +252,11 @@ got=$(typed_in E2E-MOVED)
 shot 6-space-move
 
 echo "== 7. a message typed in the desktop chat arrives to the zterm pane exactly once"
+# Show the agent's tab: its space (w1, now 2 after the move: Alt+I), its tab.
+key -M alt i -m alt
+key -M alt "$(z ls | jq -r --argjson p "$pa2" 'select(.pane == $p) | .tab')" -m alt
+ms=$(rwait "$pa2" "$LIMIT_MS" dump_shown) || fail "the desktop shows pane $(dump_shown), wanted the agent $pa2"
+sleep 1
 n=0
 until [ "$(attached "$pa2")" = no ]; do
     n=$((n + 1)); [ $n -gt 60 ] && fail "the agent pane $pa2 is still shown as a terminal, not its chat"
