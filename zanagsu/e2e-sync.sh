@@ -24,7 +24,7 @@ export XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" \
     XDG_CONFIG_HOME="$tmp/config" ZTERM_STATE_DIR="$tmp/agents" \
     ZTERM_CONFIG="$tmp/config/zterm/config.toml" ZTERM_BIN="$ZTERM" \
     GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" SHELL=/bin/sh \
-    GSG_LINK_DUMP="$tmp/link.json"
+    GSG_LINK_DUMP="$tmp/link.json" GSG_LINK_CMD="$tmp/link.cmd"
 mkdir -p "$XDG_RUNTIME_DIR/zterm" "$ZTERM_STATE_DIR" "$tmp/config/zterm" \
     "$tmp/config/gentle-shell-gpui" "$tmp/data" "$tmp/shots" "$tmp/w1" "$tmp/w2" "$tmp/w3"
 chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
@@ -282,4 +282,41 @@ cnt=$(z read "$pa2" 2>/dev/null | grep -c "^GOT E2E-ONCE-uno")
 sleep 1
 shot 4-message-once
 
-echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once"
+echo "== 8. a rename in zterm (space, tab) is the desktop rail's in <= ${LIMIT_MS} ms"
+dump_of() { jq -r --argjson p "$1" --arg k "$2" '.rows[] | select(.pane == $p) | .[$k] // "none"' "$tmp/link.json" 2>/dev/null; }
+ls_of() { z ls | jq -r --argjson p "$1" --arg k "$2" 'select(.pane == $p) | .[$k] // "none"'; }
+z space rename "$(space_of "$p1")" zt-uno >/dev/null || fail "zterm space rename failed"
+ms=$(rwait zt-uno "$LIMIT_MS" dump_of "$p1" space_name) || fail "the desktop says space $(dump_of "$p1" space_name) for $p1 ${ms} ms after zterm renamed it"
+echo "   space rename: ${ms} ms"
+z tab rename "$p1" zt-tab >/dev/null || fail "zterm tab rename failed"
+ms=$(rwait zt-tab "$LIMIT_MS" dump_of "$p1" name) || fail "the desktop names $p1 $(dump_of "$p1" name) ${ms} ms after zterm renamed its tab"
+echo "   tab rename: ${ms} ms"
+
+echo "== 9. a rename in the desktop (GSG_LINK_CMD, the rename UI's path) is zterm's in <= ${LIMIT_MS} ms"
+key -M alt u -m alt
+key -M alt 1 -m alt
+until_is "$p3" dump_shown || fail "Alt+U Alt+1 shows $(dump_shown), wanted $p3"
+echo "rename-space gs-space" >"$tmp/link.cmd"
+ms=$(rwait gs-space "$LIMIT_MS" ls_of "$p3" space_name) || fail "zterm says space $(ls_of "$p3" space_name) for $p3 ${ms} ms after the desktop renamed it"
+echo "   space rename: ${ms} ms"
+echo "rename-tab gs-tab" >"$tmp/link.cmd"
+ms=$(rwait gs-tab "$LIMIT_MS" ls_of "$p3" label) || fail "zterm labels $p3 $(ls_of "$p3" label) ${ms} ms after the desktop renamed its tab"
+echo "   tab rename: ${ms} ms"
+
+echo "== 10. Alt+2 in the desktop focuses that pane in zterm in <= ${LIMIT_MS} ms"
+focused() { z ls | jq -r 'select(.focused) | .pane'; }
+key -M alt i -m alt
+want=$(z ls | jq -s -r '[.[] | select(.space == 2 and .tab == 2)][0].pane')
+t0=$(date +%s%N)
+wtype -M alt 2 -m alt
+ms=$(rwait "$want" "$LIMIT_MS" focused) || fail "after Alt+2 zterm has pane $(focused) focused, wanted $want (${ms} ms)"
+echo "   zterm focus: $(( ($(date +%s%N) - t0) / 1000000 )) ms after keydown"
+z focus "$p1" >/dev/null
+ms=$(rwait "$p1" "$LIMIT_MS" dump_shown) || fail "after zterm focus $p1 the desktop shows $(dump_shown) (${ms} ms)"
+echo "   desktop follows zterm focus: ${ms} ms"
+sleep 1
+[ "$(focused)" = "$p1" ] || fail "focus bounced: zterm has $(focused) focused, wanted $p1"
+[ "$(dump_shown)" = "$p1" ] || fail "focus bounced: the desktop shows $(dump_shown), wanted $p1"
+shot 10-focus
+
+echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once, rename both ways, focus both ways"

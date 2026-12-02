@@ -323,6 +323,11 @@ impl Workspace {
     }
 
     pub(super) fn rename_workspace(&mut self, index: usize, name: String, cx: &mut Context<Self>) {
+        // zanagsu: the sidebar shows the host's spaces: the shown one is renamed there.
+        if self.zterm_mirror() && self.zterm_rename_space(&name) {
+            cx.notify();
+            return;
+        }
         let others = self
             .spaces
             .iter()

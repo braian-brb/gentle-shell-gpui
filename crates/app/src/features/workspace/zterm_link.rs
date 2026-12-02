@@ -84,8 +84,10 @@ impl Workspace {
                         this.zterm_unfollowed(window, cx);
                         this.zterm_autoopen(window, cx);
                         this.zterm_promote(window, cx);
+                        this.zterm_host_focus(window, cx);
                         cx.notify();
                     }
+                    this.zterm_commands(window, cx);
                     this.zterm_dump();
                 }) else {
                     break;
@@ -161,6 +163,76 @@ impl Workspace {
             let _ = std::fs::rename(&tmp, &path);
         }
         self.zterm_link.last_dump = Some(dump);
+    }
+
+    /// zanagsu: the pane on screen here, when it is one of the host's.
+    fn zterm_shown(&self) -> Option<u64> {
+        let focused = self.focused_pane()?;
+        self.zterm_link
+            .panes
+            .iter()
+            .chain(self.zterm_link.terminals.iter())
+            .find(|(_, pane)| **pane == focused)
+            .map(|(number, _)| *number)
+    }
+
+    /// zanagsu: the host focused a pane by itself (its window, `zterm
+    /// focus`): show it here too, unless it is on screen already.
+    fn zterm_host_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.zterm_link.host_focus.take() else {
+            return;
+        };
+        if self.zterm_shown() == Some(pane) {
+            return;
+        }
+        let Some(row) = self.zterm_link.rows().iter().find(|r| r.id == pane).cloned() else {
+            return;
+        };
+        self.zterm_link.followed(pane);
+        self.open_zterm_pane(&row, window, cx);
+    }
+
+    /// zanagsu: rename the space the rail shows in the host.
+    pub(in crate::features) fn zterm_rename_space(&mut self, name: &str) -> bool {
+        let Some(space) = self.zterm_link.current_space() else {
+            return false;
+        };
+        self.zterm_link.rename_space(space, name);
+        self.zterm_link.refresh_now();
+        true
+    }
+
+    /// zanagsu: rename the host's tab shown here (its pane's label).
+    pub(in crate::features) fn zterm_rename_tab(&mut self, name: &str) -> bool {
+        let Some(pane) = self.zterm_shown() else {
+            return false;
+        };
+        self.zterm_link.rename_tab(pane, name);
+        self.zterm_link.refresh_now();
+        true
+    }
+
+    /// zanagsu/e2e-sync.sh: with `GSG_LINK_CMD=<file>`, each line of that
+    /// file is run as the rename UI would (`rename-space NAME` for the space
+    /// the rail shows, `rename-tab NAME` for the tab on screen), then the
+    /// file is removed. A test hook: a headless run has no mouse for the menu.
+    fn zterm_commands(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = std::env::var_os("GSG_LINK_CMD") else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let _ = std::fs::remove_file(&path);
+        for line in text.lines() {
+            let (cmd, name) = line.split_once(' ').unwrap_or((line, ""));
+            match cmd {
+                "rename-space" => _ = self.zterm_rename_space(name),
+                "rename-tab" => _ = self.zterm_rename_tab(name),
+                _ => {}
+            }
+        }
+        cx.notify();
     }
 
     fn zterm_shown_tab(&self, space: u64) -> Option<u64> {
@@ -1007,6 +1079,8 @@ impl Workspace {
     /// an agent tab following it, every other pane as the terminal attached to it.
     fn open_zterm_pane(&mut self, row: &PaneInfo, window: &mut Window, cx: &mut Context<Self>) {
         self.zterm_link.select_space(row.space);
+        // zanagsu: zterm's window shows the same pane (without the keyboard).
+        self.zterm_link.focus(row.id);
         let cwd = PathBuf::from(&row.cwd);
         let cwd = if cwd.is_dir() { cwd } else { self.root() };
         if chat_ready(row) {

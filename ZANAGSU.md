@@ -339,7 +339,17 @@ instead (`app_profile::PATCHED_BUILD`).
    `create_tab(Some(N))` there, and a `×` on hover closes the tab with the
    host's `close` on each of its panes. Choosing another space in the rail
    changes the strip, and the same `list` and `events` keep both sides the
-   same; `Link::space_tabs` is the pick, with `selected`/`current_space`
+   same (a rename in zterm, `ev rename`, is re-read like any change). A
+   rename here goes to the host: the workspace rename (palette / inline
+   field) renames the space the rail shows (`zterm_rename_space`, the host's
+   `rename_space`), and `zterm_rename_tab` the tab on screen (`rename_tab`);
+   e2e-sync.sh drives both through `GSG_LINK_CMD=<file>` (`rename-space NAME`
+   / `rename-tab NAME` lines, a test hook). Focus goes both ways:
+   `open_zterm_pane` asks the host to `focus` the pane it shows (zterm moves
+   its window's view, never the keyboard), and a host `ev focus` (zterm's own
+   window, `zterm focus`) shows that pane here (`zterm_host_focus`); a focus
+   this desktop asked for in the last 2 s is not followed back, so nothing
+   bounces; `Link::space_tabs` is the pick, with `selected`/`current_space`
    saying whose tabs they are. While the host's
    session is there the navigator's search, activity row and new-agent tiles
    make no sense and are left out; without the host or without the session one

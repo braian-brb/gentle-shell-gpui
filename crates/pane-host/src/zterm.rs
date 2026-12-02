@@ -278,6 +278,21 @@ impl PaneHost for ZtermHost {
         let to = if by > 0 { "down" } else { "up" };
         self.output(&["space", "move", space.as_str(), to]).map(|_| ())
     }
+
+    fn rename_space(&self, space: u64, name: &str) -> Result<()> {
+        let space = space.to_string();
+        self.output(&["space", "rename", space.as_str(), name]).map(|_| ())
+    }
+
+    fn rename_tab(&self, pane: u64, name: &str) -> Result<()> {
+        let pane = pane.to_string();
+        self.output(&["tab", "rename", pane.as_str(), name]).map(|_| ())
+    }
+
+    fn focus(&self, pane: u64) -> Result<()> {
+        let pane = pane.to_string();
+        self.output(&["focus", pane.as_str()]).map(|_| ())
+    }
 }
 
 /// The zterm program: `$ZTERM_BIN`, else `~/.local/bin/zterm` (an app started

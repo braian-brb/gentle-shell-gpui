@@ -64,7 +64,7 @@ pub struct Ask {
 /// One line of [`PaneHost::events`].
 #[derive(Clone, Debug, Default)]
 pub struct PaneEvent {
-    /// `open`, `close`, `state`, `cwd` or `ready`.
+    /// `open`, `close`, `state`, `cwd`, `rename`, `focus` or `ready`.
     pub ev: String,
     pub pane: u64,
     /// Everything the event knows about the pane (state, agent, transcript).
@@ -158,6 +158,22 @@ pub trait PaneHost: Send + Sync {
     /// Move `space` one place down (`by` > 0) or up (`by` < 0).
     fn move_space(&self, _space: u64, _by: i64) -> Result<()> {
         Err(unsupported(self.kind(), "moving a space"))
+    }
+
+    /// Rename `space` (its number).
+    fn rename_space(&self, _space: u64, _name: &str) -> Result<()> {
+        Err(unsupported(self.kind(), "renaming a space"))
+    }
+
+    /// Rename the tab `pane` lives in (empty: back to the automatic name).
+    fn rename_tab(&self, _pane: u64, _name: &str) -> Result<()> {
+        Err(unsupported(self.kind(), "renaming a tab"))
+    }
+
+    /// Bring the host's own window to `pane`, without taking the keyboard
+    /// from whoever asks.
+    fn focus(&self, _pane: u64) -> Result<()> {
+        Err(unsupported(self.kind(), "focusing a pane"))
     }
 }
 
