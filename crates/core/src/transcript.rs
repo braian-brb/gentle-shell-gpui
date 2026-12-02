@@ -127,8 +127,9 @@ pub enum Item {
 pub fn step_open_by_default(item: &Item) -> Option<bool> {
     match item {
         Item::Tool { name, .. } if name == crate::genui::TOOL => None,
-        Item::Tool { status, images, .. } => {
-            Some(*status == ToolStatus::Failed || !images.is_empty())
+        Item::Tool { images, .. } => {
+            // zanagsu: a failed step folds too; its line says why.
+            Some(!images.is_empty())
         }
         Item::Custom { kind, .. } if kind == crate::genui::EVENT_MESSAGE => None,
         Item::Custom { .. } => Some(false),
@@ -1033,8 +1034,8 @@ mod tests {
         assert!(step_folded(&tool(ToolStatus::Done), false));
         assert!(!step_folded(&tool(ToolStatus::Done), true));
         // A failed step starts open; a click folds it.
-        assert!(!step_folded(&tool(ToolStatus::Failed), false));
-        assert!(step_folded(&tool(ToolStatus::Failed), true));
+        assert!(step_folded(&tool(ToolStatus::Failed), false));
+        assert!(!step_folded(&tool(ToolStatus::Failed), true));
         // A helper card folds like a finished step.
         let helper = Item::Custom {
             kind: "gentle-agents.result".into(),
@@ -1072,7 +1073,7 @@ mod tests {
         );
         assert_eq!(step_open_by_default(&tool(ToolStatus::Done)), Some(false));
         // A failed one starts open, so you see why it broke.
-        assert_eq!(step_open_by_default(&tool(ToolStatus::Failed)), Some(true));
+        assert_eq!(step_open_by_default(&tool(ToolStatus::Failed)), Some(false));
         // Helper cards fold; what you ran yourself keeps its output, and
         // the generative-UI cards stay as their own live views.
         assert_eq!(

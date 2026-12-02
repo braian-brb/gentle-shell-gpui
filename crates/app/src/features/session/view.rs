@@ -1882,7 +1882,7 @@ impl SessionView {
                 },
             )
             .children(media_row(cx))
-            .child(status_footer(spec.status, duration))
+            .child(status_footer(spec.status, spec.reason.clone(), duration))
             .into_any_element()
     }
 
@@ -2011,6 +2011,24 @@ impl SessionView {
                     .text_color(subject_color)
                     .child(spec.subject.clone()),
             )
+            // zanagsu: a folded failed step says why, in red, after the subject.
+            .when(matches!(style, StepRowStyle::Quiet), |this| {
+                this.when_some(spec.reason.clone(), |this, reason| {
+                    this.child(
+                        div()
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .max_w(rems(320. / 16.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .font_family(ui::mono())
+                            .text_size(ui::code_rems(12.))
+                            .text_color(ui::danger())
+                            .child(reason),
+                    )
+                })
+            })
             .when_some(spec.added, |this, n| {
                 this.child(
                     div()
@@ -2987,6 +3005,8 @@ struct CardSpec {
     /// Output is the point of the tool (commands): show it without a click.
     always_output: bool,
     status: ToolStatus,
+    /// zanagsu: a failed step's why, in one short line ([`failure_reason`]).
+    reason: Option<SharedString>,
     /// The code well's and the output's lines as drawn.
     input_rows: BodyLines,
     output_rows: BodyLines,
@@ -3145,6 +3165,7 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
     let (input, output) = card_texts(item);
     let (input_lines, output_lines) = (input.map(|(text, _)| line_count(text)), line_count(output));
     let has_output = !output.trim().is_empty();
+    let reason = failure_reason(output).map(SharedString::from);
     match item {
         Item::Tool {
             name,
@@ -3215,6 +3236,7 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
                 has_output,
                 always_output: command_like,
                 status: *status,
+                reason: (*status == ToolStatus::Failed).then_some(reason).flatten(),
                 input_rows: BodyLines::default(),
                 output_rows: BodyLines::default(),
             })
@@ -3240,6 +3262,7 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
                 (false, Some(0)) => ToolStatus::Done,
                 _ => ToolStatus::Failed,
             },
+            reason: (!running && *exit_code != Some(0)).then_some(reason).flatten(),
             input_rows: BodyLines::default(),
             output_rows: BodyLines::default(),
         }),
@@ -3506,8 +3529,30 @@ fn clock(elapsed: Duration) -> String {
     }
 }
 
+/// zanagsu: why a step failed, in one short line: the first line that reads
+/// like an error (`fatal:`, `error`, `denied`, `not found`…), or else the
+/// last non-empty line of its output.
+fn failure_reason(output: &str) -> Option<String> {
+    const MARKS: [&str; 12] = [
+        "fatal", "error", "denied", "not found", "no such", "not permitted", "cannot",
+        "can't", "failed", "panicked", "exit code", "invalid",
+    ];
+    let lines = || output.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = lines()
+        .find(|l| {
+            let low = l.to_lowercase();
+            MARKS.iter().any(|m| low.contains(m))
+        })
+        .or_else(|| lines().last())?;
+    Some(gentle_core::text::first_line(line, 90))
+}
+
 /// A tool card's last line: how it ended, or "Running" while it runs.
-fn status_footer(status: ToolStatus, duration: Option<Duration>) -> Div {
+fn status_footer(
+    status: ToolStatus,
+    reason: Option<SharedString>,
+    duration: Option<Duration>,
+) -> Div {
     let (icon, label, color) = match status {
         ToolStatus::Running => (None, "Running", ui::info()),
         ToolStatus::Done => (Some(IconName::Check), "Done", ui::success()),
@@ -3520,7 +3565,21 @@ fn status_footer(status: ToolStatus, duration: Option<Duration>) -> Div {
         .text_size(rems(12. / 16.))
         .text_color(color)
         .when_some(icon, |this, icon| this.child(Icon::new(icon).xsmall()))
-        .child(label)
+        .child(div().flex_shrink_0().child(label))
+        .when_some(reason, |this, reason| {
+            this.child(
+                div()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .font_family(ui::mono())
+                    .text_size(ui::code_rems(11.))
+                    .text_color(ui::muted())
+                    .child(reason),
+            )
+        })
         .when_some(duration, |this, d| {
             this.child(
                 div()
