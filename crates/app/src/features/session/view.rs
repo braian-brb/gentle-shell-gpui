@@ -3055,6 +3055,21 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
                 n if n.starts_with("subagent") => arg("agent").map(|a| a.to_string().into()),
                 _ => None,
             };
+            // zanagsu: a Claude Code command left running or run outside its
+            // sandbox says so in the chip.
+            let flags: Vec<&str> = [
+                ("run_in_background", "background"),
+                ("dangerouslyDisableSandbox", "no sandbox"),
+            ]
+            .into_iter()
+            .filter(|(key, _)| args[*key] == true)
+            .map(|(_, label)| label)
+            .collect();
+            let chip = match (chip, flags.is_empty()) {
+                (chip, true) => chip,
+                (Some(chip), false) => Some(format!("{chip} · {}", flags.join(" · ")).into()),
+                (None, false) => Some(flags.join(" · ").into()),
+            };
             let title = match arg("description") {
                 Some(description) if command_like => gentle_core::text::first_line(description, 80),
                 _ => summary.title,

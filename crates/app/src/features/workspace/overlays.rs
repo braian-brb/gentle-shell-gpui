@@ -1111,7 +1111,7 @@ impl Workspace {
             );
             return;
         };
-        self.push_pane_tab(pane, window, cx);
+        self.push_pane_tab(pane, true, window, cx);
         let terminal = self.panes.get(&pane).and_then(|p| {
             p.item
                 .view
@@ -1241,7 +1241,7 @@ mod tests {
         let space = Space::new("A".into(), root.clone());
         with_workspace(cx, vec![space], 0, move |ws, window, cx| {
             let first = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
-            ws.push_pane_tab(first, window, cx);
+            ws.push_pane_tab(first, true, window, cx);
             let shown = ws.active_session().unwrap();
             let conversation = shown.read(cx).conversation();
 

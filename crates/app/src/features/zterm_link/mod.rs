@@ -110,6 +110,9 @@ pub struct Link {
     /// The panes whose terminal the person asked for over their chat (⌘⇧U):
     /// kept as terminals when their agent is there.
     pub manual: std::collections::HashSet<u64>,
+    /// Follow tabs the person closed here: their panes are not opened again
+    /// by themselves (zanagsu/e2e-sync.sh: a tab zterm made by itself opens).
+    pub dismissed: std::collections::HashSet<u64>,
     /// The spaces the rail shows open; the first one opens by itself.
     pub open: std::collections::HashSet<u64>,
     /// The space the rail last chose: whose tabs the top strip shows.
