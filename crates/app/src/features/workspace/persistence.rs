@@ -153,7 +153,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn save_now(&mut self, cx: &App) {
+    pub(crate) fn save_now(&mut self, cx: &App) {
         self.save_task = None;
         if let Err(err) = workspaces::save(&self.snapshot(cx)) {
             eprintln!("gentle-shell-gpui: could not save workspaces: {err}");

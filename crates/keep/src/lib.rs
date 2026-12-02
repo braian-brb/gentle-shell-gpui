@@ -35,7 +35,8 @@ fn slots() -> &'static Mutex<HashMap<String, Box<dyn Any + Send>>> {
 
 /// Park `value` under `key`, replacing (and dropping) what was there.
 pub fn park<T: Any + Send>(key: impl Into<String>, value: T) {
-    slots().lock().unwrap().insert(key.into(), Box::new(value));
+    let old = slots().lock().unwrap().insert(key.into(), Box::new(value));
+    old.iter().for_each(|v| end(v.as_ref()));
 }
 
 /// Take back what was parked under `key`, if it is a `T`. A value of another
@@ -50,5 +51,13 @@ pub fn take<T: Any + Send>(key: &str) -> Option<T> {
 
 /// Drop everything still parked (nobody claimed it after a reload).
 pub fn clear() {
-    slots().lock().unwrap().clear();
+    let all: Vec<_> = slots().lock().unwrap().drain().collect();
+    all.iter().for_each(|(_, v)| end(v.as_ref()));
+}
+
+/// Dropping a parked terminal does not wake its pty thread: tell it to stop.
+fn end(value: &(dyn Any + Send)) {
+    if let Some(live) = value.downcast_ref::<term::Live>() {
+        live.shutdown();
+    }
 }

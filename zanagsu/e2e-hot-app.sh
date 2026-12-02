@@ -49,8 +49,17 @@ pids="$pids $!"
 
 win() { swaymsg -t get_tree | jq -c '[.. | objects | select(.pid? and .pid > 0)] | map({id, pid, name})'; }
 mkdir -p "$tmp/home" "$tmp/data" "$tmp/folder"
+# A saved layout with one terminal; its "shell" (only the one on a tty) is
+# `sleep 613`, so its pid tells whether the reload kept the terminal alive.
+printf '#!/bin/sh\n[ -t 0 ] && exec sleep 613\nexec /bin/sh "$@"\n' >"$tmp/sh613"
+chmod +x "$tmp/sh613"
+state=$(jq -n --arg d "$tmp/folder" '{version: 1, current: 0, tabs_sidebar_width: 220, workspaces: [{name: "e2e", root: $d, active_tab: 0, tabs: [{layout: {leaf: {kind: "terminal", cwd: $d}}}]}]}')
+mkdir -p "$tmp/data/gentle-shell-gpui"
+echo "$state" >"$tmp/data/workspaces.json"
+echo "$state" >"$tmp/data/gentle-shell-gpui/workspaces.json"
+sleeper() { pgrep -f "^sleep 613\$" | head -n1; }
 RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
-    HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
+    HOME="$tmp/home" SHELL="$tmp/sh613" XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
     GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" GENTLE_HOT_FOLDER="$tmp/folder" \
     sh "$here/zanagsu/hot-app.sh" run >"$tmp/base.log" 2>&1 &
 base=$!
@@ -62,6 +71,13 @@ until [ "$(win | jq -r '.[0].name // empty')" = "hot-app v1" ]; do
 done
 sleep 1
 before=$(win)
+n=0
+until [ "$(sleeper)" ]; do
+    n=$((n + 1)); [ $n -gt 300 ] && fail "no terminal running sleep 613 in 30 s"
+    sleep 0.1
+done
+term_before=$(sleeper)
+echo "terminal process before: $term_before"
 echo "before: $before (hot-app-base pid $base)"
 grim "$tmp/shots/1.png"
 
@@ -79,6 +95,10 @@ echo "after:  $after (swap seen $(awk -v a="$(date +%s.%N)" -v b="$t0" 'BEGIN{pr
 grim "$tmp/shots/2.png"
 
 kill -0 "$base" 2>/dev/null || fail "hot-app-base died"
+sleep 2
+term_after=$(sleeper)
+echo "terminal process after:  $term_after"
+[ "$term_after" = "$term_before" ] || fail "the terminal did not survive (sleep 613: $term_before -> $term_after)"
 [ "$(echo "$before" | jq length)" = 1 ] && [ "$(echo "$after" | jq length)" = 1 ] || fail "not exactly one window"
 [ "$(echo "$before" | jq '.[0].id')" = "$(echo "$after" | jq '.[0].id')" ] || fail "window id changed"
 [ "$(echo "$after" | jq '.[0].pid')" = "$base" ] || fail "window pid is not hot-app-base's"
@@ -90,4 +110,4 @@ echo "window events: new=$news close=$closes"
 grep 'hot-app-base:' "$tmp/base.log" | sed 's/^/base| /'
 
 echo "app builds still mapped: $(grep 'hot-app-' "/proc/$base/maps" | awk '{print $6}' | sort -u | wc -l)"
-echo "PASS: same pid ($base), same window id ($(echo "$after" | jq '.[0].id')), title and pixels changed"
+echo "PASS: same pid ($base), same window id ($(echo "$after" | jq ".[0].id")), same terminal process ($term_before), title and pixels changed"

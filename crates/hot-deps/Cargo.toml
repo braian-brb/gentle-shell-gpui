@@ -14,3 +14,8 @@ crate-type = ["dylib"]
 [dependencies]
 gpui-kit = { version = "0.9.0", features = ["syntect"] }
 libloading = "0.8"
+# What outlives a reload (one registry per process, never one per app build).
+gentle-keep = { path = "../keep" }
+# The agents' backend: parked agents carry its types and its statics (login
+# PATH, extensions, system prompt) are set once per process.
+pi-rpc = { path = "../pi-rpc" }

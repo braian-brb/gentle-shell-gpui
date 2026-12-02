@@ -108,7 +108,11 @@ fn pane_mode_bindings() -> Vec<KeyBinding> {
 /// zanagsu: what every UI load does (once per process in the normal app, on
 /// every reload under the hot base): globals, keys, actions and menus.
 fn init_ui(cx: &mut App) -> Vec<String> {
-        gpui_kit::init(cx);
+        // zanagsu: the Kit is in the hot mode's stable part: a reload must not
+        // register its actions twice (GENTLE_HOT_PREPARED: set after the first mount).
+        if std::env::var_os("GENTLE_HOT_PREPARED").is_none() {
+            gpui_kit::init(cx);
+        }
         Theme::change(ThemeMode::Dark, None, cx);
         themes::init(cx);
         crate::features::browser::init(cx);
@@ -141,14 +145,18 @@ fn init_ui(cx: &mut App) -> Vec<String> {
 pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
     // Once per process: each build has its own -C metadata, so its statics
     // start fresh; the environment is the process's own.
-    if std::env::var_os("GENTLE_HOT_PREPARED").is_none() {
+    let first = std::env::var_os("GENTLE_HOT_PREPARED").is_none();
+    if first {
         crate::prepare_process();
-        // SAFETY: on the main thread, before the workspace starts any thread.
-        unsafe { std::env::set_var("GENTLE_HOT_PREPARED", "1") };
     }
     // Per mount: only the new build's keys fire (old on_action stay registered).
     cx.clear_key_bindings();
     let key_messages = init_ui(cx);
+    if first {
+        // SAFETY: on the main thread, once; nothing else reads it (GPUI threads
+        // already run, a known and accepted risk of the dev-only hot mode).
+        unsafe { std::env::set_var("GENTLE_HOT_PREPARED", "1") };
+    }
     integration::register(cx);
     let folder = std::env::var_os("GENTLE_HOT_FOLDER").map(PathBuf::from);
     let workspace = cx.new(|cx| Workspace::new(folder, None, None, window, cx));
@@ -156,6 +164,7 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
     workspace.update(cx, |_, cx| {
         cx.defer_in(window, move |w, window, cx| w.report_keymap(&key_messages, window, cx))
     });
+    MOUNTED.with(|m| *m.borrow_mut() = Some(workspace.downgrade()));
     let view = workspace.clone();
     window.replace_root(cx, |window, cx| gpui_kit::base::Root::new(view, window, cx));
     // The e2e test (zanagsu/e2e-hot-app.sh) rebuilds with another mark.
@@ -164,6 +173,30 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
     }
     workspace.into()
 }
+
+// zanagsu: this build's workspace, for `gentle_hot_unmount` (each build
+// has its own statics, so the old build still finds its own).
+#[cfg(feature = "hot")]
+thread_local! {
+    static MOUNTED: std::cell::RefCell<Option<WeakEntity<Workspace>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// zanagsu: called by the hot base on the OLD build right before a reload
+/// drops its root: saves the layout (with the terminals' keep keys) that the
+/// new build restores.
+#[cfg(feature = "hot")]
+#[unsafe(no_mangle)]
+pub fn gentle_hot_unmount(cx: &mut App) {
+    if let Some(workspace) = MOUNTED.with(|m| m.borrow_mut().take()).and_then(|w| w.upgrade()) {
+        workspace.update(cx, |w, cx| w.save_now(cx));
+    }
+}
+
+/// zanagsu: the fingerprint of the stable part this build links (read by the
+/// base before running any code of this build).
+#[cfg(feature = "hot")]
+#[unsafe(no_mangle)]
+pub static HOT_UI_BASE_ID: [u8; 16] = hot_deps::base_id();
 
 /// zanagsu: the app's assets for the hot base's `application()`.
 #[cfg(feature = "hot")]

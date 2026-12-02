@@ -3568,8 +3568,10 @@ dependencies = [
 name = "hot-deps"
 version = "0.1.30"
 dependencies = [
+ "gentle-keep",
  "gpui-kit",
  "libloading",
+ "pi-rpc",
 ]
 
 [[package]]
