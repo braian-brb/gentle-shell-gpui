@@ -27,6 +27,7 @@ mod lifecycle;
 mod reads;
 mod rpc;
 mod state;
+mod subagent_chat; // zanagsu: a helper's thread as its own tab
 mod submit;
 mod view;
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub(crate) use reads::READ_DECIDE_WAIT;
 pub(crate) use state::desktop::reads::{
     ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket,
 };
+pub(crate) use subagent_chat::SubagentChatView;
 
 actions!(session, [Abort, Stop, ToggleAgents]);
 
@@ -88,6 +90,14 @@ pub enum SessionEvent {
     /// activity in the docked Agents panel when it is open, else in the
     /// Agents window ([`SessionView::show_agent_activity`]).
     OpenAgentActivity(String),
+    /// zanagsu: show a helper's thread as its own tab: the pane host's pane
+    /// it runs in (a pane whose parent is the pane this tab follows), else a
+    /// read-only chat tab of this agent's.
+    OpenHelperPane {
+        helper: String,
+        /// The pane host's pane number this agent tab follows.
+        pane: Option<u64>,
+    },
     /// A Gentle Shell command whose UI is terminal-only was run (typed or
     /// from the palette): open the app's own screen for it instead.
     OpenScreen(gentle_core::commands::Screen),

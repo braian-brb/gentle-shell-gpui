@@ -119,9 +119,10 @@ impl Agent {
     fn value(&self) -> Value {
         let mut usage = json!({"total": self.total_tokens, "cost": 0.0});
         if !self.usage.is_empty() {
-            let (input, output, cache) = self.usage.values().fold((0, 0, 0), |sum, u| {
-                (sum.0 + u.0, sum.1 + u.1, sum.2 + u.2)
-            });
+            let (input, output, cache) = self
+                .usage
+                .values()
+                .fold((0, 0, 0), |sum, u| (sum.0 + u.0, sum.1 + u.1, sum.2 + u.2));
             usage = json!({
                 "total": input + output + cache,
                 "cost": 0.0,
@@ -189,7 +190,10 @@ fn iso_ms(text: &str) -> Option<u64> {
     let (y, m, d) = (date.next()??, date.next()??, date.next()??);
     let time = time.trim_end_matches('Z');
     let mut parts = time.splitn(3, ':');
-    let (h, min) = (parts.next()?.parse::<i64>().ok()?, parts.next()?.parse::<i64>().ok()?);
+    let (h, min) = (
+        parts.next()?.parse::<i64>().ok()?,
+        parts.next()?.parse::<i64>().ok()?,
+    );
     let secs: f64 = parts.next()?.parse().ok()?;
     // Days from the civil date (Howard Hinnant's algorithm).
     let y = if m <= 2 { y - 1 } else { y };
@@ -255,25 +259,26 @@ impl Desktop {
             .and_then(|task| self.task_of_tool.get(task).cloned())
             .and_then(|id| self.agents.get_mut(&id))
             .is_some_and(|agent| agent.track(record));
-        tracked | match record["type"].as_str() {
-            Some("system") => self.system(record),
-            Some("assistant") => self.assistant(record),
-            Some("user") => self.result(record),
-            // The turn closed around these: nothing is still writing.
-            Some("result") => {
-                let mut changed = false;
-                for job in self.jobs.values_mut() {
-                    if job.status == "running" {
-                        let now = now();
-                        job.status = "done".to_string();
-                        job.ended_at = Some(now);
-                        changed = true;
+        tracked
+            | match record["type"].as_str() {
+                Some("system") => self.system(record),
+                Some("assistant") => self.assistant(record),
+                Some("user") => self.result(record),
+                // The turn closed around these: nothing is still writing.
+                Some("result") => {
+                    let mut changed = false;
+                    for job in self.jobs.values_mut() {
+                        if job.status == "running" {
+                            let now = now();
+                            job.status = "done".to_string();
+                            job.ended_at = Some(now);
+                            changed = true;
+                        }
                     }
+                    changed
                 }
-                changed
+                _ => false,
             }
-            _ => false,
-        }
     }
 
     fn system(&mut self, record: &Value) -> bool {
@@ -325,13 +330,18 @@ impl Desktop {
                         if !tool_use_id.is_empty() {
                             self.job_of_tool.insert(tool_use_id.to_string(), id.clone());
                         }
+                        // zanagsu: the start the record names when it carries
+                        // one, so a job the tab opens late shows its real span.
                         self.jobs.insert(
                             id.clone(),
                             Job {
                                 id: id.clone(),
                                 label: description.to_string(),
                                 status: "running".to_string(),
-                                started_at: now(),
+                                started_at: record["timestamp"]
+                                    .as_str()
+                                    .and_then(iso_ms)
+                                    .unwrap_or_else(now),
                                 ended_at: None,
                                 exit_code: None,
                                 output_file: None,
@@ -345,11 +355,17 @@ impl Desktop {
             }
             Some("task_updated") => {
                 let status = record["patch"]["status"].as_str().unwrap_or_default();
-                let end_time = record["patch"]["end_time"].as_u64();
+                // zanagsu: the end the record names when it carries one (the
+                // record's own timestamp first, then the patch), in Unix ms
+                // like every other end here.
+                let ended = record["timestamp"]
+                    .as_str()
+                    .and_then(iso_ms)
+                    .or_else(|| record["patch"]["end_time"].as_u64());
                 self.close(
                     record["task_id"].as_str().unwrap_or_default(),
                     status,
-                    end_time,
+                    ended,
                 )
             }
             Some("task_notification") => {
@@ -357,6 +373,8 @@ impl Desktop {
                 let id = record["task_id"].as_str().unwrap_or_default();
                 let file = record["output_file"].as_str().map(str::to_string);
                 let summary = record["summary"].as_str().unwrap_or_default();
+                // zanagsu: the notification's own timestamp is the job's end.
+                let ended = record["timestamp"].as_str().and_then(iso_ms);
                 if let Some(job) = self.jobs.get_mut(id) {
                     if let Some(file) = file {
                         job.output_file = Some(file);
@@ -371,21 +389,22 @@ impl Desktop {
                 {
                     agent.total_tokens = usage;
                 }
-                self.close(id, status, None)
+                self.close(id, status, ended)
             }
             _ => false,
         }
     }
 
     /// Move a task to its reported status; `true` when it moved.
-    fn close(&mut self, id: &str, status: &str, end_time_ms: Option<u64>) -> bool {
+    /// `ended`: the end's Unix ms, when the closing record names one.
+    fn close(&mut self, id: &str, status: &str, ended: Option<u64>) -> bool {
         let status = match status {
             "completed" => "done",
             "failed" | "error" => "failed",
             "killed" | "cancelled" | "canceled" | "stopped" => "cancelled",
             _ => return false,
         };
-        let ended_at = end_time_ms.map(|ms| ms / 1000).or_else(|| Some(now()));
+        let ended_at = ended.or_else(|| Some(now()));
         let agent_id = self
             .task_of_tool
             .get(id)
@@ -579,7 +598,11 @@ impl Desktop {
 
     /// zanagsu: the running ones first, each group in start order.
     fn ordered_agents(&self) -> Vec<Value> {
-        let mut agents: Vec<&Agent> = self.order.iter().filter_map(|id| self.agents.get(id)).collect();
+        let mut agents: Vec<&Agent> = self
+            .order
+            .iter()
+            .filter_map(|id| self.agents.get(id))
+            .collect();
         agents.sort_by_key(|agent| agent.status != "running");
         agents.into_iter().map(Agent::value).collect()
     }
@@ -719,10 +742,12 @@ fn strip_control(text: &str) -> String {
     out
 }
 
+/// zanagsu: now as Unix ms, the same unit the recorded timestamps use: a job's
+/// start and end go together into the duration the app shows.
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
+        .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or(0)
 }
 

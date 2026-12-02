@@ -67,6 +67,9 @@ pub enum PaneKind {
     Canvas,
     /// Gentle Tower ([`crate::features::tower::TowerView`]).
     Tower,
+    /// zanagsu: a subagent's thread, read-only (a helper chat of an agent
+    /// tab). Opened by the Agents window's "Open in tab", never saved.
+    SubagentChat,
 }
 
 impl PaneKind {
@@ -78,6 +81,7 @@ impl PaneKind {
             PaneKind::History => IconName::GitGraph,
             PaneKind::Canvas => IconName::PenTool,
             PaneKind::Tower => IconName::Building2,
+            PaneKind::SubagentChat => IconName::MessageSquare,
         }
     }
 }

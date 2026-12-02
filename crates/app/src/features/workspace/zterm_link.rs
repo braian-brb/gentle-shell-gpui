@@ -30,7 +30,11 @@ fn state_color(state: Option<&str>) -> Hsla {
 /// the spinner while it works, the amber dot while it asks.
 fn state_slot(row: &PaneInfo, reduce_motion: bool) -> Option<Div> {
     let state = row.state.as_deref();
-    sidebars::expanded_agent_status(state == Some("working"), state == Some("ask"), reduce_motion)
+    sidebars::expanded_agent_status(
+        state == Some("working"),
+        state == Some("ask"),
+        reduce_motion,
+    )
 }
 
 /// Whether any of `rows` is working and any asks, over all its panes.
@@ -1101,4 +1105,16 @@ impl Workspace {
         self.zterm_link.refresh_now();
         cx.notify();
     }
+}
+
+/// zanagsu: a subagent's thread as its own tab: the pane host's pane it runs
+/// in (a pane whose `parent` is the pane this agent tab follows), else a new
+/// read-only chat pane of the agent tab that asked for it (see `panes.rs`).
+pub(super) fn open_zterm_pane_of(
+    this: &mut Workspace,
+    row: &PaneInfo,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    this.open_zterm_pane(row, window, cx)
 }

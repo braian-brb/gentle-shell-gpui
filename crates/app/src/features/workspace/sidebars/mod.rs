@@ -65,7 +65,11 @@ impl TabEntry {
 
 /// Keep the loading indicator in the same slot as the attention dot.
 /// No perimeter animation in expanded rows.
-pub(super) fn expanded_agent_status(running: bool, needs_you: bool, reduce_motion: bool) -> Option<Div> {
+pub(super) fn expanded_agent_status(
+    running: bool,
+    needs_you: bool,
+    reduce_motion: bool,
+) -> Option<Div> {
     if !running && !needs_you {
         return None;
     }
@@ -145,6 +149,7 @@ pub(super) fn saved_title(pane: &SavedPane) -> SharedString {
         PaneKind::History => "Git",
         PaneKind::Canvas => "Canvas",
         PaneKind::Tower => "Tower",
+        PaneKind::SubagentChat => "Subagent",
     };
     format!("{kind} · {}", name(&pane.cwd)).into()
 }

@@ -31,6 +31,10 @@ use gentle_core::transcript::format_tokens;
 /// How often the job output on screen is read again while the job runs.
 const JOB_OUTPUT_POLL: Duration = Duration::from_secs(1);
 
+/// A chat tab claims the thread on screen every second: a claim older than
+/// this belongs to a tab that closed, and the Agents window has it again.
+const CHAT_TAB_CLAIM: Duration = Duration::from_secs(3);
+
 /// The block index the Activity thread's answers take in the session's
 /// Markdown caches (segment plans, open code cards), whose keys are the
 /// transcript's `(item, block)` otherwise: no transcript block reaches it.
@@ -249,6 +253,10 @@ pub struct AgentsPanel {
     pub filter: AgentsFilter,
     pub selected: Option<String>,
     pub expanded_tools: std::collections::HashSet<(String, usize)>,
+    /// zanagsu: the helper whose thread a chat tab of the desktop shows
+    /// ([`SessionView::chat_tab_element`]); it owns the thread on screen
+    /// while a tab keeps claiming it (see [`CHAT_TAB_CLAIM`]).
+    pub chat_tab: Option<(String, Instant)>,
     /// The Markdown of the thread on screen (drawn from `&self`).
     pub(super) thread_markdown: RefCell<ThreadMarkdown>,
     /// zanagsu: the scroll of the thread drawn as a chat (the window's
@@ -636,11 +644,9 @@ impl SessionView {
                 .iter()
                 .map(|helper| {
                     let (model, cost, tokens) = match helper {
-                        Helper::Structured(agent, _) => (
-                            agent.model.clone(),
-                            helper.cost(),
-                            Some(agent.usage.total),
-                        ),
+                        Helper::Structured(agent, _) => {
+                            (agent.model.clone(), helper.cost(), Some(agent.usage.total))
+                        }
                         Helper::Legacy(_) => (None, None, None),
                     };
                     json!({
@@ -837,6 +843,74 @@ impl SessionView {
         cx.notify();
     }
 
+    /// zanagsu: show helper `id`'s thread as its own tab: the window opens the
+    /// pane host's pane it runs in, else a read-only chat tab.
+    pub(super) fn open_helper_tab(&mut self, id: String, cx: &mut Context<Self>) {
+        cx.emit(super::SessionEvent::OpenHelperPane {
+            helper: id,
+            pane: self.zterm_follow().map(|follow| follow.pane),
+        });
+    }
+
+    /// zanagsu: the helper whose thread a chat tab of the desktop shows: it
+    /// claims it every second, so the last claim that still holds is it.
+    pub(super) fn set_chat_tab_helper(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let claimed = self
+            .agents_panel
+            .chat_tab
+            .as_ref()
+            .map(|(shown, _)| shown.as_str())
+            == id.as_deref();
+        if claimed {
+            // The same tab drawing again: only its claim is renewed.
+            let stale = self
+                .agents_panel
+                .chat_tab
+                .as_ref()
+                .is_some_and(|(_, claim)| claim.elapsed() >= CHAT_TAB_CLAIM);
+            if let Some((_, claim)) = self.agents_panel.chat_tab.as_mut() {
+                *claim = Instant::now();
+            }
+            if stale {
+                self.sync_subagent_thread(cx);
+            }
+            return;
+        }
+        self.agents_panel.chat_tab = id.map(|id| (id, Instant::now()));
+        self.sync_subagent_thread(cx);
+        cx.notify();
+    }
+
+    /// zanagsu: the helper a live chat tab shows; `None` when no tab claims
+    /// the thread on screen any more.
+    fn chat_tab_helper(&self) -> Option<&str> {
+        self.agents_panel
+            .chat_tab
+            .as_ref()
+            .filter(|(_, claim)| claim.elapsed() < CHAT_TAB_CLAIM)
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// zanagsu: helper `id`'s thread, drawn as the Agents window's Chat tab
+    /// draws it (`render_helper_activity`), for its own tab.
+    pub(super) fn chat_tab_element(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        match self.helpers().into_iter().find(|helper| helper.id() == id) {
+            Some(helper) => self.render_helper_activity(helper, true, cx),
+            None => empty_state(IconName::MessageSquare, "This helper is gone."),
+        }
+    }
+
+    /// zanagsu: how much the watched thread of helper `id` holds, for a chat
+    /// tab's scroll: 0 while another thread (or none) is watched.
+    pub(super) fn chat_tab_len(&self, id: &str) -> usize {
+        self.desktop
+            .output()
+            .thread()
+            .filter(|watch| watch.id == id)
+            .and_then(|watch| watch.thread.as_ref())
+            .map_or(0, |thread| thread.dropped as usize + thread.items.len())
+    }
+
     /// Whether the Agents window or the docked panel shows this session.
     fn agents_shown(&self) -> bool {
         self.agents_panel.open || self.agents_dock.open
@@ -956,9 +1030,14 @@ impl SessionView {
         self.helpers().into_iter().find(|helper| helper.id() == id)
     }
 
-    /// The helper whose activity is on screen: the Agents window's on its
-    /// Activity tab, else the docked panel's.
+    /// The helper whose activity is on screen: a chat tab's while one shows
+    /// it, else the Agents window's on its Activity tab, else the docked
+    /// panel's.
     fn shown_thread_helper(&self) -> Option<Helper<'_>> {
+        if let Some(id) = self.chat_tab_helper() {
+            // Gone: nothing is watched.
+            return self.helpers().into_iter().find(|helper| helper.id() == id);
+        }
         if self.agents_window_on_activity() {
             self.selected_helper()
         } else if self.agents_dock.open {
@@ -1009,21 +1088,29 @@ impl SessionView {
     /// Code's subagent id is its `Agent` call's id).
     fn helper_prompt(&self, helper: Helper) -> Option<String> {
         if let Helper::Legacy(task) | Helper::Structured(_, Some(task)) = helper
-            && let Some(prompt) = task.summary.prompt.as_deref().filter(|p| !p.trim().is_empty())
+            && let Some(prompt) = task
+                .summary
+                .prompt
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
         {
             return Some(prompt.to_string());
         }
         let id = helper.id();
-        self.transcript.items.iter().rev().find_map(|item| match item {
-            gentle_core::transcript::Item::Tool { call_id, args, .. } if call_id == id => {
-                ["prompt", "task", "description"]
-                    .iter()
-                    .find_map(|key| args[*key].as_str())
-                    .filter(|p| !p.trim().is_empty())
-                    .map(str::to_string)
-            }
-            _ => None,
-        })
+        self.transcript
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                gentle_core::transcript::Item::Tool { call_id, args, .. } if call_id == id => {
+                    ["prompt", "task", "description"]
+                        .iter()
+                        .find_map(|key| args[*key].as_str())
+                        .filter(|p| !p.trim().is_empty())
+                        .map(str::to_string)
+                }
+                _ => None,
+            })
     }
 
     /// The docked panel's header: how many helpers work, ended and spent.
@@ -1365,6 +1452,27 @@ impl SessionView {
                             };
                             this.sync_subagent_thread(cx);
                             cx.notify();
+                        })),
+                )
+            })
+            // zanagsu: the selected helper as its own tab (its pane host's
+            // pane, else a read-only chat tab).
+            .when(!on_jobs && selected.is_some(), |d| {
+                d.child(
+                    Button::new("agents-open-tab")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .label("Open in tab")
+                        .tooltip(
+                            "Show this helper as its own tab: its zterm pane when it runs in one, else a read-only chat tab",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(id) =
+                                this.selected_helper().map(|helper| helper.id().to_string())
+                            {
+                                this.open_helper_tab(id, cx);
+                            }
                         })),
                 )
             });
@@ -1836,9 +1944,9 @@ impl SessionView {
                 ThreadItem::Text { text }
                 | ThreadItem::Thinking { text }
                 | ThreadItem::Note { text } => text.len(),
-                ThreadItem::Tool { output, running, .. } => {
-                    output.as_ref().map_or(0, String::len) + usize::from(*running)
-                }
+                ThreadItem::Tool {
+                    output, running, ..
+                } => output.as_ref().map_or(0, String::len) + usize::from(*running),
                 ThreadItem::Other => 0,
             });
         self.agents_panel.stick_chat(sig);
@@ -1852,7 +1960,12 @@ impl SessionView {
             },
             None => gentle_core::activity::transcript_item(&ThreadItem::Other),
         });
-        items.extend(thread.items.iter().map(gentle_core::activity::transcript_item));
+        items.extend(
+            thread
+                .items
+                .iter()
+                .map(gentle_core::activity::transcript_item),
+        );
         let env = DiagramEnv::read(cx);
         let mut jobs = Vec::new();
         let rows = self.render_chat_rows(
