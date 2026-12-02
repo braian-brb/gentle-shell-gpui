@@ -1847,6 +1847,9 @@ pub struct DesktopAgent {
     pub ended_at: Option<u64>,
     /// zanagsu: one line of what it does now (its last tool call or text).
     pub now: Option<String>,
+    /// zanagsu: what it was asked to do, in a few words (the Agent call's
+    /// `description`, the name zterm gives its pane).
+    pub description: Option<String>,
 }
 
 impl DesktopAgent {
@@ -1873,6 +1876,7 @@ impl DesktopAgent {
             started_at: optional_u64_field(data, "startedAt")?,
             ended_at: optional_u64_field(data, "endedAt")?,
             now: text_field(data, "now")?,
+            description: text_field(data, "description")?,
         })
     }
 }

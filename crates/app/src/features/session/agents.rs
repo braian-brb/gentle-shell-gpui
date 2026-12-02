@@ -859,8 +859,15 @@ impl SessionView {
     /// zanagsu: show helper `id`'s thread as its own tab: the window opens the
     /// pane host's pane it runs in, else a read-only chat tab.
     pub(super) fn open_helper_tab(&mut self, id: String, cx: &mut Context<Self>) {
+        let label = self
+            .desktop
+            .subagents()
+            .iter()
+            .find(|agent| agent.id == id)
+            .and_then(|agent| agent.description.clone());
         cx.emit(super::SessionEvent::OpenHelperPane {
             helper: id,
+            label,
             pane: self.zterm_follow().map(|follow| follow.pane),
         });
     }
@@ -2220,6 +2227,7 @@ mod tests {
             started_at: None,
             ended_at: None,
             now: None,
+            description: None,
         }
     }
 

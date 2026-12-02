@@ -96,6 +96,8 @@ pub enum SessionEvent {
     /// read-only chat tab of this agent's.
     OpenHelperPane {
         helper: String,
+        /// Its Agent description: the label of the pane it runs in.
+        label: Option<String>,
         /// The pane host's pane number this agent tab follows.
         pane: Option<u64>,
     },
@@ -274,9 +276,6 @@ pub struct SessionView {
     /// zanagsu: the agent tab this helper tab belongs to (its zterm pane's
     /// parent), whose strip it shows too; set by the window.
     strip_host: Option<view::StripHost>,
-    /// zanagsu: the helper last opened from this tab's strip: the row its
-    /// helper tab marks as its own.
-    strip_opened: Option<String>,
     /// The background job output on screen and its poll.
     job_output: agents::JobOutputView,
     todo: state::TodoIsland,
@@ -526,7 +525,6 @@ impl SessionView {
             strip_ticker: None,
             strip_cursor: None,
             strip_host: None,
-            strip_opened: None,
             job_output: agents::JobOutputView::default(),
             todo: state::TodoIsland::default(),
             git: state::GitStatus::default(),

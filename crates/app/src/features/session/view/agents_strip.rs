@@ -45,6 +45,8 @@ pub(in crate::features::session) struct StripRow {
     target: StripTarget,
     /// This tab's own row.
     current: bool,
+    /// A helper's Agent description: the label of the zterm pane it runs in.
+    label: Option<String>,
     active: bool,
     color: Hsla,
     name: String,
@@ -68,6 +70,7 @@ impl SessionView {
                 rows.push(StripRow {
                     target: StripTarget::Agent(agent.id.clone()),
                     current: false,
+                    label: agent.description.clone(),
                     active,
                     color: status_color(&agent.status),
                     name: agent.agent.clone(),
@@ -92,6 +95,7 @@ impl SessionView {
                 rows.push(StripRow {
                     target: StripTarget::Job(job.id.clone()),
                     current: false,
+                    label: None,
                     active,
                     color: status_color(&job.status),
                     name: "bash".into(),
@@ -110,6 +114,7 @@ impl SessionView {
             StripRow {
                 target: StripTarget::Main,
                 current: false,
+                label: None,
                 active: running,
                 color: if running { ui::warning() } else { ui::muted() },
                 name: "main".into(),
@@ -131,8 +136,8 @@ impl SessionView {
     }
 
     /// The rows this tab draws, its own marked: a helper tab borrows its
-    /// `main`'s (its row is the helper last opened from there, or the only
-    /// one); any other tab its own, `main` first.
+    /// `main`'s (its row is the helper whose description is the tab's zterm
+    /// label, else the only helper); any other tab its own, `main` first.
     pub(in crate::features::session) fn strip_view_rows(&self, cx: &App) -> Vec<StripRow> {
         let Some(host) = self.strip_host_view() else {
             let mut rows = self.strip_rows();
@@ -141,21 +146,18 @@ impl SessionView {
             }
             return rows;
         };
-        let host = host.read(cx);
-        let mut rows = host.strip_rows();
-        let agents = || rows.iter().filter(|r| matches!(r.target, StripTarget::Agent(_)));
-        let mine = match &host.strip_opened {
-            Some(id) if agents().any(|r| matches!(&r.target, StripTarget::Agent(a) if a == id)) => {
-                Some(id.clone())
-            }
-            _ if agents().count() == 1 => agents().find_map(|r| match &r.target {
-                StripTarget::Agent(id) => Some(id.clone()),
+        let label = self.strip_host.as_ref().map(|h| h.label.as_str());
+        let mut rows = host.read(cx).strip_rows();
+        let is_agent = |r: &StripRow| matches!(r.target, StripTarget::Agent(_));
+        let mine = rows
+            .iter()
+            .position(|r| is_agent(r) && r.label.as_deref() == label)
+            .or_else(|| match rows.iter().filter(|r| is_agent(r)).count() {
+                1 => rows.iter().position(is_agent),
                 _ => None,
-            }),
-            _ => None,
-        };
-        for row in &mut rows {
-            row.current = matches!((&row.target, &mine), (StripTarget::Agent(a), Some(m)) if a == m);
+            });
+        for (ix, row) in rows.iter_mut().enumerate() {
+            row.current = Some(ix) == mine;
         }
         rows
     }
@@ -325,23 +327,32 @@ impl SessionView {
             return;
         }
         if let Some(host) = self.strip_host_view() {
-            host.update(cx, |host, cx| match target {
-                StripTarget::Main => cx.emit(crate::features::session::SessionEvent::Reveal),
-                StripTarget::Agent(id) => host.open_strip_helper(id, cx),
-                StripTarget::Job(id) => host.show_job(&id, cx),
+            // What `main` shows in its own tab (a job's output, the Agents
+            // window) needs that tab on screen; a helper's own tab doesn't.
+            let in_main = match &target {
+                StripTarget::Main | StripTarget::Job(_) => true,
+                StripTarget::Agent(_) => matches!(
+                    crate::features::session::helper_open::choice(cx),
+                    crate::features::session::helper_open::HelperOpen::Modal
+                ),
+            };
+            host.update(cx, |host, cx| {
+                match target {
+                    StripTarget::Main => {}
+                    StripTarget::Agent(id) => host.open_helper(id, cx),
+                    StripTarget::Job(id) => host.show_job(&id, cx),
+                }
+                if in_main {
+                    cx.emit(crate::features::session::SessionEvent::Reveal);
+                }
             });
             return;
         }
         match target {
             StripTarget::Main => {}
-            StripTarget::Agent(id) => self.open_strip_helper(id, cx),
+            StripTarget::Agent(id) => self.open_helper(id, cx),
             StripTarget::Job(id) => self.show_job(&id, cx),
         }
-    }
-
-    fn open_strip_helper(&mut self, id: String, cx: &mut Context<Self>) {
-        self.strip_opened = Some(id.clone());
-        self.open_helper(id, cx);
     }
 
     /// ↓ / ↑ / Enter / Esc over the strip while the composer is empty.
