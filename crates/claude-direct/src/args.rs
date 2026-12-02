@@ -22,6 +22,9 @@ pub struct Options {
     /// What the followed pane runs (`--follow-format`): `claude` (the
     /// default) or `pi`, whose session file is Pi's own messages.
     pub follow_format: Option<String>,
+    /// The thinking level the tab starts with (`--thinking`: `off`…`max`),
+    /// sent as Claude Code's `--effort`; an unknown one is ignored.
+    pub thinking: Option<String>,
 }
 
 /// Flags whose value always follows them, so the value is not read as a folder.
@@ -60,7 +63,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Options {
             "--version" | "-v" | "--help" | "-h" => options.version = true,
             "--model" => options.model = args.next().filter(|value| !value.is_empty()),
             "--follow-pane" => options.follow_pane = args.next().and_then(|pane| pane.parse().ok()),
-            "--follow-format" => options.follow_format = args.next().filter(|value| !value.is_empty()),
+            "--thinking" => {
+                options.thinking = args
+                    .next()
+                    .filter(|level| crate::models::THINKING_LEVELS.contains(&level.as_str()))
+            }
+            "--follow-format" => {
+                options.follow_format = args.next().filter(|value| !value.is_empty())
+            }
             "--host" => options.host = args.next().filter(|value| !value.is_empty()),
             "--host-session" => {
                 options.host_session = args.next().filter(|value| !value.is_empty())
@@ -148,6 +158,16 @@ mod tests {
             Some(std::path::Path::new("/tmp/folder"))
         );
         assert!(!options.version);
+    }
+
+    #[test]
+    fn the_starting_effort_is_read_and_an_unknown_one_dropped() {
+        let options = parse(["--thinking", "medium", "/tmp/f"].map(str::to_string));
+        assert_eq!(options.thinking.as_deref(), Some("medium"));
+        assert_eq!(options.cwd.as_deref(), Some(std::path::Path::new("/tmp/f")));
+        let options = parse(["--thinking", "huge", "/tmp/f"].map(str::to_string));
+        assert_eq!(options.thinking, None);
+        assert_eq!(options.cwd.as_deref(), Some(std::path::Path::new("/tmp/f")));
     }
 
     #[test]

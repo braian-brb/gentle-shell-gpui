@@ -20,7 +20,13 @@ falls through to the next choice. Without the file only the three above exist.
 upstream's), `agent_command` (a name on the PATH or a path; anything but
 `gentle-shell` goes in `GENTLE_SHELL_BIN`), `agent_kind` (`pi`, the default, or
 `claude`), `startup_tab`
-(`terminal` | `agent` | `claude`), `frame` (`flat` | `cards`) and `env`. A profile named like a built-in
+(`terminal` | `agent` | `claude`), `frame` (`flat` | `cards`), `env`, and
+what a new agent opened with Alt+A runs: `alt_a_agent` (`claude` = Claude Code
+through `gsg-claude-direct` for that pane, whatever the profile's agent; `pi` =
+the profile's agent), `alt_a_model` and `alt_a_effort` (a thinking level; an
+empty value leaves it to the bridge: the `default` of
+`claude-direct-models.toml`, effort `off`). Built-in: `zanagsu` opens
+`claude`, `claude-opus-5-5`, `medium`; the others their own agent. A profile named like a built-in
 one is laid over it; a new name gets `~/.local/share/gentle-shell-gpui-NAME`.
 An explicit `GENTLE_SHELL_GPUI_DATA_DIR` still wins (upstream's isolated
 testing). What a profile sets is listed in `GSG_PROFILE_SET`: an app started
@@ -89,8 +95,15 @@ instead (`app_profile::PATCHED_BUILD`).
    workspaces; a folded or empty workspace is one stop), Alt+C new
    workspace with a terminal, Alt+A terminal ↔ agent with only that one
    filling the tab (the other one stays alive behind it, and Alt+A brings
-   it back the same way; the other kind is looked for in this tab, then in
-   the workspace's tabs, else a split), Alt+1..9 tab N, Alt+F / Alt+S
+   it back the same way; only this workspace's panes count, this tab first:
+   from a terminal, an agent in the folder its shell is in *now* (`/proc`,
+   so after a `cd` or `z`), else a split with a new agent there running the
+   profile's `alt_a_agent` — in zanagsu Claude Code on `claude-opus-5-5` at
+   `medium` effort, through `gsg-claude-direct` for that pane only
+   (`SessionView::set_claude_direct`, `app_profile::direct_launch`; the
+   bridge reads `--thinking`); from an agent, a terminal in its folder, else
+   any terminal of the workspace, else a split; a filled pane of another
+   workspace is never the one in front), Alt+1..9 tab N, Alt+F / Alt+S
    next / previous tab,
    Alt+V split, Alt+X close the pane, and the rest listed at the top of
    `features/workspace/zterm_keys.rs` (new file: actions, bindings,

@@ -446,6 +446,8 @@ impl SessionView {
         let canvas = self.canvas.clone();
         // zanagsu: this tab follows a zterm pane, not a Pi conversation.
         let follow = self.follow.clone();
+        // zanagsu: this tab runs Claude Code through its bridge (Alt+A).
+        let direct = self.direct.clone();
         // The backend chosen when the tab first started: a restart resumes
         // its conversation there, wherever new tabs go now.
         let runs_on = self.runs_on.clone();
@@ -482,6 +484,8 @@ impl SessionView {
                             spec.args.push("pi".into());
                         }
                         spec.bundled = None;
+                    } else if let Some(direct) = direct.as_ref() {
+                        crate::features::app_profile::direct_launch(&mut spec, direct);
                     }
                     let resolved = std::time::Instant::now();
                     // zanagsu: `--session` is Pi's; a claude profile resumes
@@ -489,7 +493,7 @@ impl SessionView {
                     // no conversation of its own.
                     if let Some(path) = resume
                         .as_ref()
-                        .filter(|_| pi_rpc::pi_agent() && follow.is_none())
+                        .filter(|_| pi_rpc::pi_agent() && follow.is_none() && direct.is_none())
                     {
                         // A conversation listed from this computer's view of the
                         // backend's home reads there as the backend's path.

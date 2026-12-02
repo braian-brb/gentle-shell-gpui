@@ -120,6 +120,41 @@ pub struct AppProfile {
     /// Code pane a tab follows, in both directions (patch 14). Off unless a
     /// profile asks for it: it types into that pane.
     pub share_draft: bool,
+    /// zanagsu: the agent Alt+A opens when it opens a new one
+    /// (`alt_a_agent`, `alt_a_model`, `alt_a_effort`).
+    pub alt_a: AltA,
+}
+
+/// zanagsu: what a new agent opened with Alt+A runs. `agent` is `Claude`:
+/// Claude Code through the `gsg-claude-direct` bridge, whatever the profile's
+/// own agent is; `Pi`: the profile's agent, as any other new tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AltA {
+    pub agent: AgentKind,
+    /// The model it starts on; `None`: the bridge's default (the `default`
+    /// of `claude-direct-models.toml`).
+    pub model: Option<String>,
+    /// The effort it starts with (a thinking level: `low`, `medium`,
+    /// `high`…); `None`: the bridge's (`off`, Claude Code's own default).
+    pub effort: Option<String>,
+}
+
+/// zanagsu: a pane's agent other than the profile's: Claude Code through the
+/// bridge, on this model and effort.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AltAgent {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl AltA {
+    /// The agent a new Alt+A pane runs instead of the profile's, if any.
+    pub fn agent(&self) -> Option<AltAgent> {
+        (self.agent == AgentKind::Claude).then(|| AltAgent {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        })
+    }
 }
 
 /// zanagsu: which pane host to speak to, and its session
@@ -158,6 +193,11 @@ pub struct ProfileEntry {
     pub zterm_session: Option<String>,
     /// zanagsu: `share_draft`, off when absent.
     pub share_draft: Option<bool>,
+    /// zanagsu: `alt_a_agent` (`pi` | `claude`), `alt_a_model` and
+    /// `alt_a_effort`; an empty model or effort is the bridge's own default.
+    pub alt_a_agent: Option<AgentKind>,
+    pub alt_a_model: Option<String>,
+    pub alt_a_effort: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -212,6 +252,17 @@ fn builtin(name: &str, data: Option<&Path>) -> AppProfile {
         // The draft is shared with the pane a tab follows only when a profile
         // asks for it: it types into that pane.
         share_draft: false,
+        // zanagsu: Alt+A in zanagsu opens Claude Code on Opus 5.5 at medium
+        // effort; elsewhere the profile's own agent.
+        alt_a: if name == ZANAGSU {
+            AltA {
+                agent: AgentKind::Claude,
+                model: Some("claude-opus-5-5".to_string()),
+                effort: Some("medium".to_string()),
+            }
+        } else {
+            AltA::default()
+        },
     }
 }
 
@@ -284,6 +335,17 @@ pub fn resolve(
         }
         if let Some(share) = entry.share_draft {
             profile.share_draft = share;
+        }
+        if let Some(agent) = entry.alt_a_agent {
+            profile.alt_a.agent = agent;
+        }
+        // An empty model or effort leaves it to the bridge.
+        let set = |value: &Option<String>| value.as_deref().map(|v| v.trim().to_string());
+        if let Some(model) = set(&entry.alt_a_model) {
+            profile.alt_a.model = (!model.is_empty()).then_some(model);
+        }
+        if let Some(effort) = set(&entry.alt_a_effort) {
+            profile.alt_a.effort = (!effort.is_empty()).then_some(effort);
         }
         profile.env = entry.env.clone();
     }
@@ -387,6 +449,30 @@ fn agent_bin(command: &str, home: Option<&Path>) -> PathBuf {
 /// the profile itself runs Pi (patch 14).
 pub fn follow_bridge_bin() -> PathBuf {
     agent_bin(CLAUDE_AGENT, dirs::home_dir().as_deref())
+}
+
+/// zanagsu: `spec` launches Claude Code through its bridge on `agent`'s
+/// model and effort, for one tab (Alt+A), whatever the profile's agent. In a
+/// `claude` profile the bridge is already the program and stays.
+pub fn direct_launch(spec: &mut pi_rpc::LaunchSpec, agent: &AltAgent) {
+    if pi_agent() {
+        spec.program = follow_bridge_bin();
+        spec.launcher = spec.program.clone();
+    }
+    spec.args = direct_args(agent);
+    spec.bundled = None;
+}
+
+/// The bridge's arguments for `agent`: its model (`--model`) and effort
+/// (`--thinking`), each only when set.
+fn direct_args(agent: &AltAgent) -> Vec<String> {
+    let mut args = vec!["--mode".to_string(), "rpc".to_string()];
+    for (flag, value) in [("--model", &agent.model), ("--thinking", &agent.effort)] {
+        if let Some(value) = value {
+            args.extend([flag.to_string(), value.clone()]);
+        }
+    }
+    args
 }
 
 /// Choose the profile and set its environment. Runs first in `main`, before
@@ -584,6 +670,45 @@ mod tests {
         assert_eq!(pick(Some(CLAUDE), Some(ZANAGSU), None).name, CLAUDE);
         // `claude` is not `raw`: the patches that skip upstream keep applying.
         assert!(claude.data_dir.is_some());
+    }
+
+    #[test]
+    fn alt_a_opens_claude_opus_medium_in_zanagsu_and_a_file_changes_it() {
+        assert_eq!(
+            pick(None, None, None).alt_a.agent(),
+            Some(AltAgent {
+                model: Some("claude-opus-5-5".into()),
+                effort: Some("medium".into()),
+            })
+        );
+        assert_eq!(pick(Some(RAW), None, None).alt_a.agent(), None);
+        let f =
+            file(r#"{ "profiles": { "zanagsu": { "alt_a_model": "", "alt_a_effort": "high" } } }"#);
+        let alt = pick(None, None, Some(&f)).alt_a.agent().unwrap();
+        assert_eq!((alt.model, alt.effort.as_deref()), (None, Some("high")));
+        let f = file(r#"{ "profiles": { "zanagsu": { "alt_a_agent": "pi" } } }"#);
+        assert_eq!(pick(None, None, Some(&f)).alt_a.agent(), None);
+    }
+
+    #[test]
+    fn the_direct_launch_names_model_and_effort_only_when_set() {
+        let agent = pick(None, None, None).alt_a.agent().unwrap();
+        assert_eq!(
+            direct_args(&agent),
+            [
+                "--mode",
+                "rpc",
+                "--model",
+                "claude-opus-5-5",
+                "--thinking",
+                "medium"
+            ]
+        );
+        let bare = AltAgent {
+            model: None,
+            effort: None,
+        };
+        assert_eq!(direct_args(&bare), ["--mode", "rpc"]);
     }
 
     #[test]

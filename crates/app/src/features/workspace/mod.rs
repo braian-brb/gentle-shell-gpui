@@ -611,6 +611,9 @@ pub struct Workspace {
     /// zanagsu: the pane filling the shown tab on its own (Alt+A closes the
     /// other one). Only while the shown tab still holds it; not saved.
     zoom: Option<PaneId>,
+    /// zanagsu: the agent the next new agent pane runs instead of the
+    /// profile's (Alt+A sets it right before it opens one).
+    next_agent: Option<crate::features::app_profile::AltAgent>,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -758,7 +761,8 @@ impl Workspace {
             devices,
             focus: cx.focus_handle(),
             shell_check: Default::default(),
-            zoom: None, // zanagsu: Alt+A fills the tab; nothing to fill yet
+            zoom: None,       // zanagsu: Alt+A fills the tab; nothing to fill yet
+            next_agent: None, // zanagsu: what Alt+A opens next
             zterm_link: Default::default(), // zanagsu: the profile's zterm session
             _surge_end: None,
             _title_poll: cx.spawn(async move |this, cx| {

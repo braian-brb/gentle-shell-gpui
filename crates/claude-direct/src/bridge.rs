@@ -158,7 +158,10 @@ impl Bridge {
         let requested = args::model_in(&extra).unwrap_or_else(|| args::model(&options));
         Self {
             model: catalog::catalog().resolve(&requested),
-            thinking: "off".to_string(),
+            thinking: options
+                .thinking
+                .clone()
+                .unwrap_or_else(|| "off".to_string()),
             default_mode,
             mode_dirty: false,
             permission_mode,
