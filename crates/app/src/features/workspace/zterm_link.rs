@@ -33,6 +33,27 @@ fn state_slot(row: &PaneInfo, reduce_motion: bool) -> Option<Div> {
     sidebars::expanded_agent_status(state == Some("working"), state == Some("ask"), reduce_motion)
 }
 
+/// Whether any of `rows` is working and any asks, over all its panes.
+fn group_state<'a>(rows: impl Iterator<Item = &'a PaneInfo>) -> (bool, bool) {
+    rows.fold((false, false), |(working, ask), row| {
+        match row.state.as_deref() {
+            Some("working") => (true, ask),
+            Some("ask") => (working, true),
+            _ => (working, ask),
+        }
+    })
+}
+
+/// A space's agents the way a desktop workspace shows them: the spinner
+/// while any of its panes works, the amber dot when one asks and none is.
+fn group_state_slot<'a>(
+    rows: impl Iterator<Item = &'a PaneInfo>,
+    reduce_motion: bool,
+) -> Option<Div> {
+    let (working, ask) = group_state(rows);
+    sidebars::expanded_agent_status(working, ask && !working, reduce_motion)
+}
+
 /// A row's mark: its agent's glyph in its state's colour.
 fn mark(row: Option<&PaneInfo>) -> (Option<char>, Hsla) {
     let agent = row
@@ -296,6 +317,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (glyph, color) = mark(self.zterm_link.space_row(space));
+        let state = group_state_slot(
+            self.zterm_link.rows().iter().filter(|row| row.space == space),
+            cx.reduce_motion(),
+        );
         let tip: SharedString = format!("{space} {name}").into();
         h_flex()
             .id(("zterm-space", space))
@@ -364,6 +389,10 @@ impl Workspace {
                             .text_color(ui::fg())
                             .child(name.to_string()),
                     )
+                    // A space's agents carry on the space's row: the
+                    // spinner while one of its panes works, the amber dot
+                    // when one asks and none is.
+                    .children(state)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.zterm_link.toggle_space(space);
                         cx.notify();
@@ -607,11 +636,13 @@ impl Workspace {
         let row = self.zterm_link.space_row(space).cloned();
         let (glyph, color) = mark(row.as_ref());
         let open = self.zterm_link.space_open(space);
+        // The space's panes carry on its tile: the spinner while one works,
+        // the amber dot on the corner when one asks and none is.
+        let (working, asks) = group_state(tabs.iter().flat_map(|(_, rows)| rows.iter().copied()));
+        let slot = working
+            .then(|| sidebars::expanded_agent_status(true, false, cx.reduce_motion()))
+            .flatten();
         let panes: usize = tabs.iter().map(|(_, rows)| rows.len()).sum();
-        let asks = tabs
-            .iter()
-            .flat_map(|(_, rows)| rows.iter())
-            .any(|r| r.state.as_deref() == Some("ask"));
         let tip: SharedString = match panes {
             1 => format!("{space} {name} · 1 pane").into(),
             n => format!("{space} {name} · {n} panes").into(),
@@ -644,13 +675,14 @@ impl Workspace {
                     .text_color(if open { ui::fg() } else { ui::muted() })
                     .child(space.to_string()),
             )
-            .children(glyph.map(|glyph| {
+            .children(glyph.filter(|_| !working).map(|glyph| {
                 div()
                     .text_size(rems(11. / 16.))
                     .text_color(color)
                     .child(glyph.to_string())
             }))
-            .when(asks, |d| {
+            .children(slot)
+            .when(asks && !working, |d| {
                 d.child(
                     div()
                         .absolute()
