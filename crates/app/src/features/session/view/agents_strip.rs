@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
-use crate::features::session::agents::{AgentsTab, now_ms, status_color};
+use crate::features::session::agents::{now_ms, status_color};
 use crate::shared::ui;
 use gentle_core::transcript::format_tokens;
 
@@ -214,10 +214,7 @@ impl SessionView {
                 let focus = self.composer.focus_handle(cx);
                 window.focus(&focus, cx);
             }
-            StripTarget::Agent(id) => {
-                self.agents_panel.tab = AgentsTab::Chat;
-                self.open_agents(Some(id), cx);
-            }
+            StripTarget::Agent(id) => self.open_helper(id, cx),
             StripTarget::Job(id) => self.show_job(&id, cx),
         }
         cx.notify();

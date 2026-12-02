@@ -1758,12 +1758,12 @@ impl SessionView {
                 .hover(|s| s.bg(ui::surface_hover()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let helper = this.helper_for_run(&agent, prompt.as_deref());
-                    // zanagsu: a helper opens on its Chat.
-                    if helper.is_some() {
-                        this.agents_panel.tab = super::agents::AgentsTab::Chat;
-                        this.agents_panel.follow_chat();
+                    // zanagsu: a helper opens in its tab or on the Agents
+                    // window's Chat (`helper_open`).
+                    match helper {
+                        Some(id) => this.open_helper(id, cx),
+                        None => this.open_agents(None, cx),
                     }
-                    this.open_agents(helper, cx);
                 }))
                 .into_any_element();
         }

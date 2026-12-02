@@ -843,6 +843,19 @@ impl SessionView {
         cx.notify();
     }
 
+    /// zanagsu: a click on helper `id`: its own tab or the Agents window on
+    /// its Chat, as Configuration › Agents says (`helper_open`).
+    pub(super) fn open_helper(&mut self, id: String, cx: &mut Context<Self>) {
+        match super::helper_open::choice(cx) {
+            super::helper_open::HelperOpen::Tab => self.open_helper_tab(id, cx),
+            super::helper_open::HelperOpen::Modal => {
+                self.agents_panel.tab = AgentsTab::Chat;
+                self.agents_panel.follow_chat();
+                self.open_agents(Some(id), cx);
+            }
+        }
+    }
+
     /// zanagsu: show helper `id`'s thread as its own tab: the window opens the
     /// pane host's pane it runs in, else a read-only chat tab.
     pub(super) fn open_helper_tab(&mut self, id: String, cx: &mut Context<Self>) {

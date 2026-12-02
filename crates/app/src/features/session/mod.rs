@@ -23,6 +23,7 @@ mod builtins;
 mod events;
 mod fork;
 pub mod input_style;
+pub mod helper_open; // zanagsu: a helper click opens a tab or the Agents window
 mod lifecycle;
 mod reads;
 mod rpc;

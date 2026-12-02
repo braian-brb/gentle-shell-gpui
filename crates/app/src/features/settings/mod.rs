@@ -13,6 +13,7 @@ use crate::{
 };
 
 mod agent_ui;
+mod helper_open; // zanagsu
 mod app;
 mod background;
 mod browser;

@@ -314,6 +314,7 @@ impl SessionView {
         if self.draft.pushing
             || self.draft.typing()
             || self.draft.pushed_at.is_some_and(|at| at.elapsed() < PUSH_GRACE)
+            || self.composer_owns(window)
         {
             return;
         }
@@ -365,6 +366,14 @@ impl SessionView {
         if self.draft.known.as_deref().is_some_and(|known| same(known, &text)) {
             return;
         }
+        // The person is editing here (the composer has the keyboard, or holds
+        // images or pastes only this side knows): the composer is the draft and
+        // goes again from what the box holds now, never the other way round.
+        if self.composer_owns(window) {
+            self.draft.known = Some(text);
+            self.draft.typed_at = Some(Instant::now());
+            return;
+        }
         // A box that is the start of the composer is a push Claude Code has not
         // drawn yet (or the one before it), not somebody else's text: the rest
         // goes again from what the box holds.
@@ -392,6 +401,12 @@ impl SessionView {
             return;
         }
         self.draft.typed_at = None;
+        // Images and long pastes live only here: their tokens typed into the
+        // pane would be plain text there, so such a draft stays here until it
+        // is sent (the bridge sends it whole, with its images).
+        if self.has_local_tokens() {
+            return;
+        }
         let text = self.composer.read(cx).value().to_string();
         // The box already holds it: there is nothing to type.
         if self.draft.known.as_deref() == Some(text.as_str()) {
@@ -421,6 +436,19 @@ impl SessionView {
         if pushes.send(push).is_err() {
             self.draft_stop();
         }
+    }
+
+    /// Whether the composer, not the pane's box, is the draft now: it has the
+    /// keyboard in the active window, or holds images or pastes the box can't.
+    /// A read then never replaces it — that is what made the cursor jump to the
+    /// end and an erased word come back while editing mid-text.
+    fn composer_owns(&self, window: &Window) -> bool {
+        (self.composer_focused && window.is_window_active()) || self.has_local_tokens()
+    }
+
+    /// The composer holds images or long pastes only this side knows.
+    fn has_local_tokens(&self) -> bool {
+        !self.attachments.is_empty() || !self.pasted.is_empty()
     }
 
     /// Put `text` in the composer as the pane's draft. The input reports no

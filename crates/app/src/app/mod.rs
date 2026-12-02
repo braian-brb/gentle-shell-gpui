@@ -124,6 +124,7 @@ fn init_ui(cx: &mut App) -> Vec<String> {
         crate::shared::panel_borders::init(cx);
         crate::features::genui::mode::init(cx);
         crate::features::session::input_style::init(cx);
+        crate::features::session::helper_open::init(cx);
         crate::shared::vim_keys::init(cx);
         crate::features::backend::init(cx);
         workspace::last_tab::init(cx);
