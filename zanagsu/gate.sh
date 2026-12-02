@@ -17,6 +17,11 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 GS_BIN=${GS_BIN:-$here/target/dist/gentle-shell-gpui}
 [ -x "$GS_BIN" ] || { echo "FAIL: no $GS_BIN (build target/dist first)"; exit 1; }
 export GS_BIN
+# target/dist/gentle-shell-gpui in profile zanagsu execs the hot base when
+# target/hot-daily/live holds one (exec_hot_base): the e2e then drive the live
+# hot build, not the tree being checked. GSG_HOT=0 keeps them on GS_BIN
+# (e2e-hot-daily unsets it itself, it tests that path on purpose).
+export GSG_HOT=0
 
 names=${*:-zterm-keys sync live chat-media hot-daily}
 logs=${TMPDIR:-/tmp}
