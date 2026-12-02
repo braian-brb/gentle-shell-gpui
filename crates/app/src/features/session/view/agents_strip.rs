@@ -1,6 +1,7 @@
 //! zanagsu: the agents strip over the composer, like Claude Code's list over
-//! its prompt: while a helper or a background job runs, one row for the
-//! session (`main`) and one per helper or job, each with its state dot, its
+//! its prompt: while a helper runs, one row for the session (`main`) and
+//! one per helper (background jobs stay in the Agents window: see
+//! `STRIP_JOBS`), each with its state dot, its
 //! name, one line of what it does now, and on the right its time and output
 //! tokens, ticking every second. A finished one stays a few seconds, then
 //! goes. With the composer empty, ↓ walks into it, Enter (or a click) opens
@@ -19,6 +20,11 @@ use gentle_core::transcript::format_tokens;
 
 /// How long a finished helper or job keeps its row.
 const LINGER_MS: u64 = 5_000;
+
+/// zanagsu: Claude Code's list under the reply shows only `main` and its
+/// subagents, not background Bash jobs; the desktop shows the same. The
+/// jobs keep their place in the Agents window's Jobs tab.
+const STRIP_JOBS: bool = false;
 
 #[derive(Clone)]
 pub(in crate::features::session) enum StripTarget {
@@ -67,7 +73,7 @@ impl SessionView {
                 });
             }
         }
-        if self.desktop.jobs_ready() {
+        if STRIP_JOBS && self.desktop.jobs_ready() {
             for job in self.desktop.jobs() {
                 let active = job.ended_at.is_none() && job.status == "running";
                 if !active && !recent(job.ended_at) {
