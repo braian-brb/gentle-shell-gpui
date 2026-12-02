@@ -18,7 +18,7 @@ pub fn install() {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(exe) = crate::app_exe() else {
         return;
     };
     for (name, flag) in [

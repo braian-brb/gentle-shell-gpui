@@ -541,6 +541,25 @@ pub fn apply() {
     let _ = ACTIVE.set(Active { profile, previous });
 }
 
+/// zanagsu: the hot mount's `apply`: the process already applied its
+/// profile (target/dist's `main`, before it exec'd the base; or the dev
+/// launch's own environment), so only this build's statics learn it. Never
+/// touches the environment: GPUI's threads already run, and a dev launch's
+/// `GENTLE_SHELL_GPUI_DATA_DIR` stays as given.
+#[cfg(feature = "hot")]
+pub fn adopt() {
+    let file = read_file();
+    let home = dirs::home_dir();
+    let profile = resolve(
+        flag_value(std::env::args_os().skip(1)).as_deref(),
+        std::env::var(ENV).ok().as_deref(),
+        file.as_ref(),
+        home.as_deref(),
+        dirs::data_dir().as_deref(),
+    );
+    let _ = ACTIVE.set(Active { profile, previous: Vec::new() });
+}
+
 /// The keys a parent app's profile set, from its `GSG_PROFILE_SET`.
 fn inherited_keys(set: Option<&str>) -> Vec<String> {
     set.unwrap_or_default()

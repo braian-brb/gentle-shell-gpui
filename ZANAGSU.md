@@ -480,22 +480,38 @@ may be using.
    it stays opt-in (default `new`) until the reviewer's open points in
    `crates/hot/README.md` are covered.
 
-   **Daily launch.** `zanagsu/update.sh` builds the hot mode into
-   `target/hot/hot` (`HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib`,
-   metadata `new`) before `target/dist`. `target/dist/gentle-shell-gpui`
-   in profile zanagsu (the launcher in `~/.local/bin`, and the close/open
-   relaunch of an older desktop) execs `zanagsu/hot-app.sh run` with
-   `GSG_HOT_DIST` = itself when base and app are there: the base then uses
-   the profile's real data (no own `GENTLE_SHELL_GPUI_DATA_DIR` needed), the
-   normal app id, and the first mount applies the profile and claims the
-   instance (a second launch forwards and exits). Each build of
-   `libgentle_shell_gpui.so` swaps in the same window; another
-   `HOT_BASE_ID` execs the new base. A base that can't start, or an app
-   that doesn't load at start, execs `target/dist` back with `GSG_HOT=0`
-   (normal mode: close/open reload of `hot_reload.rs`, which hot mode turns
-   off). `GSG_HOT=0` forces the normal mode. Test: `zanagsu/e2e-hot-app.sh`
-   also moves the focus during and after a reload with a second window
-   (foot) on the output.
+   **Daily launch.** `zanagsu/update.sh` builds the hot mode in its own
+   target dir (`HOT_DAILY=1 sh zanagsu/hot-app.sh`: `target/hot-daily`,
+   profile `hot`, cdylib, lld), then `target/dist`; only when both built it
+   installs base, `libhot_deps.so` and app into `target/hot-daily/live`
+   (`hot-app.sh install`, temp name + rename, the app last), the only dir
+   the daily desktop runs from and watches. Dev builds and the e2e use
+   `target/hot` and never write it. `target/dist/gentle-shell-gpui` in
+   profile zanagsu (the launcher in `~/.local/bin`, and the close/open
+   relaunch of an older desktop) first forwards to a running app, then execs
+   `HOT_DAILY=1 zanagsu/hot-app.sh run` with `GSG_HOT_DIST` = itself when
+   the install is there; `--device`, `--browser`, `--screen`, `workspace` and
+   a forwarded `--open-url` never exec the base. The base keeps
+   `GSG_HOT_DIST` and `LD_LIBRARY_PATH` in gentle-keep's process store and
+   takes them (and `HOT_PROFILE`, `HOT_DAILY`) out of the environment the
+   app's terminals and agents inherit; a daily base outside
+   `target/hot-daily/live` (the old `target/hot/hot` layout) goes back
+   through `target/dist`. The first mount claims the instance with
+   `instance::claim_raw` (its listener thread hands raw connections to a
+   channel in the process store) and opens the launch's folder, `--prompt`
+   and `--open-url`; every mount decodes and acts on the requests with its
+   own types (the unmount drops its task; the channel keeps what arrives in
+   between). Each mount only adopts the profile the process applied
+   (`app_profile::adopt`, no environment writes), writes shims and
+   extensions naming `target/dist`, and sets the window's should-close and
+   Ctrl+Q; the base quits when the last window closes and starts GPUI with
+   the normal app's windowing (`gentle_hot_windowing`). A base that can't
+   start, or an app that doesn't load at start, execs `target/dist` back
+   with `GSG_HOT=0` (normal mode: close/open reload of `hot_reload.rs`;
+   `main` drops the variable). Tests: `zanagsu/e2e-hot-app.sh` (reloads,
+   focus with a second window) and `zanagsu/e2e-hot-daily.sh` (the daily
+   chain on a copy of the layout: requests before and after reloads, shims,
+   a terminal's environment, closing the window).
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so

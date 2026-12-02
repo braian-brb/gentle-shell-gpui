@@ -69,7 +69,11 @@ fn load(libs: &mut Vec<libloading::Library>) -> Result<Build, LoadErr> {
 }
 
 fn exe_base_id(exe: &Path) -> Option<String> {
-    let out = std::process::Command::new(exe).arg("--base-id").output().ok()?;
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(ld) = lib_path() {
+        cmd.env("LD_LIBRARY_PATH", ld);
+    }
+    let out = cmd.arg("--base-id").output().ok()?;
     let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && id.len() == 16).then_some(id)
 }
@@ -91,8 +95,22 @@ fn assets(lib: &libloading::Library) -> Assets {
     Assets(f())
 }
 
+/// The first build's `gentle_hot_windowing` (`platform::display::windowing`).
+fn windowing(lib: &libloading::Library) -> Option<WindowingRequest> {
+    type F = fn() -> Option<WindowingRequest>;
+    let f: F = *unsafe { lib.get::<F>(b"gentle_hot_windowing\0") }.ok()?;
+    f()
+}
+
 fn daily() -> bool {
-    std::env::var_os("GSG_HOT_DIST").is_some()
+    hot_deps::gentle_keep::process::get::<PathBuf>("hot-dist").is_some()
+}
+
+/// zanagsu: the library path the launch script set (the base's own libs and
+/// libstd), kept for the base's own execs (`--base-id`, relaunch) and taken
+/// out of the environment the app's terminals and agents inherit.
+fn lib_path() -> Option<std::ffi::OsString> {
+    hot_deps::gentle_keep::process::get::<std::ffi::OsString>("hot-ld-library-path")
 }
 
 /// zanagsu: the daily desktop's way out of hot mode: exec the normal binary.
@@ -102,8 +120,6 @@ fn fallback(dist: Option<std::ffi::OsString>, why: &str) -> ! {
     let err = std::process::Command::new(&dist)
         .args(std::env::args_os().skip(1))
         .env("GSG_HOT", "0")
-        .env_remove("GSG_HOT_DIST")
-        .env_remove("LD_LIBRARY_PATH")
         .exec();
     panic!("hot-app-base: exec of the normal binary failed: {err}");
 }
@@ -122,12 +138,32 @@ fn main() {
         eprintln!("hot-app-base: set GENTLE_SHELL_GPUI_DATA_DIR to a data folder of its own (never the daily app's)");
         std::process::exit(2);
     }
-    // A relaunch (exec) inherits the old process's environment: this one is
-    // not prepared yet (else gpui_kit::init is skipped and the theme is missing).
-    // SAFETY: first thing in main, single-threaded.
-    unsafe { std::env::remove_var("GENTLE_HOT_PREPARED") };
+    // What the launch passed for the base alone stays here (gentle-keep's
+    // process store, read by the base and the mount), out of the environment
+    // every terminal and agent of the app inherits. `GENTLE_HOT_PREPARED`:
+    // left by older builds.
+    if let Some(dist) = &daily {
+        hot_deps::gentle_keep::process::set("hot-dist", PathBuf::from(dist));
+    }
+    if let Some(ld) = std::env::var_os("LD_LIBRARY_PATH") {
+        hot_deps::gentle_keep::process::set("hot-ld-library-path", ld);
+    }
+    for key in ["GSG_HOT_DIST", "HOT_PROFILE", "HOT_DAILY", "LD_LIBRARY_PATH", "GENTLE_HOT_PREPARED"] {
+        // SAFETY: first thing in main, single-threaded.
+        unsafe { std::env::remove_var(key) };
+    }
     // Before a rebuild replaces it (then /proc/self/exe says "(deleted)").
     let exe = std::env::current_exe().unwrap();
+    // zanagsu: a daily base outside update.sh's install dir (the old
+    // target/hot/hot layout, which dev builds also write) goes back through
+    // target/dist's launch, which execs the installed one.
+    if let Some(dist) = &daily
+        && !exe.parent().is_some_and(|d| d.ends_with("target/hot-daily/live"))
+    {
+        eprintln!("hot-app-base: daily base outside target/hot-daily/live; back through {}", PathBuf::from(dist).display());
+        let err = std::process::Command::new(dist).args(std::env::args_os().skip(1)).exec();
+        panic!("hot-app-base: exec of the normal binary failed: {err}");
+    }
     let mut libs = Vec::new();
     let first = match load(&mut libs) {
         Ok(b) => b,
@@ -143,7 +179,14 @@ fn main() {
     };
     eprintln!("hot-app-base: pid {} base {} loaded build 1", std::process::id(), hot_deps::BASE_ID);
     let assets = assets(&libs[0]);
-    application().with_assets(assets).run(move |cx: &mut App| {
+    let app = application().with_assets(assets);
+    // zanagsu: the daily desktop's windowing, as the normal app's (XWayland
+    // under a Wayland session, for the embedded browser): the first build says.
+    let app = match daily.is_some().then(|| windowing(&libs[0])).flatten() {
+        Some(request) => app.with_windowing(request),
+        None => app,
+    };
+    app.run(move |cx: &mut App| {
         // zanagsu: with the patched gpui (HOT_METADATA=const, --cfg
         // gentle_hot_gen) every task spawned outside stable mode dies at the
         // next reset; the base, the Kit and what gentle-keep parks are stable
@@ -185,6 +228,14 @@ fn mount_ui(build: &Build, window: &mut Window, cx: &mut App) {
 fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, first: Build) {
     {
         init_stable(cx);
+        // Closing the last window ends the process, as the normal app (each
+        // mount sets the window's should-close question and Ctrl+Q).
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
             // The daily desktop keeps the normal app's id (window rules).
@@ -299,7 +350,14 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                     }
                 });
                 eprintln!("hot-app-base: pid {} relaunching: exec {}", std::process::id(), exe.display());
-                let err = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
+                let mut cmd = std::process::Command::new(&exe);
+                if let Some(ld) = lib_path() {
+                    cmd.env("LD_LIBRARY_PATH", ld);
+                }
+                if let Some(dist) = hot_deps::gentle_keep::process::get::<PathBuf>("hot-dist") {
+                    cmd.env("GSG_HOT_DIST", dist);
+                }
+                let err = cmd.args(std::env::args_os().skip(1)).exec();
                 eprintln!("hot-app-base: exec failed, keeping the old app: {err}");
             }
         })

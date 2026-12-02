@@ -42,7 +42,7 @@ pub use surface::WebSurface;
 /// The `browser` tool every agent loads (`gentle-browser.ts`), written into
 /// the app's extensions folder with this executable's path in it.
 pub fn install_extension() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = crate::app_exe()?;
     let source = include_str!("gentle-browser.ts").replace(
         "__GENTLE_APP__",
         &serde_json::Value::from(exe.to_string_lossy()).to_string(),

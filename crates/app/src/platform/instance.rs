@@ -121,6 +121,13 @@ pub fn claim(request: &OpenRequest) -> Role {
     }
 }
 
+/// zanagsu: hand `request` to this profile's running app, never becoming
+/// the primary (the daily launch, before it execs the hot base).
+#[cfg_attr(feature = "hot", allow(dead_code))]
+pub fn forward_only(request: &OpenRequest) -> bool {
+    record_path().is_some_and(|path| forward(&path, request))
+}
+
 /// Hand `request` to the running app; false when none answers. Commands
 /// (`gentle-device`, `gentle-open`) use it: they never become the app
 /// themselves.
@@ -286,7 +293,55 @@ fn owner_is_running(pid: u32) -> bool {
     system.process(pid).is_some()
 }
 
+/// zanagsu: one accepted connection with its first line and the token it
+/// must carry; std types only, so the hot desktop's first build (whose
+/// listener thread outlives reloads) can hand it to whichever build is
+/// mounted (`claim_raw`, `decode`).
+pub type Raw = (TcpStream, String, String);
+
+/// zanagsu: what `claim_raw` gives the hot desktop's primary.
+#[cfg_attr(not(feature = "hot"), allow(dead_code))]
+pub enum RawRole {
+    Primary(async_channel::Receiver<Raw>),
+    Forwarded,
+}
+
+/// zanagsu: `claim`, but the primary gets the raw connections (`Raw`): the
+/// listener thread never decodes them, so a reloaded build reads them with
+/// its own types (`decode`).
+#[cfg_attr(not(feature = "hot"), allow(dead_code))]
+pub fn claim_raw(request: &OpenRequest) -> RawRole {
+    let Some(path) = record_path() else {
+        return RawRole::Primary(async_channel::unbounded().1);
+    };
+    if forward(&path, request) {
+        return RawRole::Forwarded;
+    }
+    let (tx, rx) = async_channel::unbounded();
+    match listen_with(&path, move |stream, line, token| {
+        tx.send_blocking((stream, line, token.to_string())).is_ok()
+    }) {
+        Ok(()) => RawRole::Primary(rx),
+        Err(_) => RawRole::Primary(async_channel::unbounded().1),
+    }
+}
+
 fn listen(path: &Path) -> std::io::Result<async_channel::Receiver<Incoming>> {
+    let (tx, rx) = async_channel::unbounded();
+    listen_with(path, move |stream, line, token| match decode((stream, line, token.to_string())) {
+        // A dropped request drops its reply too: its answer says so.
+        Some(incoming) => tx.send_blocking(incoming).is_ok(),
+        None => true,
+    })?;
+    Ok(rx)
+}
+
+/// Binds, writes the record and hands every connection's first line to `on`
+/// (on the listener's thread) until it returns false.
+fn listen_with(
+    path: &Path,
+    mut on: impl FnMut(TcpStream, String, &str) -> bool + Send + 'static,
+) -> std::io::Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let token = new_token();
@@ -307,90 +362,75 @@ fn listen(path: &Path) -> std::io::Result<async_channel::Receiver<Incoming>> {
     }
     std::fs::rename(&temp, path)?;
 
-    let (tx, rx) = async_channel::unbounded();
     std::thread::Builder::new()
         .name("single-instance".into())
         .spawn(move || {
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
+                let Ok(stream) = stream else { continue };
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut line = String::new();
                 if BufReader::new(&stream).read_line(&mut line).is_err() {
                     continue;
                 }
-                let Ok(message) = serde_json::from_str::<Message>(&line) else {
-                    continue;
-                };
-                if message.token != token {
-                    continue;
-                }
-                if let Some(command) = message.workspace {
-                    let tx = tx.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("workspace-op".into())
-                        .spawn(move || answer_workspace(stream, command, &tx));
-                    continue;
-                }
-                if let Some(op) = message.browser {
-                    // An operation may wait (for the page, or for the user to
-                    // pick an element): answered on a thread of its own.
-                    let tx = tx.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("browser-op".into())
-                        .spawn(move || answer_browser(stream, op, &tx));
-                    continue;
-                }
-                let _ = stream.write_all(b"ok\n");
-                if tx.send_blocking(Incoming::Open(message.request)).is_err() {
+                if !on(stream, line, &token) {
                     return;
                 }
             }
         })?;
-    Ok(rx)
+    Ok(())
 }
 
-fn answer_workspace(
-    mut stream: TcpStream,
-    command: WorkspaceCommand,
-    tx: &async_channel::Sender<Incoming>,
-) {
-    let (reply, answer) = std::sync::mpsc::channel();
-    let result = if tx
-        .send_blocking(Incoming::Workspace { command, reply })
-        .is_err()
-    {
-        Err("The app is closing".into())
-    } else {
-        answer
-            .recv_timeout(Duration::from_secs(25))
-            .unwrap_or_else(|_| {
-                Err("Request outcome unknown; check the workspace before retrying".into())
-            })
-    };
-    if let Ok(mut line) = serde_json::to_vec(&result) {
-        line.push(b'\n');
-        let _ = stream.write_all(&line);
+/// What one connection asks, when it carries the token. Workspace and
+/// browser requests get their answer written back on a thread of their own
+/// (an operation may wait); a request dropped unanswered says the app is
+/// closing.
+pub fn decode((mut stream, line, token): Raw) -> Option<Incoming> {
+    let message = serde_json::from_str::<Message>(&line).ok()?;
+    if message.token != token {
+        return None;
     }
-}
-
-/// Hand `op` to the app and write its answer back as one JSON line.
-fn answer_browser(
-    mut stream: TcpStream,
-    op: serde_json::Value,
-    tx: &async_channel::Sender<Incoming>,
-) {
-    let (reply, answer) = std::sync::mpsc::channel();
-    let wait = gentle_core::browser::answer_within(&op);
-    let answer = if tx.send_blocking(Incoming::Browser { op, reply }).is_err() {
-        gentle_core::browser::error("closed", "the app is closing")
-    } else {
-        answer.recv_timeout(wait).unwrap_or_else(|_| {
-            gentle_core::browser::error("timeout", "the app didn't answer in time")
-        })
-    };
-    let mut line = answer.to_string();
-    line.push('\n');
-    let _ = stream.write_all(line.as_bytes());
+    if let Some(command) = message.workspace {
+        let (reply, answer) = std::sync::mpsc::channel::<WorkspaceReply>();
+        let _ = std::thread::Builder::new()
+            .name("workspace-op".into())
+            .spawn(move || {
+                let result = match answer.recv_timeout(Duration::from_secs(25)) {
+                    Ok(result) => result,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        Err("The app is closing".into())
+                    }
+                    Err(_) => {
+                        Err("Request outcome unknown; check the workspace before retrying".into())
+                    }
+                };
+                if let Ok(mut line) = serde_json::to_vec(&result) {
+                    line.push(b'\n');
+                    let _ = stream.write_all(&line);
+                }
+            });
+        return Some(Incoming::Workspace { command, reply });
+    }
+    if let Some(op) = message.browser {
+        let (reply, answer) = std::sync::mpsc::channel();
+        let wait = gentle_core::browser::answer_within(&op);
+        let _ = std::thread::Builder::new()
+            .name("browser-op".into())
+            .spawn(move || {
+                let answer = match answer.recv_timeout(wait) {
+                    Ok(answer) => answer,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        gentle_core::browser::error("closed", "the app is closing")
+                    }
+                    Err(_) => gentle_core::browser::error("timeout", "the app didn't answer in time"),
+                };
+                let mut line = answer.to_string();
+                line.push('\n');
+                let _ = stream.write_all(line.as_bytes());
+            });
+        return Some(Incoming::Browser { op, reply });
+    }
+    let _ = stream.write_all(b"ok\n");
+    Some(Incoming::Open(message.request))
 }
 
 /// 128 random bits from the OS clock, pid and address-space layout; enough
