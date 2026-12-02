@@ -197,6 +197,11 @@ impl PaneHost for ZtermHost {
         self.screen_draft(pane).ok().flatten()
     }
 
+    fn screen(&self, pane: u64) -> Option<String> {
+        let pane = pane.to_string();
+        self.output(&["read", pane.as_str(), "--visible"]).ok()
+    }
+
     fn set_draft(&self, pane: u64, text: &str) -> Result<()> {
         match self.screen_draft(pane)? {
             Some(draft) if draft == text => return Ok(()),
