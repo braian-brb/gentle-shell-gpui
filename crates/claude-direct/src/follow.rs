@@ -223,6 +223,13 @@ impl Follow {
                     }
                 };
                 while let Some(Ok(event)) = events.next_event() {
+                    // zanagsu: the pane closed: its `zterm events` would
+                    // outlive the bridge (it never ends); stop it first.
+                    if event.ev == "close" && event.pane == pane {
+                        drop(events);
+                        let _ = sender.send(Incoming::State(Box::new(event)));
+                        return;
+                    }
                     if sender.send(Incoming::State(Box::new(event))).is_err() {
                         return;
                     }

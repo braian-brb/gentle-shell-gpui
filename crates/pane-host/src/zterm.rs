@@ -113,8 +113,12 @@ impl PaneHost for ZtermHost {
             .map(u64::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        let mut args: Vec<&str> = vec!["events", "--agents"];
-        if !listed.is_empty() {
+        let mut args: Vec<&str> = vec!["events"];
+        // zanagsu: `--agents` drops the `close` of a pane (it carries no
+        // agent), so a bridge following given panes never saw them go.
+        if listed.is_empty() {
+            args.push("--agents");
+        } else {
             args.push("--pane");
             args.push(&listed);
         }
