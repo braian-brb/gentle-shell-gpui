@@ -189,7 +189,13 @@ const RULE: char = '\u{2500}';
 /// How many columns the box leaves unused on the right of a wrapped row.
 const BOX_SLACK: usize = 4;
 /// Hints Claude Code shows right under its box (after Ctrl+U, an update…).
-const HINTS: &[&str] = &["to paste deleted text", "Restart to update", "for shortcuts", "Update installed"];
+const HINTS: &[&str] = &[
+    "to paste deleted text",
+    "Restart to update",
+    "for shortcuts",
+    "Update installed",
+    "Transcript saving is off",
+];
 /// The two columns a box's wrapped and continued rows keep as padding.
 const BOX_PAD: &str = "  ";
 
@@ -217,8 +223,12 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // kitty placeholder rows between the rule and the prompt line: they are
     // part of the box, not text, and are skipped.
     let mut above = marker.checked_sub(1)?;
+    // A blank row may sit between the thumbnails and the prompt line.
+    if above > 0 && is_blank(lines[above]) && is_thumb_row(lines[above - 1]) {
+        above -= 1;
+    }
     let mut thumbs = false;
-    while above > 0 && marker - above <= THUMB_ROWS && is_thumb_row(lines[above]) {
+    while above > 0 && marker - above <= THUMB_ROWS + 1 && is_thumb_row(lines[above]) {
         above -= 1;
         thumbs = true;
     }
@@ -241,18 +251,25 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
         return None;
     };
     let width = lines[rule].chars().count();
-    let full = |line: &str| line.chars().count() + BOX_SLACK >= width;
-    // The prompt line and the rows under it that belong to the box.
-    let mut rows: Vec<(&str, bool)> = vec![(prompt_text(lines[marker])?, full(lines[marker]))];
+    // Claude Code wraps the draft by word: a row continues the one above when
+    // the row's first word would not have fit at the end of that one (a row
+    // the one above filled, a word longer than a row, too). Any other break is
+    // the person's own. Asking only "is the row above full?" stopped at the
+    // first row a long word pushed down, and the draft came back cut.
+    let wraps = |above: &str, row: &str| {
+        let word = row.split_whitespace().next().map_or(0, |word| word.chars().count());
+        word > 0 && above.chars().count() + 1 + word + BOX_SLACK > width
+    };
+    // The prompt line and the rows under it that belong to the box, each with
+    // whether it continues the row above.
+    let mut rows: Vec<(&str, bool)> = vec![(prompt_text(lines[marker])?, false)];
+    let mut last = lines[marker];
     // A box with a closing rule (older Claude Code) bounds the draft itself;
-    // without one, only a row the one above filled continues it: under a
-    // short row comes the footer.
+    // without one, only a row that wraps the one above continues it: under
+    // the draft's last row come the hints and the footer.
     let closed = lines[marker + 1..].iter().any(|line| is_rule(line));
     for line in &lines[marker + 1..] {
         if is_rule(line) {
-            break;
-        }
-        if !closed && !rows.last().is_some_and(|(row, row_full)| *row_full && !row.trim().is_empty()) {
             break;
         }
         let Some(row) = line.strip_prefix(BOX_PAD) else {
@@ -262,18 +279,22 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
         if HINTS.iter().any(|hint| row.contains(hint)) {
             break;
         }
-        rows.push((row, full(line)));
+        let wrapped = !last.trim().is_empty() && wraps(last, line);
+        if !closed && !wrapped {
+            break;
+        }
+        rows.push((row, wrapped));
+        last = line;
     }
     let mut draft = String::new();
-    let mut wrapped = false;
-    for (ix, (row, row_full)) in rows.iter().enumerate() {
-        // A full row continues on the next one; any other break is the
-        // person's own.
-        if ix > 0 && !wrapped {
-            draft.push('\n');
+    for (ix, (row, wrapped)) in rows.iter().enumerate() {
+        // A wrapped row goes on after the space the wrap took; any other
+        // break is the person's own.
+        if ix > 0 {
+            draft.push(if *wrapped { ' ' } else { '\n' });
         }
-        draft.push_str(row.trim_end());
-        wrapped = *row_full && !row.trim().is_empty();
+        let row = if *wrapped { row.trim() } else { row.trim_end() };
+        draft.push_str(row);
     }
     // A box it reads and finds empty is `Some("")`; `None` is a screen that is
     // not the box, which says nothing about the draft.
@@ -623,6 +644,7 @@ mod tests {
             "the box's own space is no text"
         );
         assert_eq!(draft.matches("word").count(), 100, "{draft:?}");
+        assert!(!draft.contains("wordword"), "a wrap keeps its space: {draft:?}");
         // The empty box under the same rules holds nothing.
         assert_eq!(draft_from_screen(EMPTY).as_deref(), Some(""));
     }
@@ -646,6 +668,37 @@ mod tests {
         let draft = draft_from_screen(&screen).expect("the box's draft");
         assert!(!draft.contains("paste deleted"), "{draft:?}");
         assert_eq!(draft.matches("word").count(), 100);
+    }
+
+    /// zanagsu: a real capture (Claude Code 2.1.334, 159 columns) of the
+    /// prompt the user wrote in zterm: word-wrapped over four rows, two video
+    /// paths drawn as chips (their badge row and thumbnails above the prompt
+    /// line, a blank row between) and the transcript hint under the box. The
+    /// desktop read it as only its first rows ("...sinocrnizado por ejemplo"),
+    /// so pushes from the composer never matched the box and it kept the text
+    /// after the prompt was sent.
+    #[test]
+    fn a_word_wrapped_draft_with_chips_comes_back_whole() {
+        let screen = include_str!("../tests/screens/wrapped-chips.txt");
+        let draft = draft_from_screen(screen).expect("the box's draft");
+        assert!(draft.starts_with("corregir porque no me deja borrar"), "{draft:?}");
+        assert!(draft.contains("no esta bien sinocrnizado por ejemplo"), "{draft:?}");
+        assert!(draft.contains("que aparecen y desaparecen en el desktop"), "{draft:?}");
+        assert!(draft.ends_with("en el dekstop dice tres cosas"), "{draft:?}");
+        assert!(!draft.contains('\n'), "its wrapped rows are one line: {draft:?}");
+        assert!(!draft.contains("Transcript"), "{draft:?}");
+        // The same box once sent: empty, under the turn's band.
+        let sent = screen
+            .lines()
+            .map(|line| match line {
+                l if l.starts_with('\u{203a}') => "\u{203a}\u{a0}",
+                l if l.starts_with("  ") && !l.contains("Transcript") => "",
+                l => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sent = sent.replace("waiting for input", "working\u{2026}");
+        assert_eq!(draft_from_screen(&sent).as_deref(), Some(""));
     }
 
     #[test]

@@ -1,10 +1,16 @@
 //! zanagsu: the agents strip over the composer, like Claude Code's list over
-//! its prompt: while a helper or a background job runs, one row for the
-//! session (`main`) and one per helper or job, each with its state dot, its
+//! its prompt: while a helper runs, one row for the session (`main`) and
+//! one per helper (background jobs stay in the Agents window: see
+//! `STRIP_JOBS`), each with its state dot, its
 //! name, one line of what it does now, and on the right its time and output
 //! tokens, ticking every second. A finished one stays a few seconds, then
 //! goes. With the composer empty, ↓ walks into it, Enter (or a click) opens
 //! that helper's chat (a job's output), Esc or ↑ from the top goes back.
+//!
+//! A helper tab (the zterm pane a helper runs in, opened from a row) shows
+//! the same strip, its `main`'s rows, so it can go back to `main` or on to
+//! another helper without the tab bar. As in zterm, the tab's own row has
+//! the filled dot and bold name; the others a ring.
 
 use std::time::Duration;
 
@@ -20,6 +26,11 @@ use gentle_core::transcript::format_tokens;
 /// How long a finished helper or job keeps its row.
 const LINGER_MS: u64 = 5_000;
 
+/// zanagsu: Claude Code's list under the reply shows only `main` and its
+/// subagents, not background Bash jobs; the desktop shows the same. The
+/// jobs keep their place in the Agents window's Jobs tab.
+const STRIP_JOBS: bool = false;
+
 #[derive(Clone)]
 pub(in crate::features::session) enum StripTarget {
     Main,
@@ -27,9 +38,21 @@ pub(in crate::features::session) enum StripTarget {
     Job(String),
 }
 
+/// zanagsu: the agent tab a helper tab belongs to, and the helper's label
+/// (its zterm tab name), set by the window.
+#[derive(Clone)]
+pub(crate) struct StripHost {
+    pub view: WeakEntity<SessionView>,
+    pub label: String,
+}
+
 #[derive(Clone)]
 pub(in crate::features::session) struct StripRow {
     target: StripTarget,
+    /// This tab's own row.
+    current: bool,
+    /// A helper's Agent description: the label of the zterm pane it runs in.
+    label: Option<String>,
     active: bool,
     color: Hsla,
     name: String,
@@ -52,6 +75,8 @@ impl SessionView {
                 }
                 rows.push(StripRow {
                     target: StripTarget::Agent(agent.id.clone()),
+                    current: false,
+                    label: agent.description.clone(),
                     active,
                     color: status_color(&agent.status),
                     name: agent.agent.clone(),
@@ -67,7 +92,7 @@ impl SessionView {
                 });
             }
         }
-        if self.desktop.jobs_ready() {
+        if STRIP_JOBS && self.desktop.jobs_ready() {
             for job in self.desktop.jobs() {
                 let active = job.ended_at.is_none() && job.status == "running";
                 if !active && !recent(job.ended_at) {
@@ -75,6 +100,8 @@ impl SessionView {
                 }
                 rows.push(StripRow {
                     target: StripTarget::Job(job.id.clone()),
+                    current: false,
+                    label: None,
                     active,
                     color: status_color(&job.status),
                     name: "bash".into(),
@@ -92,6 +119,8 @@ impl SessionView {
             0,
             StripRow {
                 target: StripTarget::Main,
+                current: false,
+                label: None,
                 active: running,
                 color: if running { ui::warning() } else { ui::muted() },
                 name: "main".into(),
@@ -107,6 +136,84 @@ impl SessionView {
         rows
     }
 
+    /// The `main` tab this helper tab belongs to, while it is still open.
+    fn strip_host_view(&self) -> Option<Entity<SessionView>> {
+        self.strip_host.as_ref().and_then(|host| host.view.upgrade())
+    }
+
+    /// The rows this tab draws, its own marked: a helper tab borrows its
+    /// `main`'s (its row is the helper whose description is the tab's zterm
+    /// label, else the only helper); any other tab its own, `main` first.
+    pub(in crate::features::session) fn strip_view_rows(&self, cx: &App) -> Vec<StripRow> {
+        let Some(host) = self.strip_host_view() else {
+            let mut rows = self.strip_rows();
+            if let Some(main) = rows.first_mut() {
+                main.current = true;
+            }
+            return rows;
+        };
+        let label = self.strip_host.as_ref().map(|h| h.label.as_str());
+        let mut rows = host.read(cx).strip_rows();
+        let is_agent = |r: &StripRow| matches!(r.target, StripTarget::Agent(_));
+        let mine = rows
+            .iter()
+            .position(|r| is_agent(r) && r.label.as_deref() == label)
+            .or_else(|| match rows.iter().filter(|r| is_agent(r)).count() {
+                1 => rows.iter().position(is_agent),
+                _ => None,
+            });
+        for (ix, row) in rows.iter_mut().enumerate() {
+            row.current = Some(ix) == mine;
+        }
+        rows
+    }
+
+    /// zanagsu: the window tells a helper tab which agent tab it belongs to
+    /// (`None`: none, or that tab is closed). The composer then says who it
+    /// writes to, as zterm's does.
+    pub fn set_strip_host(
+        &mut self,
+        host: Option<(WeakEntity<SessionView>, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let same = match (&self.strip_host, &host) {
+            (None, None) => true,
+            (Some(old), Some((view, label))) => old.view == *view && old.label == *label,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.strip_host = host.map(|(view, label)| StripHost { view, label });
+        let placeholder = match &self.strip_host {
+            Some(_) => format!("Message @{}…", self.strip_helper_name(cx)),
+            None => "What are we cooking?".into(),
+        };
+        self.composer
+            .update(cx, |c, cx| c.set_placeholder(placeholder, window, cx));
+        cx.notify();
+    }
+
+    /// The helper this tab shows, by its agent's name (`general-purpose`),
+    /// else its label.
+    pub(in crate::features::session) fn strip_helper_name(&self, cx: &App) -> String {
+        self.strip_view_rows(cx)
+            .into_iter()
+            .find(|r| r.current)
+            .map(|r| r.name)
+            .or_else(|| self.strip_host.as_ref().map(|h| h.label.clone()))
+            .unwrap_or_default()
+    }
+
+    /// The badge over a helper tab's composer: its label.
+    pub(in crate::features::session) fn strip_host_label(&self) -> Option<&str> {
+        self.strip_host
+            .as_ref()
+            .map(|h| h.label.as_str())
+            .filter(|l| !l.is_empty())
+    }
+
     /// Keeps the clocks moving while the strip shows.
     fn tick_strip(&mut self, cx: &mut Context<Self>) {
         if self.strip_ticker.is_some() {
@@ -117,7 +224,7 @@ impl SessionView {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let keep = this
                     .update(cx, |this, cx| {
-                        let keep = !this.strip_rows().is_empty();
+                        let keep = !this.strip_view_rows(cx).is_empty();
                         if !keep {
                             this.strip_ticker = None;
                             this.strip_cursor = None;
@@ -134,7 +241,7 @@ impl SessionView {
     }
 
     pub(super) fn render_agents_strip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let rows = self.strip_rows();
+        let rows = self.strip_view_rows(cx);
         if rows.is_empty() {
             return None;
         }
@@ -150,6 +257,7 @@ impl SessionView {
         for (ix, row) in rows.into_iter().enumerate() {
             let selected = cursor == Some(ix);
             let target = row.target.clone();
+            let current = row.current;
             let right = match (row.elapsed_ms, row.tokens) {
                 (Some(ms), Some(t)) => {
                     format!("{} · ↓ {} tokens", ui::format_duration(ms), format_tokens(t))
@@ -162,12 +270,13 @@ impl SessionView {
                 .flex_none()
                 .size(rems(7. / 16.))
                 .rounded_full()
-                .map(|d| {
-                    if row.active || !matches!(row.target, StripTarget::Main) {
-                        d.bg(row.color)
-                    } else {
-                        d.border_1().border_color(ui::muted())
-                    }
+                // As zterm: this tab's row filled, the others a ring, in
+                // their state's color while they run.
+                .map(|d| match (row.current, row.active) {
+                    (true, true) => d.bg(row.color),
+                    (true, false) => d.bg(ui::fg()),
+                    (false, true) => d.border_1().border_color(row.color),
+                    (false, false) => d.border_1().border_color(ui::muted()),
                 });
             list = list.child(
                 h_flex()
@@ -183,14 +292,14 @@ impl SessionView {
                     .when(selected, |d| d.bg(ui::surface()))
                     .hover(|d| d.bg(ui::surface().opacity(0.6)))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_strip_target(target.clone(), window, cx);
+                        this.open_strip_target(target.clone(), current, window, cx);
                     }))
                     .child(dot)
                     .child(
                         div()
                             .flex_none()
-                            .text_color(if row.active || selected { ui::fg() } else { ui::muted() })
-                            .when(row.active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .text_color(if row.current || selected { ui::fg() } else { ui::muted() })
+                            .when(row.current, |d| d.font_weight(FontWeight::BOLD))
                             .child(row.name),
                     )
                     .child(
@@ -198,7 +307,7 @@ impl SessionView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(if row.active { ui::fg() } else { ui::muted() })
+                            .text_color(if row.current { ui::fg() } else { ui::muted() })
                             .child(row.now),
                     )
                     .child(div().flex_none().text_color(ui::muted()).child(right)),
@@ -207,17 +316,49 @@ impl SessionView {
         Some(list.into_any_element())
     }
 
-    fn open_strip_target(&mut self, target: StripTarget, window: &mut Window, cx: &mut Context<Self>) {
+    /// A row picked: this tab's own goes back to typing; in a helper tab the
+    /// others are its `main`'s to open (`main` itself shows that tab).
+    fn open_strip_target(
+        &mut self,
+        target: StripTarget,
+        current: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.strip_cursor = None;
+        cx.notify();
+        if current {
+            let focus = self.composer.focus_handle(cx);
+            window.focus(&focus, cx);
+            return;
+        }
+        if let Some(host) = self.strip_host_view() {
+            // What `main` shows in its own tab (a job's output, the Agents
+            // window) needs that tab on screen; a helper's own tab doesn't.
+            let in_main = match &target {
+                StripTarget::Main | StripTarget::Job(_) => true,
+                StripTarget::Agent(_) => matches!(
+                    crate::features::session::helper_open::choice(cx),
+                    crate::features::session::helper_open::HelperOpen::Modal
+                ),
+            };
+            host.update(cx, |host, cx| {
+                match target {
+                    StripTarget::Main => {}
+                    StripTarget::Agent(id) => host.open_helper(id, cx),
+                    StripTarget::Job(id) => host.show_job(&id, cx),
+                }
+                if in_main {
+                    cx.emit(crate::features::session::SessionEvent::Reveal);
+                }
+            });
+            return;
+        }
         match target {
-            StripTarget::Main => {
-                let focus = self.composer.focus_handle(cx);
-                window.focus(&focus, cx);
-            }
+            StripTarget::Main => {}
             StripTarget::Agent(id) => self.open_helper(id, cx),
             StripTarget::Job(id) => self.show_job(&id, cx),
         }
-        cx.notify();
     }
 
     /// ↓ / ↑ / Enter / Esc over the strip while the composer is empty.
@@ -240,7 +381,7 @@ impl SessionView {
             self.strip_cursor = None;
             return false;
         }
-        let rows = self.strip_rows();
+        let rows = self.strip_view_rows(cx);
         if rows.is_empty() {
             self.strip_cursor = None;
             return false;
@@ -252,8 +393,8 @@ impl SessionView {
             ("up", Some(0)) | ("escape", Some(_)) => self.strip_cursor = None,
             ("up", Some(c)) => self.strip_cursor = Some(c.min(last) - 1),
             ("enter", Some(c)) => {
-                let target = rows[c.min(last)].target.clone();
-                self.open_strip_target(target, window, cx);
+                let row = &rows[c.min(last)];
+                self.open_strip_target(row.target.clone(), row.current, window, cx);
                 return true;
             }
             _ => {

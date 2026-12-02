@@ -27,6 +27,7 @@ use gentle_core::transcript::{Block, Item, NoticeLevel, ToolStatus, assistant_vi
 
 mod activity;
 mod agents_strip; // zanagsu: the agents strip over the composer
+pub(crate) use agents_strip::StripHost;
 mod cards;
 mod composer;
 mod dialogs;

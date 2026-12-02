@@ -185,6 +185,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::shared::diagnostics::render("Workspace");
+        self.sync_strip_hosts(window, cx); // zanagsu
         // Follow keyboard focus into panes (a terminal focused by its own click).
         if let Some(tab) = self.tab()
             && let Some(inside) = tab.leaves().into_iter().find(|id| {

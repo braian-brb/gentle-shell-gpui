@@ -97,6 +97,13 @@ install)
     rm -rf "$next"
     ;;
 run)
+    # The desktop and everything it spawns (agents, its terminal, builds run
+    # there) get their own scope: inside the compositor's cgroup, systemd-oomd
+    # killed the whole Hyprland session when they ate RAM+swap.
+    if [ -z "${GSG_SCOPED:-}" ] && systemd-run --user --scope --quiet true >/dev/null 2>&1; then
+        GSG_SCOPED=1 exec systemd-run --user --scope --quiet --collect --slice=app.slice --unit="gsg-desktop-$$" sh "$0" "$@"
+    fi
+    unset GSG_SCOPED
     # Arguments go to the base (the daily desktop passes --profile zanagsu).
     # The build leaves its sysroot beside the base (a launch from the
     # compositor may have no rustc on PATH).
