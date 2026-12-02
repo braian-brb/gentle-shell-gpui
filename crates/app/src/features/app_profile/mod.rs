@@ -427,8 +427,10 @@ pub fn pi_agent() -> bool {
 
 /// A bare command name found on the PATH, else beside the running app (a
 /// build drops the bridge next to it, `zanagsu/update.sh`), else beside the
-/// dist binary when the daily desktop runs hot (`GSG_HOT_DIST`: the running
-/// exe is then `target/hot/hot/hot-app-base`); a path is kept as is.
+/// dist binary when the daily desktop runs hot (the running exe is then
+/// `target/hot-daily/live/hot-app-base`, and the base moves `GSG_HOT_DIST`
+/// out of the environment into gentle-keep's `hot-dist`: read both); a path
+/// is kept as is.
 fn agent_bin(command: &str, home: Option<&Path>) -> PathBuf {
     let path = expand(command, home);
     if path.components().count() > 1 {
@@ -437,8 +439,9 @@ fn agent_bin(command: &str, home: Option<&Path>) -> PathBuf {
     let beside_app = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let beside_dist = std::env::var_os("GSG_HOT_DIST")
-        .and_then(|dist| Path::new(&dist).parent().map(Path::to_path_buf));
+    let beside_dist = gentle_keep::process::get::<PathBuf>("hot-dist")
+        .or_else(|| std::env::var_os("GSG_HOT_DIST").map(PathBuf::from))
+        .and_then(|dist| dist.parent().map(Path::to_path_buf));
     std::env::var_os("PATH")
         .iter()
         .flat_map(std::env::split_paths)
