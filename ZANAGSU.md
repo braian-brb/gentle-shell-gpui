@@ -422,7 +422,11 @@ may be using.
    (`gentle_hot_unmount`), its root goes with `gentle_keep::set_reloading`
    on, so terminals (`TerminalView::kept`, key in `SavedPane.keep`) and
    agents (`agent:<file>`) park instead of ending, the new build restores the
-   layout and takes them back, and the rest is shut down. A change to the
+   layout and takes them back (the base waits one placeholder frame first:
+   the last frame holds the shown views). What a tab not built yet will take
+   stays parked; each parked thing carries its own shutdown and ends only
+   when no pane of the layout names it (`gentle_keep::retain`, at the mount
+   and on every save: a closed tab ends its own). A change to the
    stable part (`crates/hot-deps`, `crates/keep`, the base, `Cargo.lock`,
    the compiler or flags) changes `HOT_BASE_ID`: the base sees another
    `HOT_UI_BASE_ID` (or a failing dlopen) and, once `sh zanagsu/hot-app.sh`

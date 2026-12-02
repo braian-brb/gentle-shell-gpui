@@ -151,7 +151,11 @@ fn main() {
                             }
                             hot_deps::gentle_keep::set_reloading(true);
                             window.replace_root(cx, |_, _| Placeholder);
+                            window.refresh();
                         });
+                        // The last frame drawn still holds the shown views: one
+                        // frame of the placeholder releases them (and they park).
+                        cx.background_executor().timer(Duration::from_millis(200)).await;
                         let r = r.and_then(|_| {
                             handle.update(cx, |_, window, cx| {
                                 hot_deps::gentle_keep::set_reloading(false);

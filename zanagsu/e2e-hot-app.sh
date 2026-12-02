@@ -84,6 +84,7 @@ other_before=$(sleeper 614)
 key 1
 n=0
 until [ "$(sleeper)" ]; do
+    [ $((n % 30)) = 29 ] && key 1
     n=$((n + 1)); [ $n -gt 300 ] && fail "no terminal running sleep 613 in 30 s"
     sleep 0.1
 done
