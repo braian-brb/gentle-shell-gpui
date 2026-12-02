@@ -114,6 +114,10 @@ pub(in crate::features::session) struct DraftShare {
     /// A prompt sent while a push was on its way: it goes when the push lands,
     /// so the bridge never types into a box the push is still filling.
     held: Option<(String, Vec<Attachment>)>,
+    /// The person changed the composer by hand since a push last carried it
+    /// to the box (reset with the share: a share that just started lets the
+    /// box win over a stale composer).
+    edited: bool,
 }
 
 impl DraftShare {
@@ -276,7 +280,10 @@ impl SessionView {
             self.draft.pushed_at = Some(Instant::now());
             // What the box holds now is what was typed into it.
             match pushed {
-                Some(text) => self.draft.known = Some(text),
+                Some(text) => {
+                    self.draft.edited = false;
+                    self.draft.known = Some(text);
+                }
                 None => self.draft.known = None,
             }
             if let Some((message, images)) = self.draft.held.take() {
@@ -337,6 +344,14 @@ impl SessionView {
         // overwritten or wiped by a read.
         // A share that just started (nothing seen yet) takes a box that holds
         // text: what was written in zterm wins over a stale composer.
+        // This side lost track of the box (a push found it hidden or unread)
+        // while the person was typing here: their text is the draft. The box
+        // is only what this side knows now, and the composer goes to it.
+        if self.draft.known.is_none() && self.draft.edited && !same(&composer, &text) {
+            self.draft.known = Some(text);
+            self.draft.typed_at = Some(Instant::now());
+            return;
+        }
         let untouched = composer.is_empty()
             || self.draft.known.as_deref().is_some_and(|known| same(known, &composer))
             || (self.draft.known.is_none() && !text.is_empty());
@@ -460,6 +475,7 @@ impl SessionView {
             .last()
             .map_or(0, |line| line.chars().map(char::len_utf16).sum::<usize>())
             as u32;
+        self.draft.edited = false;
         let text = text.to_string();
         self.composer.update(cx, |state, cx| {
             state.set_value(text, window, cx);
@@ -473,6 +489,7 @@ impl SessionView {
     pub(in crate::features::session) fn draft_typed(&mut self) {
         if self.draft.pane.is_some() {
             self.draft.typed_at = Some(Instant::now());
+            self.draft.edited = true;
         }
     }
 
@@ -483,6 +500,7 @@ impl SessionView {
         if self.draft.pane.is_none() {
             return;
         }
+        self.draft.edited = false;
         self.draft.typed_at = None;
         self.draft.sent = self.draft.known.take().filter(|known| !known.is_empty());
         self.draft.known = Some(String::new());
