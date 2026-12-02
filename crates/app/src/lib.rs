@@ -48,6 +48,7 @@ pub fn main() {
     // `--profile X` / `--profile=X` before the command picks the profile
     // (`app_profile::apply` reads it anywhere), never the command.
     let mut args = std::env::args().skip(1).peekable();
+    let mut profile_flag = false;
     while let Some(arg) = args.peek() {
         if arg == features::app_profile::FLAG {
             args.next();
@@ -57,6 +58,16 @@ pub fn main() {
         } else {
             break;
         }
+        profile_flag = true;
+    }
+    // The command then talks to that profile's app (its data folder).
+    if profile_flag
+        && matches!(
+            args.peek().map(String::as_str),
+            Some("workspace" | "--device" | "--browser" | "--screen")
+        )
+    {
+        features::app_profile::apply();
     }
     match args.next().as_deref() {
         Some("workspace") => std::process::exit(workspace_cli::run(args.collect())),
