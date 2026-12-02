@@ -75,9 +75,10 @@ export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HO
 export HOME="$tmp/home" SHELL="$tmp/shenv" XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
     GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" GENTLE_SHELL_GPUI_WAYLAND=1
 dist=$repo/target/dist/gentle-shell-gpui
-# The launch's URL and prompt: the first mount uses them, a relaunch for a
+# The launch's URL (--prompt takes the same path, but opens an agent tab
+# and the terminal check below wants the saved one): a relaunch for a
 # new base (below) must not again.
-"$dist" --profile zanagsu --open-url "http://127.0.0.1:9/launch-url" --prompt "e2e launch prompt" >"$tmp/base.log" 2>&1 &
+"$dist" --profile zanagsu --open-url "http://127.0.0.1:9/launch-url" >"$tmp/base.log" 2>&1 &
 base=$!
 pids="$pids $base"
 n=0
