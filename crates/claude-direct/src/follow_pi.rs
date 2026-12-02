@@ -835,7 +835,18 @@ mod tests {
         follow.seed_from_list();
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
-        assert!(out.is_empty(), "the seed is history, not events");
+        // The seed may tell the app the pane's model; it never plays records:
+        // the history is history, so only the metadata events may be here.
+        let meta = ["model_changed", "thinking_level_changed"];
+        let replayed = String::from_utf8_lossy(&out)
+            .lines()
+            .filter(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|v| {
+                    v["type"].as_str().is_none_or(|kind| !meta.contains(&kind))
+                })
+            })
+            .count();
+        assert_eq!(replayed, 0, "the seed is history, not events: {out:?}");
         (follow, calls)
     }
 
@@ -891,6 +902,11 @@ mod tests {
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
         let events = events_from(&out);
+        // zanagsu: the model the live turn tells is metadata, not conversation.
+        let events: Vec<_> = events
+            .into_iter()
+            .filter(|event| !matches!(event["type"].as_str(), Some("model_changed" | "thinking_level_changed")))
+            .collect();
         assert_eq!(
             types(&events),
             [

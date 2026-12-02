@@ -6174,13 +6174,13 @@ fn the_bridge_output_fills_the_chat_the_helpers_and_the_jobs(cx: &mut TestAppCon
             "the subagent call: {tools:?}"
         );
         assert!(
-            tools.iter().any(|(name, _)| name == "Bash"),
+            tools.iter().any(|(name, _)| name == "bash"),
             "the background job call: {tools:?}"
         );
         assert!(
             tools
                 .iter()
-                .any(|(name, output)| name == "Bash" && output.contains("background")),
+                .any(|(name, output)| name == "bash" && output.contains("background")),
             "the job's tool result: {tools:?}"
         );
     });

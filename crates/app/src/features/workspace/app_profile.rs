@@ -32,7 +32,7 @@ impl Workspace {
         let Some(pane) = self.new_pane(PaneKind::Terminal, cwd, None, None, window, cx) else {
             return;
         };
-        self.push_pane_tab(pane, window, cx);
+        self.push_pane_tab(pane, true, window, cx);
         let terminal = self.panes.get(&pane).and_then(|p| {
             p.item
                 .view

@@ -1,0 +1,246 @@
+#!/bin/sh
+# zanagsu: synchronization zterm <-> desktop (zterm mirror, follow tabs, Alt+A),
+# measured in real time. Same isolated scaffold as e2e-zterm-keys.sh (headless
+# sway, zterm session `e2e-sync`, its own XDG_RUNTIME_DIR; no Hyprland, no live
+# zterm session is ever touched; keys and clicks stay inside the scaffold).
+#
+#   zanagsu/e2e-sync.sh                     (target/debug/gentle-shell-gpui)
+#   GS_BIN=target/dist/gentle-shell-gpui zanagsu/e2e-sync.sh
+#   ZTERM_BIN=/path/zterm  KEEP=1 (keeps the tmp dir with the shots)
+#
+# Exits 0 when it passes.
+set -eu
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+GS=$(realpath "${GS_BIN:-$here/target/debug/gentle-shell-gpui}")
+ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-e2e-sync.XXXXXX")
+S=e2e-sync
+LIMIT_MS=1000
+
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK \
+    ZTERM_SESSION ZTERM_PANE ZTERM_AGENT_ID ZTERM_AGENT_PID
+export XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" \
+    XDG_CONFIG_HOME="$tmp/config" ZTERM_STATE_DIR="$tmp/agents" \
+    ZTERM_CONFIG="$tmp/config/zterm/config.toml" ZTERM_BIN="$ZTERM" \
+    GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" SHELL=/bin/sh
+mkdir -p "$XDG_RUNTIME_DIR/zterm" "$ZTERM_STATE_DIR" "$tmp/config/zterm" \
+    "$tmp/config/gentle-shell-gpui" "$tmp/data" "$tmp/shots" "$tmp/w1" "$tmp/w2" "$tmp/w3"
+chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
+: >"$ZTERM_CONFIG"
+# Alt+A runs `claude` in zterm: a stand-in that prints its arguments and waits.
+# With $tmp/state-on it also says "claude idle" like the SessionStart hook.
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/claude" <<EOF
+#!/bin/sh
+echo "FAKE-CLAUDE \$*"
+[ -e "$tmp/state-on" ] && ZTERM_AGENT_PID=\$\$ "$HOME/.local/bin/zterm-agent-state" claude idle </dev/null
+read _; sleep 600
+EOF
+chmod +x "$tmp/bin/claude"
+export PATH="$tmp/bin:$PATH"
+echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
+cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOF
+{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" } } } }
+EOF
+
+pids=""
+cleanup() {
+    "$ZTERM" --kill-session "$S" >/dev/null 2>&1 || true
+    for p in $pids; do kill "$p" 2>/dev/null || true; done
+    if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
+}
+trap cleanup EXIT
+fail() {
+    echo "FAIL: $*"
+    shot fail
+    echo "--- zterm ls"; z ls || true
+    echo "--- procs"; procs || true
+    tail -n 30 "$tmp/gs.log" 2>/dev/null | sed 's/^/gs| /'
+    KEEP=1
+    exit 1
+}
+z() { "$ZTERM" "$@" --session "$S"; }
+spaces() { z ls 2>/dev/null | jq -s '[.[].space] | unique | length'; }
+tabs_of() { z ls | jq -s --argjson s "$1" '[.[] | select(.space == $s) | .tab] | unique | length'; }
+# Wait up to 6 s for `$2` to print `$1`.
+until_is() {
+    want=$1; shift; n=0
+    while [ "$("$@")" != "$want" ]; do
+        n=$((n + 1)); [ $n -gt 60 ] && return 1
+        sleep 0.1
+    done
+}
+# rwait: like until_is but a hard limit of $1 ms; 0 ok, 1 too slow, prints ms.
+rwait() {
+    want=$1; limit=$2; shift 2
+    t0=$(date +%s%N); n=0
+    while [ "$("$@")" != "$want" ]; do
+        n=$((n + 1)); [ $n -gt 300 ] && { echo 30000; return 1; }
+        sleep 0.1
+    done
+    ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+    echo "$ms"
+    [ "$ms" -le "$limit" ]
+}
+shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
+procs() { pgrep -af "gsg-claude-direct|gentle-shell-gpui" | grep -F host-session || true; }
+# 1 when a follow bridge for $1 runs here, 0 when not (so rwait checks it).
+follow_pids() { pgrep -f "gsg-claude-direct.*--follow-pane $1( |$)" >/dev/null && echo 1 || echo 0; }
+attached() { pgrep -f "pane-attach $1( |\$)" >/dev/null && echo yes || echo no; }
+agent_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .agent // "none"'; }
+key() { wtype -s 300 "$@"; sleep 0.4; }
+typed_in() {
+    wtype -s 300 "echo $1" -k Return
+    n=0
+    while [ $n -lt 10 ]; do
+        for p in $(z ls | jq -r .pane); do
+            z read "$p" 2>/dev/null | grep -q "^$1$" && { echo "$p"; return; }
+        done
+        n=$((n + 1)); sleep 0.3
+    done
+    echo none
+}
+
+echo "== up: zterm $S, headless sway, desktop ($GS)"
+"$ZTERM" --server --session "$S" --cwd "$tmp/w1" 2>>"$tmp/zterm.log" &
+pids="$pids $!"
+until_is 1 spaces || fail "zterm server did not start"
+z space new --cwd "$tmp/w2" --name dos >/dev/null
+z space new --cwd "$tmp/w3" --name tres >/dev/null
+until_is 3 spaces || fail "zterm did not make 3 spaces"
+
+printf 'output HEADLESS-1 resolution 1400x900\ndefault_border none\n' >"$tmp/sway.conf"
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 &
+pids="$pids $!"
+n=0
+while ! ls "$XDG_RUNTIME_DIR"/wayland-* >/dev/null 2>&1; do
+    n=$((n + 1)); [ $n -gt 50 ] && { cat "$tmp/sway.log"; fail "sway did not start"; }
+    sleep 0.1
+done
+WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
+export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
+windows() { swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length'; }
+(cd "$tmp/w1" && exec "$GS") >"$tmp/gs.log" 2>&1 &
+pids="$pids $!"
+n=0
+while [ "$(windows)" = 0 ]; do
+    n=$((n + 1)); [ $n -gt 300 ] && fail "the desktop opened no window in 30 s"
+    sleep 0.1
+done
+sleep 3
+key -k Escape
+shot 0-up
+
+alive() { z ls | jq -e --argjson p "$1" 'select(.pane == $p)' >/dev/null; }
+space_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .space'; }
+first_pane_of() { z ls | jq -s -r --arg n "$1" '[.[] | select(.space_name == $n)][0].pane'; }
+p1=$(first_pane_of w1); p2=$(first_pane_of dos); p3=$(first_pane_of tres)
+
+echo "== 1. zterm tab with an agent appears in the desktop: follow tab in <= ${LIMIT_MS} ms"
+: >"$tmp/state-on"
+out=$(z tab new --space 1 --cwd "$tmp/w1" --run 'claude --model claude-opus-5-5 --effort medium'); pa=$(echo "$out" | jq -r .pane)
+ms=$(rwait 1 "$LIMIT_MS" follow_pids "$pa") || fail "follow tab for zterm pane $pa took ${ms} ms (limit ${LIMIT_MS})"
+echo "   follow tab for $pa: ${ms} ms"
+n=0
+until z read "$pa" 2>/dev/null | grep -q "FAKE-CLAUDE"; do
+    n=$((n + 1)); [ $n -gt 60 ] && fail "pane $pa never printed FAKE-CLAUDE"
+    sleep 0.1
+done
+sleep 1.5
+shot 1-zterm-tab-agent
+
+echo "== 2. zterm closes that agent tab: the follow tab is gone in <= ${LIMIT_MS} ms"
+t0=$(date +%s%N)
+z close "$pa" >/dev/null
+while [ "$(follow_pids "$pa")" = 1 ]; do
+    sleep 0.1; [ $(( ($(date +%s%N) - t0) / 1000000 )) -gt 5000 ] && fail "follow tab for $pa still alive 5 s after zterm close"
+done
+ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+echo "   follow tab closed: ${ms} ms"
+[ "$ms" -le "$LIMIT_MS" ] || fail "follow tab for $pa closed after ${ms} ms (limit ${LIMIT_MS})"
+[ "$(tabs_of 1)" = 1 ] || fail "zterm space 1 still has $(tabs_of 1) tabs after close"
+
+echo "== 3. Alt+A in the current space (desktop): its agent opens in zterm <= 6 s"
+s2=$(space_of "$p1")
+out=$(z tab new --space "$s2" --cwd "$tmp/w1" --run 'sleep 600'); at=$(echo "$out" | jq -r .pane)
+until_is 2 tabs_of "$s2" || fail "setup: no second tab in space $s2"
+sleep 1.5
+key -k Escape
+sleep 0.5
+key -M alt u -m alt; sleep 1
+got=$(typed_in E2E-UNO)
+[ "$got" = "$p1" ] || fail "Alt+U typed in pane $got, wanted $p1"
+key -M alt 2 -m alt
+got=$(typed_in E2E-TAB2)
+[ "$got" = "$at" ] || fail "Alt+2 typed in pane $got, wanted $at"
+key -M alt a -m alt
+t0=$(date +%s%N)
+until_is 3 tabs_of "$s2" || fail "Alt+A: space $s2 has $(tabs_of "$s2") tabs, agent tab did not open"
+echo "   Alt+A agent tab: $(( ($(date +%s%N) - t0) / 1000000 )) ms after keydown"
+pa2=$(z ls | jq -r --argjson s "$s2" --argjson p "$at" 'select(.space == $s and .pane != $p) | .pane' | head -n1)
+n=0
+until z read "$pa2" 2>/dev/null | grep -q "FAKE-CLAUDE --model claude-opus-5-5 --effort medium"; do
+    n=$((n + 1)); [ $n -gt 60 ] && fail "pane $pa2 does not run claude"
+    sleep 0.1
+done
+[ "$(z ls | jq -r --argjson p "$pa2" 'select(.pane == $p) | .cwd')" = "$tmp/w1" ] || fail "agent pane $pa2 not in $tmp/w2"
+ms=$(rwait 1 "$LIMIT_MS" follow_pids "$pa2") || fail "follow tab for the Alt+A agent took ${ms} ms"
+echo "   follow tab for Alt+A agent: ${ms} ms"
+sleep 1.5
+shot 3-alt-a
+
+echo "== 4. a message typed in the desktop chat arrives to the zterm pane exactly once"
+n=0
+until [ "$(attached "$pa2")" = no ]; do
+    n=$((n + 1)); [ $n -gt 60 ] && fail "the agent pane $pa2 is still shown as a terminal, not its chat"
+    sleep 0.1
+done
+# The state hook said idle only with state-on, which we set; keep it set.
+before=$(z ls | jq -r --argjson p "$pa2" 'select(.pane == $p) | .state')
+wtype -s 400 "E2E-ONCE-uno a message from the desktop"
+sleep 0.5
+wtype -k Return
+t0=$(date +%s%N)
+n=0
+until z read "$pa2" 2>/dev/null | grep -q "E2E-ONCE-uno"; do
+    n=$((n + 1)); [ $n -gt 60 ] && fail "the zterm pane $pa2 never got the desktop message (state $before)"
+    sleep 0.1
+done
+echo "   message landed: $(( ($(date +%s%N) - t0) / 1000000 )) ms"
+cnt=$(z read "$pa2" 2>/dev/null | grep -c "E2E-ONCE-uno")
+[ "$cnt" = 1 ] || fail "the message arrived $cnt times to pane $pa2 (wanted once)"
+sleep 1
+shot 4-message-once
+
+echo "== 5. zterm closes a shell's space: the desktop drops it <= 6 s (Alt+W then check)"
+s3=$(space_of "$p3")
+known=$(z ls | jq -r .pane)
+key -M alt c -m alt
+until_is 4 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 4"
+pn=$(z ls | jq -r .pane | grep -vxF "$known" | head -n1)
+sn=$(space_of "$pn")
+sleep 1.5
+# Close from zterm's side (external change): the desktop must follow.
+t0=$(date +%s%N)
+z close "$pn" >/dev/null
+n=0
+while z ls | jq -e --argjson p "$pn" 'select(.pane == $p)' >/dev/null 2>&1; do
+    n=$((n + 1)); [ $n -gt 30 ] && fail "zterm did not close $pn"
+    sleep 0.1
+done; echo "   (zterm close confirmed)"
+# the desktop functioning probe: Alt+U (space 1) still types in $p1
+key -M alt u -m alt
+got=$(typed_in E2E-POS1)
+[ "$got" = "$p1" ] || fail "after external close, Alt+U typed in $got, wanted $p1"
+echo "   desktop still sane after external close (checked $(( ($(date +%s%N) - t0) / 1000000 )) ms after)"
+shot 5-external-close
+
+echo "== 6. zterm space move renumbers; Alt+U (space 1) lands in the pane that is now first"
+z space move "$(space_of "$p3")" 1 >/dev/null
+sleep 1.5
+got=$(typed_in E2E-MOVED)
+[ "$got" = "$p3" ] || fail "after space move, Alt+U typed in $got, wanted the moved pane $p3"
+shot 6-space-move
+
+echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, message once, external close, space move"

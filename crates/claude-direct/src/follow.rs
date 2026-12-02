@@ -659,7 +659,16 @@ impl Follow {
         // and sends it when the turn ends, which is what the app expects when
         // it steers — and no second `agent_start` goes out: the turn in course
         // owns the tab.
-        let typed = self.type_over_ask(&message, out);
+        // zanagsu: the images go as files whose paths the pane attaches, and
+        // the composer's `[Image #N]` tokens give way to the pane's own.
+        let (message, images) = match command["images"].as_array() {
+            Some(images) if !images.is_empty() => match crate::images::save(images) {
+                Ok(paths) => (crate::images::strip_tokens(&message), paths),
+                Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
+            },
+            _ => (message, Vec::new()),
+        };
+        let typed = self.type_over_ask(&message, &images, out);
         if typed.is_ok() && self.busy {
             // Mid-turn, Claude Code files the prompt as an attachment, not as
             // the person's `user` record: remembering it here keeps the chat
@@ -683,8 +692,13 @@ impl Follow {
     /// declines the ask and the message goes once the pane takes input. The
     /// host refuses to type into an ask (`"code":"ask"`), which left the tab
     /// with an error and no way on.
-    fn type_over_ask(&mut self, message: &str, out: &mut impl Write) -> Result<()> {
-        let refused = match self.type_prompt(message) {
+    fn type_over_ask(
+        &mut self,
+        message: &str,
+        images: &[std::path::PathBuf],
+        out: &mut impl Write,
+    ) -> Result<()> {
+        let refused = match self.type_prompt(message, images) {
             Err(error) if is_ask_refusal(&error) => error,
             done => return done,
         };
@@ -696,7 +710,7 @@ impl Follow {
         let mut last = refused;
         for _ in 0..ASK_RETRIES {
             std::thread::sleep(ASK_RETRY_GAP);
-            match self.type_prompt(message) {
+            match self.type_prompt(message, images) {
                 Err(error) if is_ask_refusal(&error) => last = error,
                 done => return done,
             }
@@ -707,16 +721,21 @@ impl Follow {
     /// Type `message` into the pane's box and press Enter. With the shared
     /// draft (`share_draft`) the box may already hold it: then only Enter goes,
     /// or it would be sent twice. A box holding something else is emptied
-    /// first, so the prompt goes out alone.
-    fn type_prompt(&self, message: &str) -> Result<()> {
+    /// first, so the prompt goes out alone. zanagsu: each image path is
+    /// pasted on its own first (the pane attaches it as `[Image #N]`), and a
+    /// shared draft is never taken as the prompt then: it lacks them.
+    fn type_prompt(&self, message: &str, images: &[std::path::PathBuf]) -> Result<()> {
         match self.host.draft(self.pane) {
-            Some(draft) if draft == message => return self.host.send(self.pane, "", true),
+            Some(draft) if draft == message && images.is_empty() => {
+                return self.host.send(self.pane, "", true);
+            }
             Some(draft) if !draft.is_empty() => {
                 // Not emptied (a long paste, a box it cannot read): typed anyway.
                 let _ = self.host.set_draft(self.pane, "");
             }
             _ => {}
         }
+        crate::images::paste(self.host.as_ref(), self.pane, images)?;
         self.host.send(self.pane, message, true)
     }
 
@@ -1996,6 +2015,9 @@ struct Stream {
     live: Option<(usize, String)>,
     /// The open message was started by a live block, not by a record.
     live_opened: bool,
+    /// zanagsu: the message that ended last, so the rest of its tool calls
+    /// (parallel ones, written one record each) don't open another.
+    ended: Option<String>,
 }
 
 impl Stream {
@@ -2104,9 +2126,14 @@ impl Stream {
             self.usage = usage(&message["usage"]);
             self.live_opened = false;
         }
+        let parts = message["content"].as_array().cloned().unwrap_or_default();
+        // zanagsu: a message ends at its first tool call (below); the calls
+        // after it under the same id are only tools starting, not a message.
+        let more_calls = self.ended.as_deref() == Some(id)
+            && parts.iter().all(|part| part["type"] == "tool_use");
         // One API message arrives as one record per block, all under the same
         // id: the first opens the message, the rest add to it.
-        if self.id.as_deref() != Some(id) {
+        if self.id.as_deref() != Some(id) && !more_calls {
             events.extend(self.close());
             self.id = Some(id.to_string());
             self.open = true;
@@ -2118,7 +2145,7 @@ impl Stream {
                 "message": {"role": "assistant", "content": [], "usage": self.usage},
             }));
         }
-        for part in message["content"].as_array().cloned().unwrap_or_default() {
+        for part in parts {
             match part["type"].as_str() {
                 Some("text") => {
                     let text = part["text"].as_str().unwrap_or_default().to_string();
@@ -2142,15 +2169,25 @@ impl Stream {
                 }
                 Some("tool_use") => {
                     let call = part["id"].as_str().unwrap_or_default().to_string();
-                    if self
-                        .blocks
-                        .iter()
-                        .any(|block| block["type"] == "toolCall" && block["id"] == call.as_str())
+                    if self.tools.contains_key(&call)
+                        || self.blocks.iter().any(|block| {
+                            block["type"] == "toolCall" && block["id"] == call.as_str()
+                        })
                     {
                         continue;
                     }
                     let name = part["name"].as_str().unwrap_or_default().to_string();
                     let arguments = part["input"].clone();
+                    if !self.open {
+                        events.push(json!({
+                            "type": "tool_execution_start",
+                            "toolCallId": call.clone(),
+                            "toolName": name.clone(),
+                            "args": arguments.clone(),
+                        }));
+                        self.tools.insert(call, (name, arguments));
+                        continue;
+                    }
                     let index = self.next_index();
                     events.push(self.update(
                         index,
@@ -2192,7 +2229,16 @@ impl Stream {
         // tool call) may not come for a while — Claude Code writes it after
         // the permission prompt — so the message ends here, and what follows
         // under the same id opens one of its own, as the history reader does.
-        if self.blocks.iter().any(|block| block["type"] == "text") {
+        //
+        // zanagsu: a tool call ends it too. Pi's message ends before its tools
+        // run; one left open while they did kept its item streaming, so the
+        // chat drew its "Working…" above the tool card and a second one at
+        // the end once the tool was done (two at once on every tool turn).
+        if self
+            .blocks
+            .iter()
+            .any(|block| matches!(block["type"].as_str(), Some("text" | "toolCall")))
+        {
             events.extend(self.close());
         }
         events
@@ -2278,7 +2324,9 @@ impl Stream {
             return Vec::new();
         }
         self.open = false;
-        self.id = None;
+        // zanagsu: the message ends here; a following record under the same id
+        // only starts its tools, and the follow-live block is gone with it.
+        self.ended = self.id.take();
         self.live = None;
         let live_opened = std::mem::take(&mut self.live_opened);
         let content = std::mem::take(&mut self.blocks);
@@ -2395,7 +2443,7 @@ mod tests {
 
     use pane_host::{EventStream, PaneInfo};
 
-    fn fixture() -> PathBuf {
+    pub(super) fn fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/follow-transcript.jsonl")
     }
 
@@ -2672,8 +2720,9 @@ mod tests {
         assert_eq!(ends.len(), 1, "{events:?}");
         assert_eq!(ends[0]["message"]["content"][1]["text"], "Miro los videos.");
 
-        // The tool call that comes later under the same id is a message of
-        // its own, and the answer's text stays the last text.
+        // zanagsu: the tool call that comes later under the same id only
+        // starts the tool (no second, empty message), and the answer's text
+        // stays the last text.
         writeln!(
             file,
             "{}",
@@ -2685,7 +2734,7 @@ mod tests {
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
         let events = events_from(&out);
-        assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
+        assert_eq!(of_type(&events, "message_start").len(), 0, "{events:?}");
         assert_eq!(of_type(&events, "tool_execution_start").len(), 1);
         assert_eq!(follow.last_text, "Miro los videos.");
         let _ = std::fs::remove_file(path);
@@ -2827,6 +2876,42 @@ mod tests {
         assert_eq!(events[0]["data"]["disposition"], "queued");
         assert!(of_type(&events, "agent_start").is_empty());
         assert!(follow.busy);
+    }
+
+    /// zanagsu: each image goes to a file whose path is pasted on its own
+    /// (Claude Code attaches it as `[Image #N]`), then the text without the
+    /// composer's tokens, submitted.
+    #[test]
+    fn a_prompts_images_are_pasted_as_paths_before_its_text() {
+        let (mut follow, calls) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        let png = "iVBORw0KGgo=";
+        follow
+            .command(
+                &json!({"id": "1", "type": "prompt", "message": "compará [Image #1] con [Image #2] ",
+                    "images": [
+                        {"type": "image", "data": png, "mimeType": "image/png"},
+                        {"type": "image", "data": png, "mimeType": "image/jpeg"},
+                    ]}),
+                &mut out,
+            )
+            .unwrap();
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        let path = |call: &str, extension: &str| {
+            let path = call
+                .strip_prefix("send 7 ")
+                .and_then(|rest| rest.strip_suffix(" false"))
+                .unwrap()
+                .to_string();
+            assert!(path.ends_with(extension), "{path}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG\r\n\x1a\n");
+            let _ = std::fs::remove_file(path);
+        };
+        path(&calls[0], ".png");
+        path(&calls[1], ".jpg");
+        assert_eq!(calls[2], "send 7 compará con true");
+        assert_eq!(of_type(&events_from(&out), "agent_start").len(), 1);
     }
 
     #[test]
@@ -3524,3 +3609,7 @@ mod tests {
         assert!(list_events(&out).contains(&"agents_update".to_string()));
     }
 }
+
+#[cfg(test)]
+#[path = "follow_replay.rs"]
+mod replay;

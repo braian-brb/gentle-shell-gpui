@@ -150,7 +150,7 @@ impl Workspace {
                 }) {
                     view.update(cx, |view, cx| view.show(event.1.clone(), cx));
                 }
-                this.push_pane_tab(id, window, cx);
+                this.push_pane_tab(id, true, window, cx);
                 if this.sidebar_visible && this.sidebar_history_active {
                     this.toggle_sidebar(cx);
                 }

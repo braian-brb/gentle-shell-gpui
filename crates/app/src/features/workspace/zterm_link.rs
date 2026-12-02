@@ -81,6 +81,8 @@ impl Workspace {
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     if this.zterm_link.poll_once() {
                         this.zterm_open_awaited(window, cx);
+                        this.zterm_unfollowed(window, cx);
+                        this.zterm_autoopen(window, cx);
                         this.zterm_promote(window, cx);
                         cx.notify();
                     }
@@ -961,7 +963,7 @@ impl Workspace {
         let cwd = PathBuf::from(&row.cwd);
         let cwd = if cwd.is_dir() { cwd } else { self.root() };
         if chat_ready(row) {
-            self.zterm_follow(row, cwd, window, cx);
+            self.zterm_follow(row, cwd, true, window, cx);
             return;
         }
         self.zterm_attach(row.id, cwd, window, cx);
@@ -1000,7 +1002,7 @@ impl Workspace {
                 .get(&terminal)
                 .map(|pane| pane.cwd.clone())
                 .unwrap_or_else(|| self.root());
-            self.zterm_follow(&row, cwd, window, cx);
+            self.zterm_follow(&row, cwd, true, window, cx);
             self.zterm_link.terminals.remove(&row.id);
             if self.panes.contains_key(&terminal) {
                 self.close_pane_now(terminal, window, cx);
@@ -1022,6 +1024,7 @@ impl Workspace {
         &mut self,
         row: &PaneInfo,
         cwd: PathBuf,
+        activate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1060,7 +1063,7 @@ impl Workspace {
             pane.follow = true;
         }
         self.zterm_link.panes.insert(row.id, id);
-        self.push_pane_tab(id, window, cx);
+        self.push_pane_tab(id, true, window, cx);
     }
 
     /// zanagsu: ⌘⇧U -- the other side of a zterm pane: from its chat to the
@@ -1207,6 +1210,72 @@ impl Workspace {
         self.zterm_link.awaiting_space = None;
         self.zterm_link.open.insert(row.space);
         self.open_zterm_pane(&row, window, cx);
+    }
+
+    /// zanagsu/e2e-sync.sh: a follow tab whose desktop pane is gone (the
+    /// person closed it, the app kept itself) is not opened by itself again:
+    /// the pane ids die, the host's panes are not left behind.
+    fn zterm_unfollowed(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        let dead: Vec<u64> = self
+            .zterm_link
+            .panes
+            .iter()
+            .filter(|(_, id)| !self.panes.contains_key(id))
+            .map(|(pane, _)| *pane)
+            .collect();
+        for pane in dead {
+            self.zterm_link.panes.remove(&pane);
+            self.zterm_link.dismissed.insert(pane);
+        }
+    }
+
+    /// zanagsu/e2e-sync.sh: a tab the host made by itself (a task run from
+    ///     a zterm shell, a window's clone) opens here as its chat within
+    /// the same moment, without taking the person's screen: the tab the chat
+    /// sits in stays, the chat appears in the sidebar and the rail as zterm
+    /// lists the pane. Panes the person sent away are not opened again.
+    fn zterm_autoopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows: Vec<PaneInfo> = self
+            .zterm_link
+            .rows()
+            .iter()
+            .filter(|row| zterm_link::chat_ready(row))
+            .filter(|row| !self.zterm_link.shows(row.id))
+            .filter(|row| !self.zterm_link.dismissed.contains(&row.id))
+            .cloned()
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let person = self.focused_pane();
+        for row in rows {
+            let cwd = PathBuf::from(&row.cwd);
+            let cwd = if cwd.is_dir() { cwd } else { self.root() };
+            self.zterm_follow_of_row(&row, cwd, window, cx);
+        }
+        // The person keeps looking where they were.
+        if let Some(person) = person
+            && self.panes.contains_key(&person)
+        {
+            self.reveal_pane(person, window, cx);
+        }
+    }
+
+    /// The parts of `zterm_follow` a pane that only shows up in a row gets:
+    /// no reveal, the walk open itself.
+    fn zterm_follow_of_row(
+        &mut self,
+        row: &PaneInfo,
+        cwd: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.zterm_link.panes.get(&row.id).copied()
+            && self.panes.contains_key(&id)
+        {
+            return;
+        }
+        self.zterm_follow(row, cwd, false, window, cx);
     }
 
     /// Close tab `tab` of `space` in the host (every pane of it), and the

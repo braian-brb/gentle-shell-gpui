@@ -17,7 +17,7 @@ impl Workspace {
         // split again.
         self.zoom = None;
         let Some(tab) = self.tab().filter(|t| t.is_built()) else {
-            self.push_pane_tab(new, window, cx);
+            self.push_pane_tab(new, true, window, cx);
             return;
         };
         let kind = self.panes.get(&new).map(|p| p.item.kind);
@@ -42,7 +42,7 @@ impl Workspace {
             .into_iter()
             .max_by(|a, b| (a.1 * a.2).total_cmp(&(b.1 * b.2)));
         let Some((target, w, h)) = largest else {
-            self.push_pane_tab(new, window, cx);
+            self.push_pane_tab(new, true, window, cx);
             return;
         };
         let axis = if w >= h * 1.2 {
@@ -51,7 +51,7 @@ impl Workspace {
             SplitAxis::Vertical
         };
         if !fits_split(axis, w, h) {
-            self.push_pane_tab(new, window, cx);
+            self.push_pane_tab(new, true, window, cx);
             return;
         }
         if let Some(tree) = self.tab_mut().and_then(|t| t.built_tree_mut()) {
@@ -61,10 +61,13 @@ impl Workspace {
         self.schedule_save(cx);
     }
 
-    /// Opens an already built pane as a new tab.
+    /// Opens an already built pane as a new tab, shown at once; false when
+    /// it must remain in the sidebar without taking the person's screen
+    /// (the auto-opened follow of a tab zterm made by itself).
     pub(super) fn push_pane_tab(
         &mut self,
         pane: PaneId,
+        activate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -90,7 +93,11 @@ impl Workspace {
             },
         });
         let index = space.tabs.len() - 1;
-        self.activate(index, window, cx);
+        if activate {
+            self.activate(index, window, cx);
+        } else {
+            self.schedule_save(cx);
+        }
     }
 
     /// Approximate on-screen size of each pane in the current tab.
@@ -227,7 +234,7 @@ impl Workspace {
                 tab.state.set_focused(restored);
             }
         }
-        self.push_pane_tab(id, window, cx);
+        self.push_pane_tab(id, true, window, cx);
         self.schedule_save(cx);
     }
 
@@ -598,7 +605,7 @@ impl Workspace {
         // pane of the agent tab that asked for it.
         let cwd = from.read(cx).cwd().clone();
         if let Some(id) = self.open_subagent_chat(from, helper, cwd, window, cx) {
-            self.push_pane_tab(id, window, cx);
+            self.push_pane_tab(id, true, window, cx);
         }
     }
 
@@ -743,7 +750,7 @@ impl Workspace {
         let Some(pane) = self.new_pane(kind, target, prompt, resume, window, cx) else {
             return;
         };
-        self.push_pane_tab(pane, window, cx);
+        self.push_pane_tab(pane, true, window, cx);
     }
 
     /// Build tab `tab_index` of workspace `space_index` if it is still an
@@ -934,7 +941,7 @@ impl Workspace {
             .find(|(id, ..)| *id == focused)
             .is_none_or(|(_, w, h)| fits_split(axis, w, h));
         if !room {
-            self.push_pane_tab(pane, window, cx);
+            self.push_pane_tab(pane, true, window, cx);
             return;
         }
         if let Some(tree) = self.tab_mut().and_then(|t| t.built_tree_mut()) {

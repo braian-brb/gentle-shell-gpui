@@ -10,6 +10,32 @@ pub struct ToolSummary {
     pub removed: Option<usize>,
 }
 
+/// zanagsu: a Claude Code tool call in the shape the cards know: its
+/// name as pi's (`Bash` is `bash`, `Glob` is `find`, …) and `file_path` also
+/// as `path`. Any other tool keeps its name and arguments.
+pub fn claude_call(name: &str, args: &Value) -> (String, Value) {
+    let pi = match name {
+        "Bash" => "bash",
+        "Read" => "read",
+        "Write" => "write",
+        "Edit" | "MultiEdit" => "edit",
+        "Grep" => "grep",
+        "Glob" => "find",
+        "LS" => "ls",
+        "WebFetch" => "web_fetch",
+        "WebSearch" => "web_search",
+        other => return (other.to_string(), args.clone()),
+    };
+    let mut args = args.clone();
+    if let Some(map) = args.as_object_mut()
+        && !map.contains_key("path")
+        && let Some(path) = map.get("file_path").cloned()
+    {
+        map.insert("path".into(), path);
+    }
+    (pi.to_string(), args)
+}
+
 pub fn summarize(name: &str, args: &Value, details: &Value) -> ToolSummary {
     let arg = |key: &str| args[key].as_str().unwrap_or_default().to_string();
     let (title, subject) = match name {
@@ -86,11 +112,22 @@ pub fn summarize(name: &str, args: &Value, details: &Value) -> ToolSummary {
             if let Some(first) = title.get_mut(0..1) {
                 first.make_ascii_uppercase();
             }
+            // zanagsu: an MCP tool (`mcp__engram__mem_search`) reads as its
+            // server and tool, `engram · mem_search`.
+            if let Some((server, tool)) = name
+                .strip_prefix("mcp__")
+                .and_then(|rest| rest.split_once("__"))
+            {
+                title = format!("{server} · {tool}");
+            }
+            // zanagsu: what a Claude Code call is about (`skill`, a saved
+            // memory's `title`, a subagent's `description`) before its prompt.
             let subject = [
-                "path", "command", "query", "url", "pattern", "prompt", "task",
+                "path", "command", "query", "url", "pattern", "skill", "title", "description",
+                "prompt", "task",
             ]
             .iter()
-            .find_map(|k| args[*k].as_str())
+            .find_map(|k| args[*k].as_str().filter(|s| !s.trim().is_empty()))
             // zanagsu: else what it was for, its first text argument, or
             // the raw arguments that did not parse (Claude Code's tools).
             .or_else(|| args["description"].as_str())
@@ -101,6 +138,12 @@ pub fn summarize(name: &str, args: &Value, details: &Value) -> ToolSummary {
             })
             .or_else(|| args.as_str())
             .map(|s| crate::text::first_line(s, 120))
+            // zanagsu: or its first number (`id 6240`).
+            .or_else(|| {
+                args.as_object()?
+                    .iter()
+                    .find_map(|(key, v)| v.as_number().map(|n| format!("{key} {n}")))
+            })
             .unwrap_or_default();
             return ToolSummary {
                 title,
@@ -166,6 +209,33 @@ pub fn todo_tasks(details: &Value) -> Option<Vec<TodoTask>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_code_calls_read_like_pis() {
+        let (name, args) = claude_call("Read", &json!({"file_path": "src/a.rs"}));
+        assert_eq!(name, "read");
+        assert_eq!(summarize(&name, &args, &json!({})).subject, "src/a.rs");
+        let (name, _) = claude_call("Bash", &json!({"command": "ls"}));
+        assert_eq!(name, "bash");
+
+        let (name, args) = claude_call(
+            "mcp__engram__mem_search",
+            &json!({"match_mode": "any", "query": "gentle shell"}),
+        );
+        let summary = summarize(&name, &args, &json!({}));
+        assert_eq!(
+            (summary.title.as_str(), summary.subject.as_str()),
+            ("engram · mem_search", "gentle shell")
+        );
+        let summary = summarize("mcp__engram__mem_get_observation", &json!({"id": 6240}), &json!({}));
+        assert_eq!(summary.subject, "id 6240");
+        let summary = summarize(
+            "Agent",
+            &json!({"description": "Fix cards", "prompt": "long\nprompt"}),
+            &json!({}),
+        );
+        assert_eq!(summary.subject, "Fix cards");
+    }
 
     #[test]
     fn edit_counts_come_from_the_diff() {

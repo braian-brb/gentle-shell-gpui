@@ -292,10 +292,13 @@ impl Transcript {
             "message_end" => self.message_end(&event["message"]),
             "tool_execution_start" => {
                 self.running_tools += 1;
+                // zanagsu: Claude Code's tools as the cards know them.
+                let (name, args) =
+                    crate::tools::claude_call(&str_field(event, "toolName"), &event["args"]);
                 self.push(Item::Tool {
                     call_id: str_field(event, "toolCallId"),
-                    name: str_field(event, "toolName"),
-                    args: event["args"].clone(),
+                    name,
+                    args,
                     status: ToolStatus::Running,
                     output: String::new(),
                     images: Vec::new(),
@@ -533,9 +536,12 @@ impl Transcript {
                         let id = str_field(block, "id");
                         let result = results.get(&id);
                         let failed = result.is_some_and(|r| r["isError"] == true);
+                        // zanagsu: Claude Code's tools as the cards know them.
+                        let (name, args) =
+                            crate::tools::claude_call(&str_field(block, "name"), &block["arguments"]);
                         self.items.push(Item::Tool {
-                            name: str_field(block, "name"),
-                            args: block["arguments"].clone(),
+                            name,
+                            args,
                             status: match result {
                                 None if trailing => {
                                     self.running_tools += 1;
