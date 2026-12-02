@@ -115,6 +115,8 @@ pub struct Follow {
     widget: u64,
     /// The lists as last published, so only a real change is an event.
     published: String,
+    /// zanagsu: the plan usage as last published (`rate_limit`).
+    usage: crate::usage::Watch,
     /// The tool calls the session opened, by id: the name and arguments a
     /// later tool result or `task-notification` is read against.
     calls: HashMap<String, (String, Value)>,
@@ -160,6 +162,7 @@ impl Follow {
             desktop: Desktop::default(),
             widget: 0,
             published: String::new(),
+            usage: crate::usage::Watch::default(),
             calls: HashMap::new(),
             subagents: None,
             subagent_tails: HashMap::new(),
@@ -198,6 +201,13 @@ impl Follow {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             self.tail(&mut out)?;
+            // zanagsu: the plan chip follows the usage while the pane is
+            // followed (looked at every `usage::WATCH`, told when it moved).
+            if let Some(snapshots) = self.usage.changed(false) {
+                let data = json!({"source": "response", "snapshots": snapshots});
+                let event = self.desktop.event("rate_limit", data);
+                self.write_widget(&mut out, &event)?;
+            }
         }
         Ok(())
     }
