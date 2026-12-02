@@ -10,6 +10,9 @@
 #   3. a draft long enough to wrap in the box, then Backspace: the same
 #   4. text written in zterm's box -> the composer takes it (checked by typing
 #      one more char in the composer: the box must be that text + the char)
+#   5. typed while the box is hidden (Ctrl+R) -> not overwritten
+#   6. an [Image #1] chip pasted in zterm, then typed and erased from the
+#      composer (the live case of the bug: Backspace never erased)
 #
 # USES THE REAL CLAUDE ACCOUNT for its login, but sends no prompt (no turn).
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
@@ -54,6 +57,7 @@ z() { "$ZTERM" "$@" --session "$S"; }
 shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
 fail() {
     echo "FAIL: $*"; shot fail
+    z read "$pane" --visible >"$tmp/screen.txt" 2>&1 || true
     echo "--- screen"; z read "$pane" --visible 2>&1 | tail -n 12 || true
     tail -n 15 "$tmp/gs.log" 2>/dev/null | sed 's/^/gs| /'
     KEEP=1; exit 1
@@ -61,8 +65,9 @@ fail() {
 wait_for() { n=0; lim=$(($1 * 10)); shift; until "$@" >/dev/null 2>&1; do n=$((n + 1)); [ $n -gt $lim ] && return 1; sleep 0.1; done; }
 # The box's draft as the screen shows it: the `›` row and the wrapped rows
 # under it (two-space padded) up to the footer, joined, spaces squeezed.
+# zterm draws an image chip between two round caps (U+E0B6, U+E0B4): dropped.
 box() {
-    z read "$pane" --visible 2>/dev/null | sed "s/\xc2\xa0/ /g" | awk '
+    z read "$pane" --visible 2>/dev/null | sed "s/\xc2\xa0/ /g; s/\xee\x82\xb6//g; s/\xee\x82\xb4//g" | awk '
         /^›/ { on = 1; sub(/^› ?/, ""); t = $0; next }
         on && /^  [^ ]/ && !/Transcript|for shortcuts|paste deleted|⏵/ { sub(/^  /, ""); t = t " " $0; next }
         on { on = 0 }
@@ -95,7 +100,7 @@ sleep 3
 wtype -s 300 -k Escape; sleep 0.4
 
 echo "== real claude (haiku) in pane $pane"
-z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state claude --model claude-haiku-5-5" >/dev/null
+z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state WAYLAND_DISPLAY=$WAYLAND_DISPLAY claude --model claude-haiku-5-5" >/dev/null
 z keys "$pane" Enter >/dev/null
 wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
 wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--follow-pane $pane( |\$)'" || fail "the desktop never followed pane $pane"
@@ -147,4 +152,26 @@ z keys "$pane" Escape >/dev/null
 wait_for 3 sh -c "$ZTERM read $pane --visible --session $S | grep -q '^›'" || fail "Escape did not bring the box back"
 box_settles "desde zterm! abc" "composer typed while the box was hidden"
 
-echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown)"
+echo "== 6. an image pasted in zterm's box, then typed and erased from the composer"
+# What the person has live: a [Image #1] chip in the box (pasted in zterm),
+# then text typed and erased from the desktop. (Claude Code reads the headless
+# sway's clipboard: it was started with its WAYLAND_DISPLAY.)
+n_bs=20; bs
+box_settles "" "case 5 erased"
+swaymsg -q 'workspace 2'
+grim "$tmp/img.png"
+wl-copy --type image/png <"$tmp/img.png"
+z keys "$pane" ctrl+v >/dev/null
+has_chip() { box | grep -q "^\[Image #1\]"; }
+wait_for 8 has_chip || fail "the image did not paste in the box: '$(box)'"
+chip=$(box)
+sleep 2
+swaymsg -q 'workspace 1'
+sleep 1
+wtype -s 300 " hola desde el desktop"
+box_settles "$chip hola desde el desktop" "typed after the chip"
+n_bs=8; bs
+box_settles "$chip hola desde el" "8 backspaces after the chip"
+shot 6-chip
+
+echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip)"

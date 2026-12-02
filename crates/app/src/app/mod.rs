@@ -152,7 +152,16 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
         crate::prepare_process();
     }
     // Per mount: only the new build's keys fire (old on_action stay registered).
+    // The Kit's own keys (the input's Backspace, Delete, arrows...) were bound
+    // by the base before the first mount: they are kept from then and bound
+    // again, or the composer would type but never erase.
+    const KIT_KEYS: &str = "gsg-kit-key-bindings";
+    if first {
+        let kit: Vec<KeyBinding> = cx.key_bindings().borrow().bindings().cloned().collect();
+        gentle_keep::ui_thread::set(KIT_KEYS, kit);
+    }
     cx.clear_key_bindings();
+    cx.bind_keys(gentle_keep::ui_thread::get::<Vec<KeyBinding>>(KIT_KEYS).unwrap_or_default());
     let key_messages = init_ui(cx);
     // zanagsu: the old build just saved this layout; what it parked for a
     // pane not in it ends, the rest waits for its tab to be built.

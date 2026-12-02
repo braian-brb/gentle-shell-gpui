@@ -120,3 +120,26 @@ pub mod process {
         slots().lock().unwrap().get(key)?.downcast_ref::<T>().cloned()
     }
 }
+
+/// Values kept for the life of the process on the UI thread only, with no
+/// `Send` bound (GPUI types such as the Kit's key bindings hold `Rc`s). Stable
+/// types only, as above.
+pub mod ui_thread {
+    use std::any::Any;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static SLOTS: RefCell<HashMap<String, Box<dyn Any>>> = RefCell::new(HashMap::new());
+    }
+
+    /// Sets `key` (replacing what was there).
+    pub fn set<T: Any>(key: &str, value: T) {
+        SLOTS.with(|slots| slots.borrow_mut().insert(key.to_string(), Box::new(value)));
+    }
+
+    /// A copy of `key`'s value, if it is a `T`.
+    pub fn get<T: Any + Clone>(key: &str) -> Option<T> {
+        SLOTS.with(|slots| slots.borrow().get(key)?.downcast_ref::<T>().cloned())
+    }
+}

@@ -230,12 +230,23 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     if above > 0 && HINTS.iter().any(|hint| lines[above].contains(hint)) {
         above -= 1;
     }
+    // zanagsu: paste-thumbs closes thumbnails it cut short with a `↓ 2 more`
+    // row (a blank row may follow it): box, not text. Without skipping it a
+    // box with an image chip read as no box once the thumbnail was drawn, the
+    // push found no box and what was typed or erased in the composer never
+    // reached it.
+    if above > 1 && is_blank(lines[above]) && is_more_row(lines[above - 1]) {
+        above -= 1;
+    }
+    if above > 0 && is_more_row(lines[above]) && is_thumb_row(lines[above - 1]) {
+        above -= 1;
+    }
     // A blank row may sit between the thumbnails and the prompt line.
     if above > 0 && is_blank(lines[above]) && is_thumb_row(lines[above - 1]) {
         above -= 1;
     }
     let mut thumbs = false;
-    while above > 0 && marker - above <= THUMB_ROWS + 1 && is_thumb_row(lines[above]) {
+    while above > 0 && marker - above <= THUMB_ROWS + 3 && is_thumb_row(lines[above]) {
         above -= 1;
         thumbs = true;
     }
@@ -330,6 +341,12 @@ const BADGE_ICON: char = '\u{F02E9}';
 
 /// How many thumbnail rows a box may carry above its prompt line.
 const THUMB_ROWS: usize = 12;
+
+/// paste-thumbs' row under thumbnails it cut short: `↓ 2 more`.
+fn is_more_row(line: &str) -> bool {
+    let row = line.trim();
+    row.starts_with('↓') && row.ends_with("more")
+}
 
 /// A row a thumbnail is drawn in: only private-use cells (kitty's Unicode
 /// placeholder, U+10EEEE, and its diacritics) and spaces.
@@ -527,6 +544,12 @@ mod tests {
         );
         let screen = format!("hola\n{rule}\n{badges}\n{prompt}\n  main | AUTO\n");
         assert!(super::draft_from_screen(&screen).is_some());
+        // Thumbnails cut short end in a `↓ 2 more` row, then a blank one.
+        let screen = format!("hola\n{rule}\n{badges}\n{thumb}\n{thumb}\n\u{2193} 2 more\n\n{prompt}\n  main | AUTO\n");
+        assert_eq!(
+            super::draft_from_screen(&screen).as_deref(),
+            Some("que onda todo bien? [Image #1] [Image #2]")
+        );
         // A plain text row there is still no box.
         let screen = format!("hola\n{rule}\nnot a badge\n{prompt}\n");
         assert_eq!(super::draft_from_screen(&screen), None);
