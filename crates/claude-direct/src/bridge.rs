@@ -20,6 +20,7 @@ use crate::desktop::{self, Desktop};
 use crate::map::Translator;
 use crate::models;
 use crate::permissions::{self, Pending};
+use crate::questions::{self, Asking};
 use crate::resume;
 
 /// How long an interrupt gets before the turn is declared gone.
@@ -68,6 +69,9 @@ pub struct Bridge {
     mode_dirty: bool,
     /// Permission asks Claude Code is waiting on, by the dialog's id.
     pending: HashMap<String, Pending>,
+    /// zanagsu: the `AskUserQuestion` asks among them, walked one dialog at a
+    /// time, by the id of the dialog on screen.
+    questions: HashMap<String, Asking>,
     /// How many permission dialogs went out, for their ids.
     permission_seq: u64,
     extra: Vec<String>,
@@ -166,6 +170,7 @@ impl Bridge {
             mode_dirty: false,
             permission_mode,
             pending: HashMap::new(),
+            questions: HashMap::new(),
             permission_seq: 0,
             extra,
             cwd,
@@ -494,7 +499,7 @@ impl Bridge {
                 self.respond(out, id, "new_session", Value::Null, true)
             }
             // The app's answer to a permission dialog.
-            "extension_ui_response" => self.answer_permission(command),
+            "extension_ui_response" => self.answer_permission(command, out),
             "clear_queue" => self.respond(
                 out,
                 id,
@@ -779,6 +784,7 @@ impl Bridge {
         }
         // The asks in flight died with the process.
         self.pending.clear();
+        self.questions.clear();
     }
 
     /// Whether Claude Code asks this bridge before a tool it may not run.
@@ -793,13 +799,70 @@ impl Bridge {
             // Any other control request is not a question for the person.
             return Ok(());
         };
+        // zanagsu: a question is asked whole, not allowed or denied.
+        let request = &record["request"];
+        if request["tool_name"] == questions::TOOL {
+            let asked = questions::parse(&request["input"]);
+            if !asked.is_empty() {
+                let mut asking = Asking::new(asked, pending.request_id.clone(), &id);
+                let dialog = asking.start();
+                let shown = asking.id().to_string();
+                self.pending.insert(shown.clone(), pending);
+                self.questions.insert(shown, asking);
+                return self.write(out, &dialog);
+            }
+        }
         self.pending.insert(id, pending);
         self.write(out, &dialog)
     }
 
+    /// zanagsu: one step of an `AskUserQuestion`: the next dialog, or the
+    /// answers as the tool's own input (`answers`: question → labels): the
+    /// `control_response` to send, `None` while a dialog is still on screen.
+    fn answer_question(
+        &mut self,
+        id: &str,
+        command: &Value,
+        out: &mut impl Write,
+    ) -> Result<Option<Value>> {
+        let (Some(mut asking), Some(pending)) = (self.questions.remove(id), self.pending.remove(id))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(match asking.answer(command) {
+            questions::Step::Dialog(dialog) => {
+                let shown = asking.id().to_string();
+                self.pending.insert(shown.clone(), pending);
+                self.questions.insert(shown, asking);
+                self.write(out, &dialog)?;
+                return Ok(None);
+            }
+            questions::Step::Done(answers) => {
+                let mut input = pending.input.clone();
+                input["answers"] = Value::Object(questions::answers_map(&asking.questions, &answers));
+                let answered = Pending { input, ..pending };
+                permissions::answer(&answered, Some(permissions::OPTIONS[0]))
+            }
+            questions::Step::Cancelled => permissions::answer(&pending, None),
+        }))
+    }
+
     /// The app's answer to a permission dialog, back to Claude Code as the
     /// `control_response` it is waiting on.
-    fn answer_permission(&mut self, command: &Value) -> Result<()> {
+    fn answer_permission(&mut self, command: &Value, out: &mut impl Write) -> Result<()> {
+        if let Some(id) = command["id"].as_str()
+            && self.questions.contains_key(id)
+        {
+            let Some(answer) = self.answer_question(id, command, out)? else {
+                return Ok(());
+            };
+            let Some(claude) = self.claude.as_mut() else {
+                return Ok(());
+            };
+            return writeln!(claude.stdin, "{answer}")
+                .and_then(|_| claude.stdin.flush())
+                .map_err(|error| anyhow!(error));
+        }
         let Some(pending) = command["id"]
             .as_str()
             .and_then(|id| self.pending.remove(id))
@@ -892,6 +955,63 @@ fn requested_model(command: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// zanagsu: a direct tab asks every question of an `AskUserQuestion`
+    /// (not "allow / deny") and answers with the tool's input plus `answers`.
+    #[test]
+    fn an_ask_user_question_comes_back_as_its_answers() {
+        let line = include_str!("../fixtures/ask-user-question.jsonl")
+            .lines()
+            .find(|line| line.contains(questions::TOOL))
+            .unwrap();
+        let record: Value = serde_json::from_str(line).unwrap();
+        let input = record["message"]["content"][0]["input"].clone();
+        let request = json!({
+            "type": "control_request",
+            "request_id": "req-1",
+            "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": input},
+        });
+        let options = Options {
+            cwd: Some(std::env::temp_dir().join("gsg-ask-test")),
+            ..Options::default()
+        };
+        let mut bridge = Bridge::new(options, mpsc::channel().0);
+        let mut out = Vec::new();
+        bridge.permission_request(&request, &mut out).unwrap();
+        let last = |out: &[u8]| -> Value {
+            serde_json::from_str(String::from_utf8_lossy(out).lines().last().unwrap()).unwrap()
+        };
+        let first = last(&out);
+        assert_eq!(first["title"], "(1/2) Database: Which database should the service use?");
+        let mut step = |id: &Value, value: &str, out: &mut Vec<u8>| {
+            bridge
+                .answer_question(
+                    id.as_str().unwrap(),
+                    &json!({"type": "extension_ui_response", "id": id, "value": value}),
+                    out,
+                )
+                .unwrap()
+        };
+        assert!(step(&first["id"], "PostgreSQL — Full SQL server", &mut out).is_none());
+        let second = last(&out);
+        assert_eq!(second["options"][2], "[ ] Export — CSV and JSON");
+        assert!(step(&second["id"], "[ ] Export — CSV and JSON", &mut out).is_none());
+        let second = last(&out);
+        assert!(step(&second["id"], "[ ] Auth — Login and sessions", &mut out).is_none());
+        let second = last(&out);
+        let answer = step(&second["id"], "Done", &mut out).expect("the answer");
+        assert_eq!(answer["response"]["request_id"], "req-1");
+        let decision = &answer["response"]["response"];
+        assert_eq!(decision["behavior"], "allow");
+        assert_eq!(
+            decision["updatedInput"]["answers"],
+            json!({
+                "Which database should the service use?": "PostgreSQL",
+                "Which features should ship first?": "Auth, Export",
+            })
+        );
+        assert_eq!(decision["updatedInput"]["questions"][1]["multiSelect"], true);
+    }
 
     #[test]
     fn a_model_switch_resolves_to_the_id_claude_takes() {

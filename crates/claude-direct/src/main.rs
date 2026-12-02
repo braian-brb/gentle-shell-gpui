@@ -14,6 +14,7 @@ mod follow_pi;
 mod map;
 mod models;
 mod permissions;
+mod questions;
 mod resume;
 
 use anyhow::Result;
