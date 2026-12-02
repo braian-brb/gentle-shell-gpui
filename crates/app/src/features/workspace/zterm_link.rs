@@ -88,6 +88,7 @@ impl Workspace {
                         cx.notify();
                     }
                     this.zterm_commands(window, cx);
+                    this.zterm_send_shown();
                     this.zterm_dump();
                 }) else {
                     break;
@@ -174,6 +175,19 @@ impl Workspace {
             .chain(self.zterm_link.terminals.iter())
             .find(|(_, pane)| **pane == focused)
             .map(|(number, _)| *number)
+    }
+
+    /// zanagsu: the pane on screen changed here (a key, a click, the rail):
+    /// zterm's window shows the same pane, without taking the keyboard.
+    fn zterm_send_shown(&mut self) {
+        let shown = self.zterm_shown();
+        if shown == self.zterm_link.shown_sent {
+            return;
+        }
+        self.zterm_link.shown_sent = shown;
+        if let Some(pane) = shown {
+            self.zterm_link.focus(pane);
+        }
     }
 
     /// zanagsu: the host focused a pane by itself (its window, `zterm
@@ -1079,8 +1093,6 @@ impl Workspace {
     /// an agent tab following it, every other pane as the terminal attached to it.
     fn open_zterm_pane(&mut self, row: &PaneInfo, window: &mut Window, cx: &mut Context<Self>) {
         self.zterm_link.select_space(row.space);
-        // zanagsu: zterm's window shows the same pane (without the keyboard).
-        self.zterm_link.focus(row.id);
         let cwd = PathBuf::from(&row.cwd);
         let cwd = if cwd.is_dir() { cwd } else { self.root() };
         if chat_ready(row) {

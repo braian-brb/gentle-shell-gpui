@@ -345,7 +345,8 @@ instead (`app_profile::PATCHED_BUILD`).
    `rename_space`), and `zterm_rename_tab` the tab on screen (`rename_tab`);
    e2e-sync.sh drives both through `GSG_LINK_CMD=<file>` (`rename-space NAME`
    / `rename-tab NAME` lines, a test hook). Focus goes both ways:
-   `open_zterm_pane` asks the host to `focus` the pane it shows (zterm moves
+   a change of the pane on screen here (`zterm_send_shown`, any key or click)
+   asks the host to `focus` it (zterm moves
    its window's view, never the keyboard), and a host `ev focus` (zterm's own
    window, `zterm focus`) shows that pane here (`zterm_host_focus`); a focus
    this desktop asked for in the last 2 s is not followed back, so nothing

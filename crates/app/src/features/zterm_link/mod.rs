@@ -140,6 +140,9 @@ pub struct Link {
     asked: Vec<(u64, Instant)>,
     /// zanagsu: a pane the host focused by itself, for the workspace to show.
     pub host_focus: Option<u64>,
+    /// zanagsu: the pane on screen the host last heard about (or that came
+    /// from the host): a change is sent with `focus`.
+    pub shown_sent: Option<u64>,
 }
 
 /// zanagsu: how often the panes are read again with no event from the host:
@@ -535,11 +538,7 @@ impl Link {
 
     /// zanagsu: the desktop shows pane `pane`: the host's window goes there
     /// too (`zterm focus`, which never takes the keyboard), off the UI thread.
-    /// Not again for the pane it last asked for or the host just focused.
     pub fn focus(&mut self, pane: u64) {
-        if self.asked.last().is_some_and(|(asked, _)| *asked == pane) {
-            return;
-        }
         self.asked.retain(|(_, at)| at.elapsed() < Duration::from_secs(2));
         self.asked.push((pane, Instant::now()));
         let Some(host) = self.host.clone() else {
@@ -553,7 +552,7 @@ impl Link {
     /// zanagsu: the host focused `pane` and the desktop follows it: it is
     /// the last one asked, so showing it does not ask the host back.
     pub fn followed(&mut self, pane: u64) {
-        self.asked.push((pane, Instant::now()));
+        self.shown_sent = Some(pane);
     }
 
     /// Close pane `pane` in the host, off the UI thread. zanagsu: its row
