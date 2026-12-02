@@ -145,6 +145,7 @@ impl Workspace {
             strip = strip.child(self.zterm_top_tab(space, tab, cx));
         }
         strip
+            .children(self.zterm_tower_tab(cx))
             .child(
                 div()
                     .id("zterm-new-tab")
@@ -171,6 +172,73 @@ impl Workspace {
                     })),
             )
             .into_any_element()
+    }
+
+    /// Gentle Tower's tab in the strip, while it is open: it is the desktop's
+    /// own (zterm has no such tab), so without this nothing showed where it
+    /// was, how to come back to it or how to close it. A click shows it, the
+    /// `×` on hover closes it.
+    fn zterm_tower_tab(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self
+            .panes
+            .iter()
+            .find(|(_, pane)| pane.item.kind == PaneKind::Tower)
+            .map(|(id, _)| *id)?;
+        let active = self.focused_pane() == Some(id);
+        Some(
+            h_flex()
+                .id("zterm-tower-tab")
+                .group("zterm-tower-tab")
+                .flex_none()
+                .h(rems(view::TITLE_ITEM / 16.))
+                .pl(rems(10. / 16.))
+                .pr(rems(4. / 16.))
+                .gap(rems(7. / 16.))
+                .items_center()
+                .rounded(rems(8. / 16.))
+                .border_1()
+                .text_size(rems(12.5 / 16.))
+                .cursor_pointer()
+                .occlude()
+                .when(active, |d| {
+                    d.bg(ui::popover_bg().opacity(0.92))
+                        .border_color(ui::border())
+                        .shadow_sm()
+                        .text_color(ui::fg())
+                        .font_weight(FontWeight::MEDIUM)
+                })
+                .when(!active, |d| {
+                    d.border_color(gpui_kit::transparent_black())
+                        .text_color(ui::muted())
+                        .hover(|s| s.bg(ui::surface_hover().opacity(0.6)).text_color(ui::fg()))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Icon::new(IconName::Building2).xsmall())
+                .child("Tower")
+                .child(
+                    div()
+                        .id("zterm-tower-tab-close")
+                        .flex_none()
+                        .size(rems(1.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(rems(5. / 16.))
+                        .text_color(ui::faint())
+                        .invisible()
+                        .group_hover("zterm-tower-tab", |s| s.visible())
+                        .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                        .child(Icon::new(IconName::X).xsmall())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_pane(id, window, cx);
+                        })),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.reveal_pane(id, window, cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     /// One tab of the top strip: its agent's glyph in its state's colour, its

@@ -113,10 +113,15 @@ type Popups = async_channel::Sender<String>;
 /// Where Esc a page didn't use goes ([`ESCAPE_SCRIPT`]): its card.
 type Escapes = async_channel::Sender<()>;
 
-/// What a page tells its browser card, when the card listens.
+/// Where the app's shortcuts pressed inside a page go ([`KEYS_SCRIPT`]):
+/// its surface types them into the window.
+type Keys = async_channel::Sender<String>;
+
+/// What a page tells the app, when someone listens.
 struct Relays {
     popups: Option<Popups>,
     escapes: Option<Escapes>,
+    keys: Option<Keys>,
 }
 
 /// The web view keeps the keyboard, so Esc inside a page never reaches the
@@ -129,12 +134,61 @@ const ESCAPE_SCRIPT: &str = r#"addEventListener("keydown",function(e){if(e.key==
 /// The message [`ESCAPE_SCRIPT`] posts.
 const ESCAPE_MESSAGE: &str = "gentle:escape";
 
+/// zanagsu: on X11 the page's window gets every key pressed with the pointer
+/// over it, so the app's shortcuts die there (a Tower tab fills the window:
+/// no way to another space, tab or the palette without the mouse). This
+/// takes zterm's from the page before its own handlers and posts them:
+/// Alt with a letter, a digit, `,` or `.` (Shift too), Ctrl+Shift+N/X/B/P
+/// and Ctrl+PageUp/PageDown. AltGr types a character and stays the page's.
+const KEYS_SCRIPT: &str = r#"addEventListener("keydown",function(e){if(!window.ipc||e.isComposing||e.metaKey||e.getModifierState("AltGraph"))return;var c=e.code,k=e.key,page=k==="PageDown"||k==="PageUp";if(/^Digit\d$/.test(c))k=c.slice(5);else if(/^Key[A-Z]$/.test(c)&&!/^[a-z]$/i.test(k))k=c.slice(3);if(!page&&!/^[a-z0-9,.]$/i.test(k))return;k=k.toLowerCase();if(!(e.altKey&&!page||e.ctrlKey&&!e.altKey&&(page?!e.shiftKey:e.shiftKey&&/^[nxbp]$/.test(k))))return;e.preventDefault();e.stopImmediatePropagation();window.ipc.postMessage("gentle:key:"+(e.ctrlKey?"ctrl-":"")+(e.altKey?"alt-":"")+(e.shiftKey?"shift-":"")+k)},true)"#;
+
+/// What starts a message [`KEYS_SCRIPT`] posts; the keystroke follows.
+const KEY_PREFIX: &str = "gentle:key:";
+
+/// The keystroke a [`KEYS_SCRIPT`] message names, when it is one the script
+/// sends (any page can post the message: only those shortcuts get through).
+fn relayed_keystroke(message: &str) -> Option<Keystroke> {
+    let mut modifiers = Modifiers::default();
+    let mut rest = message;
+    for (prefix, set) in [("ctrl-", 0), ("alt-", 1), ("shift-", 2)] {
+        if let Some(after) = rest.strip_prefix(prefix) {
+            rest = after;
+            match set {
+                0 => modifiers.control = true,
+                1 => modifiers.alt = true,
+                _ => modifiers.shift = true,
+            }
+        }
+    }
+    let page = matches!(rest, "pageup" | "pagedown");
+    let plain = rest.len() == 1
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ',' || c == '.');
+    let ours = match (modifiers.control, modifiers.alt, modifiers.shift) {
+        (_, true, _) => plain,
+        (true, false, true) => matches!(rest, "n" | "x" | "b" | "p"),
+        (true, false, false) => page,
+        _ => false,
+    };
+    ours.then(|| Keystroke {
+        modifiers,
+        key: rest.to_string(),
+        key_char: None,
+    })
+}
+
 /// `builder` handing `relays` what the page asks for: new-window requests,
 /// instead of opening a window (a sandbox's own rule, set after, still
 /// denies them), and Esc the page didn't use. Any page could post that
 /// message itself; all it can do is restore its own card.
 fn relay<'a>(builder: wry::WebViewBuilder<'a>, relays: Relays) -> wry::WebViewBuilder<'a> {
-    let builder = match relays.popups {
+    let Relays {
+        popups,
+        escapes,
+        keys,
+    } = relays;
+    let builder = match popups {
         Some(popups) => builder.with_new_window_req_handler(move |url, _| {
             if url.starts_with("http://") || url.starts_with("https://") {
                 let _ = popups.try_send(url);
@@ -143,16 +197,27 @@ fn relay<'a>(builder: wry::WebViewBuilder<'a>, relays: Relays) -> wry::WebViewBu
         }),
         None => builder,
     };
-    match relays.escapes {
-        Some(escapes) => builder
-            .with_initialization_script(ESCAPE_SCRIPT)
-            .with_ipc_handler(move |request| {
-                if request.body() == ESCAPE_MESSAGE {
-                    let _ = escapes.try_send(());
-                }
-            }),
-        None => builder,
+    if escapes.is_none() && keys.is_none() {
+        return builder;
     }
+    let builder = match escapes {
+        Some(_) => builder.with_initialization_script(ESCAPE_SCRIPT),
+        None => builder,
+    };
+    let builder = match keys {
+        Some(_) => builder.with_initialization_script(KEYS_SCRIPT),
+        None => builder,
+    };
+    builder.with_ipc_handler(move |request| {
+        let body = request.body();
+        if body == ESCAPE_MESSAGE {
+            if let Some(escapes) = &escapes {
+                let _ = escapes.try_send(());
+            }
+        } else if let (Some(key), Some(keys)) = (body.strip_prefix(KEY_PREFIX), &keys) {
+            let _ = keys.try_send(key.to_string());
+        }
+    })
 }
 
 /// `builder` locked down for `sandbox` (see [`Sandbox`]).
