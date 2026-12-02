@@ -102,6 +102,10 @@ fn main() {
         eprintln!("hot-app-base: set GENTLE_SHELL_GPUI_DATA_DIR to a data folder of its own (never the daily app's)");
         std::process::exit(2);
     }
+    // A relaunch (exec) inherits the old process's environment: this one is
+    // not prepared yet (else gpui_kit::init is skipped and the theme is missing).
+    // SAFETY: first thing in main, single-threaded.
+    unsafe { std::env::remove_var("GENTLE_HOT_PREPARED") };
     // Before a rebuild replaces it (then /proc/self/exe says "(deleted)").
     let exe = std::env::current_exe().unwrap();
     let mut libs = Vec::new();

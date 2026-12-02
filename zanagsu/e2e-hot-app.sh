@@ -132,3 +132,18 @@ grep 'hot-app-base:' "$tmp/base.log" | sed 's/^/base| /'
 
 echo "app builds still mapped: $(grep 'hot-app-' "/proc/$base/maps" | awk '{print $6}' | sort -u | wc -l)"
 echo "PASS: same pid ($base), same window id ($(echo "$after" | jq ".[0].id")), same terminal processes ($term_before shown, $other_before not shown, then shown), title and pixels changed"
+
+echo "== rebuild everything with another base fingerprint (HOT_BASE_SALT, mark: hot-app v3)"
+HOT_BASE_SALT="e2e-$$" GENTLE_HOT_MARK="hot-app v3" sh "$here/zanagsu/hot-app.sh" || fail "rebuild with salt"
+n=0
+until [ "$(win | jq -r '.[0].name // empty')" = "hot-app v3" ]; do
+    n=$((n + 1)); [ $n -gt 1200 ] && fail "no relaunched window titled 'hot-app v3' in 120 s: $(win)"
+    sleep 0.1
+done
+relaunched=$(win)
+grep -q 'hot-app-base: .*relaunching: exec' "$tmp/base.log" || fail "no relaunch line in the log"
+[ "$(echo "$relaunched" | jq length)" = 1 ] || fail "not exactly one window after the relaunch"
+grep 'hot-app-base:' "$tmp/base.log" | sed 's/^/base| /'
+echo "PASS 2 (relaunch): window $(echo "$after" | jq '.[0].id') -> $(echo "$relaunched" | jq '.[0].id')"
+echo "== leave target/hot without the salt"
+GENTLE_HOT_MARK="hot-app v1" sh "$here/zanagsu/hot-app.sh" || fail "build without salt"
