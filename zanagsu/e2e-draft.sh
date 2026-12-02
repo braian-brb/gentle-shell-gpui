@@ -15,8 +15,13 @@
 #      composer (the live case of the bug: Backspace never erased); the
 #      composer shows it as its own image (chip + thumbnail, from the file
 #      paste-thumbs saved), never as text with zterm's caps U+E0B6/U+E0B4
+#   7. that image + text typed in the composer, sent from the desktop with a
+#      fast Enter (before the push): the session's jsonl has the user message
+#      with an image block, not the text `[Image #1]` alone
+#   8. an image pasted in zterm + one pasted in the composer, sent: two image
+#      blocks in one user message (numbers never collide, none is lost)
 #
-# USES THE REAL CLAUDE ACCOUNT for its login, but sends no prompt (no turn).
+# USES THE REAL CLAUDE ACCOUNT (haiku): cases 7 and 8 send two short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
 # Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 when it passes.
 set -eu
@@ -182,4 +187,37 @@ n_bs=8; bs
 box_settles "$chip hola desde el" "8 backspaces after the chip"
 shot 6-chip
 
-echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip)"
+# The most image blocks one user message of the pane's session carries.
+proj="$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
+images_sent() {
+    cat "$proj"/*.jsonl 2>/dev/null | jq -s '[.[] | select(.type == "user") | .message.content
+        | select(type == "array") | map(select(.type == "image")) | length] | max // 0'
+}
+turn_over() { z read "$pane" --visible | grep -q 'waiting for input' && is_box ""; }
+
+echo "== 7. the box's image + composer text, sent from the desktop with a fast Enter"
+wtype -s 20 " responde solo ok" -k Return
+n=0; until [ "$(images_sent)" -ge 1 ]; do n=$((n + 1)); [ $n -gt 400 ] && break; sleep 0.1; done
+[ "$(images_sent)" -ge 1 ] || fail "the sent message carries no image block: $(cat "$proj"/*.jsonl 2>/dev/null | jq -c 'select(.type == "user") | .message.content' | tail -n2)"
+wait_for 60 turn_over || fail "the turn did not end"
+shot 7-sent
+
+echo "== 8. an image in zterm's box + one in the composer, sent: two images"
+swaymsg -q 'workspace 2'
+z keys "$pane" ctrl+v >/dev/null
+has_any_chip() { box | grep -q '\[Image #'; }
+wait_for 8 has_any_chip || fail "the second image did not paste in the box: '$(box)'"
+sleep 2
+swaymsg -q 'workspace 1'
+sleep 1
+grim "$tmp/img2.png"
+wl-copy --type image/png <"$tmp/img2.png"; sleep 0.5
+wtype -s 300 -M ctrl v -m ctrl; sleep 0.4
+sleep 1.5
+shot 8-two
+wtype -s 20 " responde solo ok" -k Return
+n=0; until [ "$(images_sent)" -ge 2 ]; do n=$((n + 1)); [ $n -gt 400 ] && break; sleep 0.1; done
+[ "$(images_sent)" -ge 2 ] || fail "no message carries both images: $(cat "$proj"/*.jsonl 2>/dev/null | jq -c 'select(.type == "user") | .message.content | if type == "array" then map(.type) else . end' | tail -n3)"
+wait_for 60 turn_over || fail "the second turn did not end"
+
+echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together)"

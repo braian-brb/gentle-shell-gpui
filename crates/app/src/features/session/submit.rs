@@ -36,6 +36,8 @@ impl SessionView {
             self.note("Wait for the conversation fork to finish.".into(), cx);
             return;
         }
+        // zanagsu: the box's images go as the prompt's own (draft.rs).
+        self.adopt_box_images(window, cx);
         let typed = self.composer.read(cx).value().trim().to_string();
         if self.pasted.is_empty()
             && let Some((name, _)) = builtins::split_command(&typed)
@@ -500,6 +502,8 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let mut rejected = Vec::new();
+        // zanagsu: numbered after the box's images, which become its own.
+        self.adopt_box_images(window, cx);
         for result in loaded {
             match result {
                 Ok(attachments::Loaded::Image(image)) => {
@@ -758,7 +762,8 @@ impl SessionView {
         let mut content = InputContent::new(text.clone());
         for (kind, count) in [
             (Kind::Pasted, self.pasted.len()),
-            (Kind::Image, self.attachments.len().max(self.box_images.len())),
+            // zanagsu: the box's tokens carry Claude Code's own numbers.
+            (Kind::Image, if self.box_images.is_empty() { self.attachments.len() } else { usize::MAX }),
         ] {
             for (range, n) in attachments::find_tokens(&text, kind) {
                 if (1..=count).contains(&n) {

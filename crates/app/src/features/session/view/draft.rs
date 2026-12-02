@@ -176,17 +176,23 @@ impl SessionView {
         let reader = host.clone();
         let read_epoch = epoch.clone();
         std::thread::spawn(move || {
-            let mut known = std::collections::HashMap::new();
+            let mut known = Pasted::default();
+            let zterm = reader.kind() == pane_host::zterm::KIND;
             loop {
                 let seen = read_epoch.load(Ordering::SeqCst);
-                let draft = reader.draft(pane);
-                // zanagsu: an image pasted in the box is a `[Image #N]` there
-                // and a file paste-thumbs saved; the composer shows that file.
-                let images = match draft.as_deref() {
-                    Some(text) if text.contains("[Image #") => reader
-                        .screen(pane)
-                        .map(|screen| box_images(&screen, &mut known))
-                        .unwrap_or_default(),
+                // zanagsu: zterm's screen is read once: the draft and the
+                // images pasted in it (a `[Image #N]` there and a file
+                // paste-thumbs saved; the composer shows that file).
+                let screen = if zterm { reader.screen(pane) } else { None };
+                let draft = match screen.as_deref() {
+                    Some(screen) => pane_host::draft_from_screen(screen),
+                    None if zterm => None,
+                    None => reader.draft(pane),
+                };
+                let images = match (draft.as_deref(), screen.as_deref()) {
+                    (Some(text), Some(screen)) if text.contains("[Image #") => {
+                        box_images(screen, &mut known)
+                    }
                     _ => Vec::new(),
                 };
                 if reads.send(Msg::Read(draft, seen, images)).is_err() {
@@ -268,7 +274,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !is_box {
+        // A composer holding its own images or pastes is the draft: the box's
+        // images were taken into it already (or are not its own).
+        if !is_box || self.has_local_tokens() {
             return;
         }
         let keys = |list: &[Attachment]| list.iter().map(|image| image.key).collect::<Vec<_>>();
@@ -510,6 +518,45 @@ impl SessionView {
         !self.attachments.is_empty() || !self.pasted.is_empty()
     }
 
+    /// zanagsu: the box's images become the composer's own, before the
+    /// person adds one here or sends: numbered first, as their `[Image #N]`
+    /// already are, so no two images share a number and a prompt that goes
+    /// out with images (the bridge empties the box and pastes them all
+    /// again) never drops the box's or sends its token as text. An image
+    /// whose token left the composer goes ([`Self::sync_tokens`]).
+    pub(in crate::features::session) fn adopt_box_images(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.box_images.is_empty() {
+            return;
+        }
+        use crate::features::session::attachments::{Kind, find_tokens, token};
+        let mut images = std::mem::take(&mut self.box_images);
+        images.append(&mut self.attachments);
+        self.attachments = images;
+        // Claude Code numbers its images over the whole session (the box's
+        // may be `[Image #3]`): here they are 1.., in the order they sit.
+        let text = self.composer.read(cx).value().to_string();
+        let mut order: Vec<usize> = Vec::new();
+        let mut renumbered = String::with_capacity(text.len());
+        let mut last = 0;
+        for (range, n) in find_tokens(&text, Kind::Image) {
+            let ix = order.iter().position(|seen| *seen == n).unwrap_or_else(|| {
+                order.push(n);
+                order.len() - 1
+            });
+            renumbered.push_str(&text[last..range.start]);
+            renumbered.push_str(&token(Kind::Image, ix + 1));
+            last = range.end;
+        }
+        renumbered.push_str(&text[last..]);
+        let end = renumbered.len();
+        self.set_composer_text(renumbered, end, window, cx);
+        self.sync_tokens(window, cx);
+    }
+
     /// Put `text` in the composer as the pane's draft. The input reports no
     /// change for this, so it never turns into a push of its own.
     fn set_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -577,55 +624,72 @@ impl SessionView {
     }
 }
 
-/// zanagsu: the images paste-thumbs shows over the box, by the hash on its
-/// badges: each is the `<n>.png` it saved under
-/// `/tmp/claude-<uid>/paste-thumbs/<session>/` with that sha256. `known`
-/// keeps what each hash resolved to, so a file is hashed once.
-fn box_images(
-    screen: &str,
-    known: &mut std::collections::HashMap<String, Option<Attachment>>,
-) -> Vec<Attachment> {
-    pane_host::image_hashes_from_screen(screen)
-        .into_iter()
-        .filter_map(|hash| {
-            if !known.contains_key(&hash) {
-                let found = find_pasted(&hash);
-                // Not saved yet: looked for again on the next read.
-                if found.is_none() {
-                    return None;
-                }
-                known.insert(hash.clone(), found);
-            }
-            known.get(&hash).cloned().flatten()
-        })
-        .collect()
+/// zanagsu: what the reader knows about paste-thumbs' files: each file's
+/// hash (a file is hashed once) and what each badge's hash resolved to.
+#[derive(Default)]
+struct Pasted {
+    hashes: std::collections::HashMap<std::path::PathBuf, String>,
+    images: std::collections::HashMap<String, Attachment>,
 }
 
-/// The image paste-thumbs saved whose sha256 starts with `hash`.
-fn find_pasted(hash: &str) -> Option<Attachment> {
+/// zanagsu: the images paste-thumbs shows over the box, by the hash on its
+/// badges: each is the `<n>.png` it saved under
+/// `/tmp/claude-<uid>/paste-thumbs/<session>/` with that sha256. All or
+/// none: with one file missing, the tiles' numbers would not match the
+/// box's `[Image #N]` (tried again on the next read).
+fn box_images(screen: &str, known: &mut Pasted) -> Vec<Attachment> {
+    let mut images = Vec::new();
+    for hash in pane_host::image_hashes_from_screen(screen) {
+        if !known.images.contains_key(&hash) {
+            let Some(found) = find_pasted(&hash, &mut known.hashes) else {
+                return Vec::new();
+            };
+            known.images.insert(hash.clone(), found);
+        }
+        images.push(known.images[&hash].clone());
+    }
+    images
+}
+
+/// The image paste-thumbs saved whose sha256 starts with `hash`; the
+/// newest session's first, and no file hashed twice.
+fn find_pasted(
+    hash: &str,
+    hashes: &mut std::collections::HashMap<std::path::PathBuf, String>,
+) -> Option<Attachment> {
     use sha2::Digest;
     use std::os::unix::fs::MetadataExt;
     let uid = std::fs::metadata("/proc/self").ok()?.uid();
     let root = std::path::PathBuf::from(format!("/tmp/claude-{uid}/paste-thumbs"));
-    for session in std::fs::read_dir(root).ok()?.flatten() {
-        let Ok(files) = std::fs::read_dir(session.path()) else {
+    let mut sessions: Vec<_> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    sessions.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, session) in sessions {
+        let Ok(files) = std::fs::read_dir(session) else {
             continue;
         };
         for file in files.flatten() {
-            let name = file.file_name();
-            let name = name.to_string_lossy();
+            let name = file.file_name().to_string_lossy().to_string();
             let Some(stem) = name.strip_suffix(".png") else {
                 continue;
             };
             if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_digit()) {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(file.path()) else {
-                continue;
-            };
-            let digest = sha2::Sha256::digest(&bytes);
-            let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
-            if hex == hash {
+            let path = file.path();
+            if !hashes.contains_key(&path) {
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                let digest = sha2::Sha256::digest(&bytes);
+                let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+                hashes.insert(path.clone(), hex);
+            }
+            if hashes[&path] == hash {
+                let bytes = std::fs::read(&path).ok()?;
                 return Attachment::from_bytes(&name, bytes).ok();
             }
         }
