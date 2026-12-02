@@ -424,6 +424,45 @@ impl Link {
         });
     }
 
+    /// zanagsu: move space `space` one place down (`by` = 1) or up (`by` =
+    /// -1) in the host, off the UI thread. The rows swap numbers with the
+    /// neighbour now, so the rail and the marked chip move before the next
+    /// read; the shown space stays selected under its new number.
+    pub fn move_space(&mut self, space: u64, by: i64) {
+        let Some(other) = space.checked_add_signed(by) else {
+            return;
+        };
+        if other == 0 || !self.rows.iter().any(|row| row.space == other) {
+            return;
+        }
+        for row in &mut self.rows {
+            if row.space == space {
+                row.space = other;
+            } else if row.space == other {
+                row.space = space;
+            }
+        }
+        self.rows.sort_by_key(|row| row.space);
+        let (a, b) = (self.open.remove(&space), self.open.remove(&other));
+        if a {
+            self.open.insert(other);
+        }
+        if b {
+            self.open.insert(space);
+        }
+        if self.selected == Some(space) {
+            self.selected = Some(other);
+        } else if self.selected == Some(other) {
+            self.selected = Some(space);
+        }
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let _ = host.move_space(space, by);
+        });
+    }
+
     /// Close pane `pane` in the host, off the UI thread. zanagsu: its row
     /// goes now, so what runs next (the space to show, the tab strip) does not
     /// see it until the next read.

@@ -141,6 +141,11 @@ pub trait PaneHost: Send + Sync {
     fn close(&self, _pane: u64) -> Result<()> {
         Err(unsupported(self.kind(), "closing a pane"))
     }
+
+    /// Move `space` one place down (`by` > 0) or up (`by` < 0).
+    fn move_space(&self, _space: u64, _by: i64) -> Result<()> {
+        Err(unsupported(self.kind(), "moving a space"))
+    }
 }
 
 /// The rule Claude Code draws its input box with.

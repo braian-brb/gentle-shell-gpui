@@ -239,6 +239,12 @@ impl PaneHost for ZtermHost {
         let pane = pane.to_string();
         self.output(&["close", pane.as_str()]).map(|_| ())
     }
+
+    fn move_space(&self, space: u64, by: i64) -> Result<()> {
+        let space = space.to_string();
+        let to = if by > 0 { "down" } else { "up" };
+        self.output(&["space", "move", space.as_str(), to]).map(|_| ())
+    }
 }
 
 /// The zterm program: `$ZTERM_BIN`, else `~/.local/bin/zterm` (an app started
