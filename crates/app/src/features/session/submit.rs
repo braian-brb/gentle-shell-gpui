@@ -229,11 +229,14 @@ impl SessionView {
             return;
         }
 
-        let images = std::mem::take(&mut self.attachments);
+        let mut images = std::mem::take(&mut self.attachments);
         let files = std::mem::take(&mut self.files);
         // What the prompt says: the text, then where the agent reads the files.
         let message = self.prompt_message(&text, &files);
-        self.send_prompt_with(message, images, cx);
+        // zanagsu: a push still filling the pane's box goes first.
+        if !self.draft_hold(&message, &mut images) {
+            self.send_prompt_with(message, images, cx);
+        }
         cx.notify();
     }
 

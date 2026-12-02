@@ -6,7 +6,9 @@
 //! typed into the box once they stop for [`TYPING_PAUSE`]. Both run on threads
 //! of their own: `zterm read`, `keys` and `send` are processes, and a slow one
 //! must not hold a frame. Nothing is ever submitted from here — the push types
-//! into the box, it never presses Enter.
+//! into the box, it never presses Enter. A prompt sent from the composer is
+//! submitted by the bridge, which only presses Enter when the box already
+//! holds it; so a prompt sent while a push is on its way waits for that push.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,6 +21,7 @@ use pane_host::PaneHost;
 
 use super::SessionView;
 use crate::features::session::ZtermFollow;
+use crate::features::session::attachments::Attachment;
 
 /// How often the pane's box is read while the tab is on screen.
 const READ_EVERY: Duration = Duration::from_millis(500);
@@ -60,6 +63,12 @@ pub(in crate::features::session) struct DraftShare {
     task: Option<Task<()>>,
     /// The pane this share speaks to.
     pane: Option<u64>,
+    /// The last prompt sent from here: a read still showing it in the box is
+    /// the box before the bridge pressed Enter, not a draft to bring back.
+    sent: Option<String>,
+    /// A prompt sent while a push was on its way: it goes when the push lands,
+    /// so the bridge never types into a box the push is still filling.
+    held: Option<(String, Vec<Attachment>)>,
 }
 
 impl DraftShare {
@@ -194,6 +203,9 @@ impl SessionView {
         }
         if pushed {
             self.draft.pushing = false;
+            if let Some((message, images)) = self.draft.held.take() {
+                self.send_prompt_with(message, images, cx);
+            }
         }
         // The newest read no push has made stale.
         let epoch = self.draft.epoch.load(Ordering::SeqCst);
@@ -206,6 +218,10 @@ impl SessionView {
         }
         self.draft_push(cx);
         if !open {
+            // The push thread is gone: a held prompt still goes.
+            if let Some((message, images)) = self.draft.held.take() {
+                self.send_prompt_with(message, images, cx);
+            }
             self.draft_end();
         }
         open
@@ -222,6 +238,12 @@ impl SessionView {
         let Some(text) = draft else {
             return;
         };
+        if let Some(sent) = self.draft.sent.as_deref() {
+            if sent.trim() == text.trim() {
+                return;
+            }
+            self.draft.sent = None;
+        }
         if self.draft.known.as_deref() == Some(text.as_str()) {
             return;
         }
@@ -295,13 +317,30 @@ impl SessionView {
         }
     }
 
-    /// A prompt left from here: the pane's box held the same draft, and it
-    /// goes with it (a key, never Enter).
+    /// The composer was emptied by a send: nothing more is pushed for it. The
+    /// bridge submits the box (or empties and types it), so a push of `""`
+    /// here would race it and could wipe or refill the box.
     pub(in crate::features::session) fn draft_sent(&mut self) {
-        if self.draft.pushes.is_none() || self.draft.known.as_deref().is_none_or(str::is_empty) {
+        if self.draft.pane.is_none() {
             return;
         }
         self.draft.typed_at = None;
-        self.draft_push_text(String::new());
+        self.draft.sent = self.draft.known.take().filter(|known| !known.is_empty());
+        self.draft.known = Some(String::new());
+    }
+
+    /// Send `message` now, or hold it while a push is filling the pane's box:
+    /// `true` when it was held.
+    pub(in crate::features::session) fn draft_hold(
+        &mut self,
+        message: &str,
+        images: &mut Vec<Attachment>,
+    ) -> bool {
+        if self.draft.pane.is_none() || !self.draft.pushing {
+            return false;
+        }
+        self.draft.sent = Some(message.to_string());
+        self.draft.held = Some((message.to_string(), std::mem::take(images)));
+        true
     }
 }

@@ -476,7 +476,7 @@ impl Follow {
         // and sends it when the turn ends, which is what the app expects when
         // it steers — and no second `agent_start` goes out: the turn in course
         // owns the tab.
-        match self.host.send(self.pane, &message, true) {
+        match self.type_prompt(&message) {
             Ok(()) => {}
             Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
         }
@@ -486,6 +486,22 @@ impl Follow {
         self.busy = true;
         self.respond(out, id, "prompt", json!({"disposition": "started"}), true)?;
         self.emit(&[json!({"type": "agent_start"})], out)
+    }
+
+    /// Type `message` into the pane's box and press Enter. With the shared
+    /// draft (`share_draft`) the box may already hold it: then only Enter goes,
+    /// or it would be sent twice. A box holding something else is emptied
+    /// first, so the prompt goes out alone.
+    fn type_prompt(&self, message: &str) -> Result<()> {
+        match self.host.draft(self.pane) {
+            Some(draft) if draft == message => return self.host.send(self.pane, "", true),
+            Some(draft) if !draft.is_empty() => {
+                // Not emptied (a long paste, a box it cannot read): typed anyway.
+                let _ = self.host.set_draft(self.pane, "");
+            }
+            _ => {}
+        }
+        self.host.send(self.pane, message, true)
     }
 
     fn abort(&mut self, id: Value, out: &mut impl Write) -> Result<()> {
