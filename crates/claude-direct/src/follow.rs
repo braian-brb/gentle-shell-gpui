@@ -296,7 +296,7 @@ impl Follow {
     fn emit(&mut self, events: &[Value], out: &mut impl Write) -> Result<()> {
         for event in events {
             if event["type"] == "message_end" && event["message"]["role"] == "assistant" {
-                self.last_text = event["message"]["content"]
+                let text = event["message"]["content"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -304,6 +304,11 @@ impl Follow {
                     .filter_map(|block| block["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
+                // zanagsu: a message that only calls tools (one record split
+                // off after the text) does not erase the answer's text.
+                if !text.is_empty() {
+                    self.last_text = text;
+                }
             }
             self.write(out, event)?;
         }
@@ -1800,6 +1805,14 @@ impl Stream {
                 _ => {}
             }
         }
+        // zanagsu: a record is whole, so its text is final, but the app shows
+        // a message's text only once it ends. The record after it (the next
+        // tool call) may not come for a while — Claude Code writes it after
+        // the permission prompt — so the message ends here, and what follows
+        // under the same id opens one of its own, as the history reader does.
+        if self.blocks.iter().any(|block| block["type"] == "text") {
+            events.extend(self.close());
+        }
         events
     }
 
@@ -2004,7 +2017,8 @@ mod tests {
         assert!(
             events_from(&out)
                 .iter()
-                .all(|event| event["method"] == "setWidget"),
+                // zanagsu: and the model the history names (note_model).
+                .all(|event| event["method"] == "setWidget" || event["type"] == "model_changed"),
             "the seed is history, not events"
         );
         (follow, calls)
@@ -2139,6 +2153,50 @@ mod tests {
         assert_eq!(end.len(), 1);
         assert_eq!(end[0]["toolName"], "Bash");
         assert_eq!(end[0]["result"]["content"][0]["text"], "a.txt");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// zanagsu: Claude Code writes the text record, then asks for permission
+    /// before the tool call's record exists. The text must reach the chat as a
+    /// finished message then, not when the next record comes.
+    #[test]
+    fn text_ends_its_message_before_the_next_record_arrives() {
+        let path = copy("follow-text-end.jsonl");
+        let (mut follow, _) = follow(FakeHost::watch(&path));
+        let mut out = Vec::new();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for record in [
+            json!({"type": "assistant", "message": {"id": "m6", "content": [{"type": "thinking", "thinking": ""}]}}),
+            json!({"type": "assistant", "message": {"id": "m6", "content": [{"type": "text", "text": "Miro los videos."}]}}),
+        ] {
+            writeln!(file, "{record}").unwrap();
+        }
+        file.flush().unwrap();
+        follow.tail(&mut out).unwrap();
+        let events = events_from(&out);
+        let ends = of_type(&events, "message_end");
+        assert_eq!(ends.len(), 1, "{events:?}");
+        assert_eq!(ends[0]["message"]["content"][1]["text"], "Miro los videos.");
+
+        // The tool call that comes later under the same id is a message of
+        // its own, and the answer's text stays the last text.
+        writeln!(
+            file,
+            "{}",
+            json!({"type": "assistant", "message": {"id": "m6", "content": [{"type": "tool_use", "id": "t6", "name": "Bash", "input": {"command": "ls"}}]}})
+        )
+        .unwrap();
+        writeln!(file, "{}", json!({"type": "system", "subtype": "turn_duration", "durationMs": 10})).unwrap();
+        file.flush().unwrap();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        let events = events_from(&out);
+        assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
+        assert_eq!(of_type(&events, "tool_execution_start").len(), 1);
+        assert_eq!(follow.last_text, "Miro los videos.");
         let _ = std::fs::remove_file(path);
     }
 
