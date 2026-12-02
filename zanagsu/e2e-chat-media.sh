@@ -9,7 +9,7 @@
 #   3. video and pdf paths in a user message (absolute, ~/, relative, one that
 #      does not exist), in an assistant text and in a Read of a pdf draw as chips
 #      with thumbnails made in the background; a click on the pdf chip opens it
-#      (a stand-in xdg-open logs it; reported, not asserted); the missing one is a "file not found" chip
+#      (a stand-in xdg-open logs it, the click comes from a virtual pointer); the missing one is a "file not found" chip
 #   4. a png pasted in the composer reaches the pane as [Image #N], its chip shows
 #      the thumbnail (mp4/pdf chips need a pointer: not covered headless)
 #
@@ -220,19 +220,24 @@ shot 4b-media-chips
 find "$tmp/cache" -name '*.png' | wc -l | sed 's/^/   thumbnails made: /'
 [ "$(find "$tmp/cache" -name '*.png' | wc -l)" -ge 3 ] || fail "thumbnails were not made for the mp4/pdf paths"
 ! grep -qi "panic" "$tmp/gs.log" || fail "the desktop panicked"
-click 320 480 # the pdf chip under the answer
-if wait_for 5 test -s "$tmp/open.log"; then cat "$tmp/open.log"; else echo "   (click on the pdf chip: no OPEN logged, not asserted yet)"; fi
+# The headless sway has no pointer device, so swaymsg's cursor never reaches
+# the app (no wl_pointer on the seat): zanagsu/vptr makes a virtual one.
+cargo build --release --offline --quiet --manifest-path "$here/zanagsu/vptr/Cargo.toml" 2>&1 | tail -n 3
+VPTR="$here/zanagsu/vptr/target/release/vptr"
+"$VPTR" 321 480 click # the pdf chip under the answer (shot 4b: 2nd of 2)
+wait_for 5 test -s "$tmp/open.log" || fail "a click on the pdf chip did not run xdg-open"
+cat "$tmp/open.log"
+grep -q "doc.pdf" "$tmp/open.log" || fail "xdg-open was not given the pdf"
 
 echo "== 4. media from the composer"
 # Click the composer area (bottom centre) so it has focus.
-swaymsg seat - cursor set 700 960 >/dev/null; swaymsg seat - cursor press button1 >/dev/null; swaymsg seat - cursor release button1 >/dev/null
+"$VPTR" 600 930 click
 sleep 0.5
 wl-copy -t image/png <"$tmp/w1/pic.png"; sleep 0.5
 key -M ctrl v -m ctrl
 sleep 1.5; shot 5-png-chip
 # Not covered: mp4 / pdf chips. They attach by drop or drag from the Files
-# sidebar, and the headless sway has no pointer (wlr-virtual-pointer needs a
-# client; ydotool would hit the live session), so only the png path is driven.
+# sidebar (a drag, not covered: vptr only clicks), so only the png path is driven.
 wtype -s 300 "mirá esto"; sleep 0.5
 key -k Return
 wait_for 10 pane_log_has "SUBMIT" || fail "nothing was submitted to the pane"
