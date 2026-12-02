@@ -135,11 +135,11 @@ after=$(sed -n "$((final + 1)),\$p" "$tmp/trace.log" | grep -ac 'LIVE-' || true)
 [ "$after" = 0 ] || fail "$after events with the answer after its record replaced the live block"
 chars=$(sed -n "${final}p" "$tmp/trace.log" | sed 's/.* chars=\([0-9]*\) .*/\1/')
 echo "   final answer: $chars chars"
-# The desktop itself: the chat area under the "Working…" row, in the shot taken
-# while the answer streamed (1b, 1.5 s after the pane showed it), must have
-# text pixels (mean of a thresholded crop); the shot after the record has lots.
-ink() { magick "$tmp/shots/$1.png" -crop 1090x520+50+260 -colorspace Gray -threshold 30% -format '%[fx:mean]' info: 2>/dev/null || echo 0; }
+# The desktop itself: where the answer's first lines go (under the prompt
+# bubble), in the shot taken while it streamed (1b, 1.5 s after the pane showed
+# it), must have text pixels (mean of a thresholded crop; empty is ~0).
+ink() { magick "$tmp/shots/$1.png" -crop 1090x100+50+170 -colorspace Gray -threshold 30% -format '%[fx:mean]' info: 2>/dev/null || echo 0; }
 live_ink=$(ink 1b-live-1.5s); end_ink=$(ink 2-after-record)
-echo "   desktop ink under Working... at 1.5 s: $live_ink (after the record: $end_ink)"
-awk -v a="$live_ink" -v b="$end_ink" 'BEGIN { exit !(a >= b / 4) }' || fail "the bridge emitted the live text but the desktop drew none of it (crates/app view.rs skips the text of a streaming message: 'Block::Text(_) if *streaming')"
+echo "   desktop ink under Working... at 1.5 s (answer area): $live_ink (after the record: $end_ink)"
+awk -v a="$live_ink" -v b="$end_ink" 'BEGIN { exit !(a > 0.005) }' || fail "the bridge emitted the live text but the desktop drew none of it (a live-marked message must draw while it streams: crates/app view.rs, transcript live_item)"
 echo "OK: live text reached the bridge $delta ms after the pane (limit $MAX_MS), once, with its record replacing it"
