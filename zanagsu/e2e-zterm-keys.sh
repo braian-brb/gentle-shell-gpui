@@ -13,7 +13,7 @@
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
-GS=${GS_BIN:-$here/target/debug/gentle-shell-gpui}
+GS=$(realpath "${GS_BIN:-$here/target/debug/gentle-shell-gpui}")
 ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-e2e.XXXXXX")
 S=e2e
