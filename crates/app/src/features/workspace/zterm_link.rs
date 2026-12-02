@@ -66,9 +66,6 @@ fn mark(row: Option<&PaneInfo>) -> (Option<char>, Hsla) {
     (agent, state_color(row.and_then(|r| r.state.as_deref())))
 }
 
-// The compact rail's tiles, the same size as the workspace ones.
-const TILE: f32 = 28.;
-
 impl Workspace {
     /// Watch the profile's zterm session, if it names one.
     pub(super) fn zterm_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -596,7 +593,7 @@ impl Workspace {
             .items_center()
             .pt(rems(12. / 16.))
             .pb(rems(12. / 16.))
-            .gap(rems(19. / 16.));
+            .gap(rems(sidebars::RAIL_CHIP_GAP / 16.));
         if let Some(error) = self.zterm_error() {
             return v_flex()
                 .size_full()
@@ -662,7 +659,7 @@ impl Workspace {
             .relative()
             .flex_none()
             .w_full()
-            .h(rems(TILE / 16.))
+            .h(rems(sidebars::RAIL_CHIP_H / 16.))
             // Left of centre, so the bubble on its corner fits the rail.
             .pl(rems(5. / 16.))
             .cursor_pointer()

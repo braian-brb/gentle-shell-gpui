@@ -11,7 +11,8 @@ mod compact;
 mod parts;
 mod zterm_rail; // zanagsu: zterm's rail
 pub(super) use zterm_rail::{
-    RailAgent, St as RailState, Who as RailWho, current_bar, rail_chip, rail_lead,
+    CHIP_GAP as RAIL_CHIP_GAP, CHIP_H as RAIL_CHIP_H, RailAgent, St as RailState, Who as RailWho,
+    current_bar, rail_chip, rail_lead,
 };
 
 /// One tab as the sidebar draws it.

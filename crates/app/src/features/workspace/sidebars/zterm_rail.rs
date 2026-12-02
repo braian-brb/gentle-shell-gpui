@@ -12,10 +12,10 @@ use super::*;
 const RAIL: f32 = 48.;
 /// A chip's width, height and corner radius: flat, so more workspaces fit.
 const CHIP_W: f32 = 37.;
-const CHIP_H: f32 = 19.;
+pub(in crate::features::workspace) const CHIP_H: f32 = 19.;
 const CHIP_RADIUS: f32 = 7.;
 /// Between chips, so the avatars of one clear the bubble of the next.
-const CHIP_GAP: f32 = 10.;
+pub(in crate::features::workspace) const CHIP_GAP: f32 = 10.;
 /// An avatar's side, and how far each overlaps the one before.
 const AVATAR: f32 = 11.;
 const AVATAR_OVERLAP: f32 = 4.;
