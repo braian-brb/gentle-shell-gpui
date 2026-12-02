@@ -648,7 +648,7 @@ impl Follow {
         // and sends it when the turn ends, which is what the app expects when
         // it steers — and no second `agent_start` goes out: the turn in course
         // owns the tab.
-        match self.type_prompt(&message) {
+        match self.type_over_ask(&message, out) {
             Ok(()) => {}
             Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
         }
@@ -658,6 +658,32 @@ impl Follow {
         self.busy = true;
         self.respond(out, id, "prompt", json!({"disposition": "started"}), true)?;
         self.emit(&[json!({"type": "agent_start"})], out)
+    }
+
+    /// zanagsu: a message written while the pane waits on an ask (a question
+    /// or a permission) is the person's own reply, as in the terminal: Esc
+    /// declines the ask and the message goes once the pane takes input. The
+    /// host refuses to type into an ask (`"code":"ask"`), which left the tab
+    /// with an error and no way on.
+    fn type_over_ask(&mut self, message: &str, out: &mut impl Write) -> Result<()> {
+        let refused = match self.type_prompt(message) {
+            Err(error) if is_ask_refusal(&error) => error,
+            done => return done,
+        };
+        withdraw_ask(&mut self.ask, out)?;
+        if let Some(asking) = self.question.take() {
+            self.answered_question = Some(asking.key);
+        }
+        self.host.keys(self.pane, &["Escape"])?;
+        let mut last = refused;
+        for _ in 0..ASK_RETRIES {
+            std::thread::sleep(ASK_RETRY_GAP);
+            match self.type_prompt(message) {
+                Err(error) if is_ask_refusal(&error) => last = error,
+                done => return done,
+            }
+        }
+        Err(last)
     }
 
     /// Type `message` into the pane's box and press Enter. With the shared
@@ -1559,6 +1585,20 @@ pub(crate) fn withdraw_ask(ask: &mut Option<(String, Ask)>, out: &mut impl Write
     }
     Ok(())
 }
+
+/// zanagsu: the host refused to type because the pane waits on an ask.
+fn is_ask_refusal(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    text.contains(r#""code":"ask""#)
+}
+
+/// zanagsu: how long a message written over an ask waits for the pane to
+/// leave it after Esc: `ASK_RETRIES` tries `ASK_RETRY_GAP` apart.
+const ASK_RETRIES: usize = 20;
+#[cfg(not(test))]
+const ASK_RETRY_GAP: Duration = Duration::from_millis(150);
+#[cfg(test)]
+const ASK_RETRY_GAP: Duration = Duration::from_millis(0);
 
 /// zanagsu: the pause between two keys typed into a pane's dialog.
 #[cfg(not(test))]
