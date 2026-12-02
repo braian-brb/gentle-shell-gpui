@@ -105,23 +105,9 @@ fn pane_mode_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// Runs the app until its last window closes. `requests` carries later
-/// launches' folders and prompts to this window.
-pub fn run(
-    folder: Option<PathBuf>,
-    prompt: Option<String>,
-    url: Option<String>,
-    requests: async_channel::Receiver<instance::Incoming>,
-) {
-    let app = gpui_kit::application().with_assets(assets::AppAssets);
-    // Under a Wayland session the window runs on XWayland, where the in-app
-    // browser can embed (`platform::display`).
-    #[cfg(target_os = "linux")]
-    let app = match crate::platform::display::windowing() {
-        Some(request) => app.with_windowing(request),
-        None => app,
-    };
-    app.run(move |cx| {
+/// zanagsu: what every UI load does (once per process in the normal app, on
+/// every reload under the hot base): globals, keys, actions and menus.
+fn init_ui(cx: &mut App) -> Vec<String> {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         themes::init(cx);
@@ -144,6 +130,51 @@ pub fn run(
         cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
         cx.on_action(|_: &ActualSize, cx| themes::set_interface_size(interface_size::DEFAULT, cx));
         set_menus(cx);
+        key_messages
+}
+
+/// zanagsu: the hot base's entry (same shape as crates/hot `hot_ui_mount`):
+/// sets the process up on the first load, then builds the workspace and makes
+/// it the window's root (a Kit `Root`, as `gpui_kit::open_window` does).
+#[cfg(feature = "hot")]
+#[unsafe(no_mangle)]
+pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
+    crate::prepare_process();
+    let key_messages = init_ui(cx);
+    integration::register(cx);
+    let folder = std::env::var_os("GENTLE_HOT_FOLDER").map(PathBuf::from);
+    let workspace = cx.new(|cx| Workspace::new(folder, None, None, window, cx));
+    integration::attach_sidebar(&workspace, window, cx);
+    workspace.update(cx, |_, cx| {
+        cx.defer_in(window, move |w, window, cx| w.report_keymap(&key_messages, window, cx))
+    });
+    let view = workspace.clone();
+    window.replace_root(cx, |window, cx| gpui_kit::base::Root::new(view.into(), window, cx));
+    // The e2e test (zanagsu/e2e-hot-app.sh) rebuilds with another mark.
+    if let Some(mark) = option_env!("GENTLE_HOT_MARK") {
+        window.set_window_title(mark);
+    }
+    workspace.into()
+}
+
+/// Runs the app until its last window closes. `requests` carries later
+/// launches' folders and prompts to this window.
+pub fn run(
+    folder: Option<PathBuf>,
+    prompt: Option<String>,
+    url: Option<String>,
+    requests: async_channel::Receiver<instance::Incoming>,
+) {
+    let app = gpui_kit::application().with_assets(assets::AppAssets);
+    // Under a Wayland session the window runs on XWayland, where the in-app
+    // browser can embed (`platform::display`).
+    #[cfg(target_os = "linux")]
+    let app = match crate::platform::display::windowing() {
+        Some(request) => app.with_windowing(request),
+        None => app,
+    };
+    app.run(move |cx| {
+        let key_messages = init_ui(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

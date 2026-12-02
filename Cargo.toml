@@ -5,6 +5,7 @@ members = [
     "crates/pi-rpc",
     "crates/pane-host",
     "crates/app",
+    "crates/hot-deps",
     "crates/claude-direct",
     "crates/rpc-check",
 ]
