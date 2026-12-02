@@ -101,6 +101,9 @@ pub struct Link {
     pub panes: HashMap<u64, crate::shared::pane::PaneId>,
     /// The terminal attached to each pane.
     pub terminals: HashMap<u64, crate::shared::pane::PaneId>,
+    /// The panes whose terminal the person asked for over their chat (⌘⇧U):
+    /// kept as terminals when their agent is there.
+    pub manual: std::collections::HashSet<u64>,
     /// The spaces the rail shows open; the first one opens by itself.
     pub open: std::collections::HashSet<u64>,
     /// The space the rail last chose: whose tabs the top strip shows.

@@ -100,9 +100,20 @@ impl PaneHost for ZtermHost {
             .stderr(Stdio::null())
             .output()
             .map_err(|error| anyhow!("cannot run {}: {error}", argv[0]))?;
-        let panes = parse_panes(&String::from_utf8_lossy(&output.stdout));
+        let mut panes = parse_panes(&String::from_utf8_lossy(&output.stdout));
         if panes.is_empty() {
             return Err(anyhow!("no {KIND} session {}", self.session));
+        }
+        // zanagsu: a Claude Code pane whose status hook has not named its
+        // session yet (started before the hook sent `sid:`/`tp:`, or idle
+        // since): Claude Code's own record of the process says it.
+        for pane in &mut panes {
+            if pane.transcript.is_none() && is_claude(pane.agent.as_deref()) {
+                if let Some((session_id, transcript)) = claude_session(pane.id, &self.session) {
+                    pane.session_id.get_or_insert(session_id);
+                    pane.transcript = Some(transcript);
+                }
+            }
         }
         Ok(panes)
     }
@@ -241,9 +252,115 @@ pub fn bin() -> String {
     KIND.to_string()
 }
 
+fn is_claude(agent: Option<&str>) -> bool {
+    matches!(agent, Some("claude" | "claude-code" | "cc"))
+}
+
+/// Claude Code's config dir: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+fn claude_dir() -> Option<PathBuf> {
+    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")),
+    }
+}
+
+/// The session id and transcript of the Claude Code running in zterm pane
+/// `pane` of `session`: Claude Code writes `sessions/<pid>.json` for each
+/// running process, and the process's environment names its pane.
+fn claude_session(pane: u64, session: &str) -> Option<(String, String)> {
+    let dir = claude_dir()?;
+    let pane = pane.to_string();
+    for entry in std::fs::read_dir(dir.join("sessions")).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(pid) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if pid.parse::<u32>().is_err() {
+            continue;
+        }
+        let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
+            continue;
+        };
+        if !runs_in_pane(&environ, &pane, session) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).ok()?;
+        let record: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let session_id = record["sessionId"].as_str()?.to_string();
+        let cwd = record["cwd"].as_str().unwrap_or_default();
+        let transcript = transcript_path(&dir.join("projects"), cwd, &session_id)?;
+        return Some((session_id, transcript.display().to_string()));
+    }
+    None
+}
+
+/// Whether a process environment (`NUL`-separated) says it runs in zterm
+/// pane `pane` of `session` (`ZTERM_SESSION` unset is the default one).
+fn runs_in_pane(environ: &[u8], pane: &str, session: &str) -> bool {
+    let mut in_pane = false;
+    let mut own_session = DEFAULT_SESSION.to_string();
+    for var in environ.split(|byte| *byte == 0) {
+        let var = String::from_utf8_lossy(var);
+        if let Some(value) = var.strip_prefix("ZTERM_PANE=") {
+            in_pane = value == pane;
+        } else if let Some(value) = var.strip_prefix("ZTERM_SESSION=") {
+            own_session = value.to_string();
+        }
+    }
+    in_pane && own_session == session
+}
+
+/// `projects/<cwd with every non-alphanumeric as '-'>/<id>.jsonl`, or the
+/// first project folder holding `<id>.jsonl`.
+fn transcript_path(projects: &std::path::Path, cwd: &str, session_id: &str) -> Option<PathBuf> {
+    let file = format!("{session_id}.jsonl");
+    let folder: String = cwd
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let direct = projects.join(folder).join(&file);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join(&file))
+        .find(|path| path.is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_environment_names_its_pane_and_session() {
+        let env = b"HOME=/h\0ZTERM_PANE=42\0ZTERM=0.1.0\0";
+        assert!(runs_in_pane(env, "42", DEFAULT_SESSION));
+        assert!(!runs_in_pane(env, "4", DEFAULT_SESSION));
+        assert!(!runs_in_pane(env, "42", "work"));
+        let env = b"ZTERM_SESSION=work\0ZTERM_PANE=42\0";
+        assert!(runs_in_pane(env, "42", "work"));
+        assert!(!runs_in_pane(b"HOME=/h\0", "42", DEFAULT_SESSION));
+    }
+
+    #[test]
+    fn the_transcript_is_in_the_folder_named_after_the_cwd_or_found() {
+        let projects = std::env::temp_dir().join(format!("pane-host-projects-{}", std::process::id()));
+        let named = projects.join("-home-x-Dev-a-b");
+        let other = projects.join("elsewhere");
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(named.join("s1.jsonl"), "").unwrap();
+        std::fs::write(other.join("s2.jsonl"), "").unwrap();
+        assert_eq!(transcript_path(&projects, "/home/x/Dev/a.b", "s1"), Some(named.join("s1.jsonl")));
+        assert_eq!(transcript_path(&projects, "/home/x/Dev/a.b", "s2"), Some(other.join("s2.jsonl")));
+        assert_eq!(transcript_path(&projects, "/home/x/Dev/a.b", "s3"), None);
+        std::fs::remove_dir_all(&projects).unwrap();
+    }
 
     #[test]
     fn the_session_rides_on_every_command_except_the_default_one() {
