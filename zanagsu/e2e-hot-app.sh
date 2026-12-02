@@ -61,7 +61,12 @@ echo "$state" >"$tmp/data/workspaces.json"
 echo "$state" >"$tmp/data/gentle-shell-gpui/workspaces.json"
 sleeper() { pgrep -f "^sleep ${1:-613}\$" | head -n1; }
 # Keys only inside this sway; gpui may drop a new wtype's first key.
-key() { wtype -k Shift_L; sleep 0.3; wtype -M ctrl -k "$1" -m ctrl; }
+# gpui only takes keys with the window focused: ask this sway for it first.
+key() {
+    swaymsg -q "[pid=$base] focus" 2>/dev/null || true
+    sleep 0.2
+    wtype -k Shift_L; sleep 0.3; wtype -M ctrl -k "$1" -m ctrl
+}
 RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
     HOME="$tmp/home" SHELL="$tmp/sh613" XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
     GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" GENTLE_HOT_FOLDER="$tmp/folder" \
@@ -133,11 +138,34 @@ grep 'hot-app-base:' "$tmp/base.log" | sed 's/^/base| /'
 echo "app builds still mapped: $(grep 'hot-app-' "/proc/$base/maps" | awk '{print $6}' | sort -u | wc -l)"
 echo "PASS: same pid ($base), same window id ($(echo "$after" | jq ".[0].id")), same terminal processes ($term_before shown, $other_before not shown, then shown), title and pixels changed"
 
+# RELOADS=N: N-1 more in-place reloads, same checks each time.
+i=3
+while [ "$i" -le "$(( ${RELOADS:-1} + 1 ))" ]; do
+    echo "== reload $((i - 1)) (mark: hot-app v$i)"
+    t0=$(date +%s.%N)
+    GENTLE_HOT_MARK="hot-app v$i" sh "$here/zanagsu/hot-app.sh" app || fail "rebuild v$i"
+    n=0
+    until [ "$(win | jq -r '.[0].name // empty')" = "hot-app v$i" ]; do
+        n=$((n + 1)); [ $n -gt 1200 ] && fail "the title did not change to v$i in 120 s: $(win)"
+        sleep 0.1
+    done
+    echo "swap seen $(awk -v a="$(date +%s.%N)" -v b="$t0" 'BEGIN{printf "%.1f", a-b}') s after the rebuild started"
+    sleep 2
+    kill -0 "$base" 2>/dev/null || fail "hot-app-base died at reload v$i"
+    [ "$(sleeper)" = "$term_before" ] || fail "v$i: the terminal did not survive"
+    [ "$(sleeper 614)" = "$other_before" ] && [ "$(pgrep -fc "^sleep 614\$")" = 1 ] || fail "v$i: the second terminal did not survive"
+    now=$(win)
+    [ "$(echo "$now" | jq length)" = 1 ] && [ "$(echo "$now" | jq '.[0].id')" = "$(echo "$before" | jq '.[0].id')" ] || fail "v$i: window changed: $now"
+    i=$((i + 1))
+done
+! grep -n "panicked" "$tmp/base.log" || fail "panic in the log"
+echo "PASS: $(( ${RELOADS:-1} )) reloads, no panic in the log"
+[ "${SKIP_SALT:-}" ] && exit 0
 echo "== rebuild everything with another base fingerprint (HOT_BASE_SALT, mark: hot-app v3)"
-HOT_BASE_SALT="e2e-$$" GENTLE_HOT_MARK="hot-app v3" sh "$here/zanagsu/hot-app.sh" || fail "rebuild with salt"
+HOT_BASE_SALT="e2e-$$" GENTLE_HOT_MARK="hot-app salt" sh "$here/zanagsu/hot-app.sh" || fail "rebuild with salt"
 n=0
-until [ "$(win | jq -r '.[0].name // empty')" = "hot-app v3" ]; do
-    n=$((n + 1)); [ $n -gt 1200 ] && fail "no relaunched window titled 'hot-app v3' in 120 s: $(win)"
+until [ "$(win | jq -r '.[0].name // empty')" = "hot-app salt" ]; do
+    n=$((n + 1)); [ $n -gt 1200 ] && fail "no relaunched window titled 'hot-app salt' in 120 s: $(win)"
     sleep 0.1
 done
 relaunched=$(win)

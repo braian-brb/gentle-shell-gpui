@@ -28,10 +28,10 @@ index 98b0961..286453c 100644
          let name = action.name;
          if self.by_name.contains_key(name) {
 diff --git c/src/app.rs i/src/app.rs
-index e247dd4..9299649 100644
+index e247dd4..a697ec9 100644
 --- c/src/app.rs
 +++ i/src/app.rs
-@@ -2741,6 +2741,51 @@ impl App {
+@@ -2741,6 +2741,69 @@ impl App {
          self.pending_effects.push_back(Effect::RefreshWindows);
      }
  
@@ -42,7 +42,19 @@ index e247dd4..9299649 100644
 +    /// observers, and registers the actions of the newest build by name.
 +    /// The stable part registers its own callbacks and globals again afterwards.
 +    pub fn hot_reset(&mut self) {
++        // Outside any window update: a window being updated is out of `windows`
++        // (it would keep its old frame state) and the action registry below is
++        // written through a shared pointer.
++        assert!(self.window_update_stack.is_empty(), "gpui hot: hot_reset inside a window update");
++        assert!(self.windows.values().all(|w| w.is_some()), "gpui hot: hot_reset with a window taken out");
++        let old = crate::hot::generation();
 +        let generation = crate::hot::bump();
++        // Whatever the old build's drops spawn belongs to the old generation (dies).
++        crate::hot::with_tag(old, || self.hot_reset_inner());
++        log::info!("gpui hot: reset to generation {generation}");
++    }
++
++    fn hot_reset_inner(&mut self) {
 +        self.global_action_listeners.clear();
 +        self.new_entity_observers.hot_clear();
 +        self.global_observers.hot_clear();
@@ -60,11 +72,18 @@ index e247dd4..9299649 100644
 +        self.window_closed_observers.hot_clear();
 +        self.pending_effects.retain(|e| !matches!(e, Effect::Defer { .. } | Effect::NotifyGlobalObservers { .. }));
 +        self.pending_global_notifications.clear();
-+        // gpui's own globals stay (it expects them to exist); the rest go.
-+        let keep = TypeId::of::<SystemWindowTabController>();
++        // gpui's own globals stay (it reads them with global_mut, which panics
++        // when they are missing); the rest go.
++        let keep = [
++            TypeId::of::<SystemWindowTabController>(),
++            TypeId::of::<crate::colors::GlobalColors>(),
++            TypeId::of::<crate::elements::GroupHitboxes>(),
++        ];
 +        let mut globals = std::mem::take(&mut self.globals_by_type);
-+        if let Some(g) = globals.remove(&keep) {
-+            self.globals_by_type.insert(keep, g);
++        for keep in keep {
++            if let Some(g) = globals.remove(&keep) {
++                self.globals_by_type.insert(keep, g);
++            }
 +        }
 +        drop(globals);
 +        let assets = std::mem::take(&mut self.loading_assets);
@@ -77,7 +96,6 @@ index e247dd4..9299649 100644
 +        }
 +        self.keymap.borrow_mut().clear();
 +        self.pending_effects.push_back(Effect::RefreshWindows);
-+        log::info!("gpui hot: reset to generation {generation}");
 +    }
 +
      /// Clear all key bindings in the app.
@@ -148,12 +166,12 @@ index 5b31a35..ea9bbb6 100644
  
  #[macro_use]
  mod action;
-diff --git c/src/hot.rs i/src/hot.rs
+diff --git i/src/hot.rs i/src/hot.rs
 new file mode 100644
-index 0000000..2b94a6f
+index 0000000..b403c70
 --- /dev/null
 +++ i/src/hot.rs
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,106 @@
 +//! zanagsu hot mode: in-place reload of a UI dylib with a constant `-C metadata`.
 +//!
 +//! Every task spawned after [`enable`] belongs to the UI generation current at
@@ -171,8 +189,15 @@ index 0000000..2b94a6f
 +static ENABLED: AtomicBool = AtomicBool::new(false);
 +static GENERATION: AtomicU64 = AtomicU64::new(1);
 +
++/// The tag that tasks spawned now get. `None`: default (a UI task of the
++/// current generation once enabled). `Some(None)`: stable. `Some(Some(g))`: a
++/// UI task of generation `g`. The poll of a guarded task sets its own tag, so
++/// a task's children inherit it (old code running after a bump spawns dead
++/// tasks, never live ones).
++type Mode = Option<Option<u64>>;
++
 +thread_local! {
-+    static STABLE: Cell<bool> = const { Cell::new(false) };
++    static MODE: Cell<Mode> = const { Cell::new(None) };
 +}
 +
 +/// Turns hot mode on: from now on, spawns outside stable mode are UI tasks.
@@ -189,33 +214,38 @@ index 0000000..2b94a6f
 +    GENERATION.fetch_add(1, Ordering::SeqCst) + 1
 +}
 +
-+fn with_mode<R>(stable: bool, f: impl FnOnce() -> R) -> R {
-+    struct Restore(bool);
++fn with_mode<R>(mode: Mode, f: impl FnOnce() -> R) -> R {
++    struct Restore(Mode);
 +    impl Drop for Restore {
 +        fn drop(&mut self) {
-+            STABLE.with(|s| s.set(self.0));
++            MODE.with(|s| s.set(self.0));
 +        }
 +    }
-+    let _restore = Restore(STABLE.with(|s| s.replace(stable)));
++    let _restore = Restore(MODE.with(|s| s.replace(mode)));
 +    f()
 +}
 +
 +/// Runs `f` in stable mode: tasks it spawns survive every reset.
 +pub fn stable<R>(f: impl FnOnce() -> R) -> R {
-+    with_mode(true, f)
++    with_mode(Some(None), f)
 +}
 +
 +/// Runs `f` in UI mode: tasks it spawns die at the next reset.
 +pub fn ui<R>(f: impl FnOnce() -> R) -> R {
-+    with_mode(false, f)
++    with_mode(Some(Some(generation())), f)
++}
++
++/// Runs `f` as code of generation `g` (the reset's drops of the old build).
++pub(crate) fn with_tag<R>(g: u64, f: impl FnOnce() -> R) -> R {
++    with_mode(Some(Some(g)), f)
 +}
 +
 +/// Wraps a future being spawned with the tag of the current mode.
 +pub(crate) fn guard<F: Future>(fut: F) -> Guarded<F> {
-+    let tag = if ENABLED.load(Ordering::Relaxed) && !STABLE.with(|s| s.get()) {
-+        Some(generation())
-+    } else {
-+        None
++    let tag = match MODE.with(|s| s.get()) {
++        Some(tag) => tag,
++        None if ENABLED.load(Ordering::Relaxed) => Some(generation()),
++        None => None,
 +    };
 +    Guarded { tag, fut: Some(fut) }
 +}
@@ -232,18 +262,20 @@ index 0000000..2b94a6f
 +    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
 +        // SAFETY: `fut` is never moved; it is dropped in place.
 +        let this = unsafe { self.get_unchecked_mut() };
-+        if let Some(g) = this.tag
++        let tag = this.tag;
++        if let Some(g) = tag
 +            && g != generation()
 +        {
-+            // A task of an unmounted build: drop it (in UI mode), never poll it again.
-+            ui(|| this.fut = None);
++            // A task of an unmounted build: drop it as code of its own
++            // generation (what its drop spawns dies too), never poll it again.
++            with_mode(Some(tag), || this.fut = None);
 +            return Poll::Pending;
 +        }
 +        let Some(fut) = this.fut.as_mut() else {
 +            return Poll::Pending;
 +        };
 +        let fut = unsafe { Pin::new_unchecked(fut) };
-+        with_mode(this.tag.is_none(), || fut.poll(cx))
++        with_mode(Some(tag), || fut.poll(cx))
 +    }
 +}
 diff --git c/src/subscription.rs i/src/subscription.rs

@@ -23,6 +23,36 @@ profile=${HOT_PROFILE:-dev} metadata=${HOT_METADATA:-new} linker=${HOT_LINKER:-c
 flags="-C prefer-dynamic"
 [ "$linker" = lld ] && flags="$flags -C link-arg=-fuse-ld=lld"
 export CARGO_TARGET_DIR="$here/target/hot" RUSTFLAGS="$flags"
+# HOT_METADATA=const builds against the patched gpui (zanagsu/hot-gpui.patch:
+# generations, App/Window::hot_reset). The root Cargo.toml/Cargo.lock never
+# learn it: the patch goes in by --config and the lock with the patched path
+# lives in target/hot/Cargo.lock, swapped in only while cargo runs (cargo
+# stable has no --lockfile-path).
+patch=""
+basecfg="--check-cfg cfg(gentle_hot_gen)"
+if [ "$metadata" = const ]; then
+    sh "$here/zanagsu/hot-gpui-patch.sh"
+    patch="patch.crates-io.gpui-pre.path=\"$here/crates/hot/target/gpui-pre\""
+    basecfg="$basecfg --cfg gentle_hot_gen"
+fi
+cargo_hot() {
+    if [ -z "$patch" ]; then sub=$1; shift; (cd "$here" && cargo "$sub" --locked "$@"); return; fi
+    lock=$CARGO_TARGET_DIR/Cargo.lock
+    mkdir -p "$CARGO_TARGET_DIR"
+    # A run killed mid-build left the hot lock in place: put the root one back.
+    [ -f "$lock.swapped" ] && cp "$CARGO_TARGET_DIR/Cargo.lock.root" "$here/Cargo.lock"
+    cp "$here/Cargo.lock" "$CARGO_TARGET_DIR/Cargo.lock.root"
+    touch "$lock.swapped"
+    [ -f "$lock" ] && cp "$lock" "$here/Cargo.lock"
+    trap 'cp "$CARGO_TARGET_DIR/Cargo.lock.root" "$here/Cargo.lock"' EXIT INT TERM
+    st=0
+    sub=$1; shift; (cd "$here" && cargo "$sub" --config "$patch" "$@") || st=$?
+    cp "$here/Cargo.lock" "$lock"
+    cp "$CARGO_TARGET_DIR/Cargo.lock.root" "$here/Cargo.lock"
+    trap - EXIT INT TERM
+    rm -f "$lock.swapped"
+    return $st
+}
 if [ "$profile" = dev ]; then out=$CARGO_TARGET_DIR/debug; else out=$CARGO_TARGET_DIR/$profile; fi
 app() {
     # The [lib] is rlib only (the daily build never links a dylib): the dylib
@@ -31,7 +61,7 @@ app() {
     # TypeIds and old observers read new globals with the old layout.
     meta=""
     [ "$metadata" = new ] && meta="-C metadata=hot$(date +%s%N)"
-    (cd "$here" && cargo rustc -q --locked --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type "$crate_type" -- $meta)
+    cargo_hot rustc -q --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type "$crate_type" -- $meta
 }
 case "${1:-}" in
 app) app ;;
@@ -42,7 +72,7 @@ run)
 *)
     # Same package and features as app(): any other selection resolves some dep
     # differently and rebuilds libhot_deps.so under another hash.
-    (cd "$here" && cargo rustc -q --locked --profile "$profile" -p gentle-shell-gpui --features hot --bin hot-app-base)
+    cargo_hot rustc -q --profile "$profile" -p gentle-shell-gpui --features hot --bin hot-app-base -- $basecfg
     app
     ;;
 esac

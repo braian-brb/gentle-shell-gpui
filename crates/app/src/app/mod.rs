@@ -108,9 +108,9 @@ fn pane_mode_bindings() -> Vec<KeyBinding> {
 /// zanagsu: what every UI load does (once per process in the normal app, on
 /// every reload under the hot base): globals, keys, actions and menus.
 fn init_ui(cx: &mut App) -> Vec<String> {
-        // zanagsu: the Kit is in the hot mode's stable part: a reload must not
-        // register its actions twice (GENTLE_HOT_PREPARED: set after the first mount).
-        if std::env::var_os("GENTLE_HOT_PREPARED").is_none() {
+        // zanagsu: under the hot base the Kit is stable: the base runs
+        // gpui_kit::init (again after every reset), never the app.
+        if !cfg!(feature = "hot") {
             gpui_kit::init(cx);
         }
         Theme::change(ThemeMode::Dark, None, cx);
