@@ -157,6 +157,9 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
         // already run, a known and accepted risk of the dev-only hot mode).
         unsafe { std::env::set_var("GENTLE_HOT_PREPARED", "1") };
     }
+    // zanagsu: the old build just saved this layout; what it parked for a
+    // pane not in it ends, the rest waits for its tab to be built.
+    crate::features::workspace::retain_kept(&crate::features::workspaces::load());
     integration::register(cx);
     let folder = std::env::var_os("GENTLE_HOT_FOLDER").map(PathBuf::from);
     let workspace = cx.new(|cx| Workspace::new(folder, None, None, window, cx));

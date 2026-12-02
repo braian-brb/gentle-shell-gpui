@@ -45,7 +45,7 @@ pub fn key(id: &str) -> String {
 
 /// Park a live terminal under its id.
 pub fn park(id: &str, live: Live) {
-    crate::park(key(id), live);
+    crate::park_with(key(id), live, Live::shutdown);
 }
 
 /// Take back the live terminal parked under `id`.

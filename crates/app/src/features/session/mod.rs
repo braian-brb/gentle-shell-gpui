@@ -1148,7 +1148,7 @@ mod tests {
 pub(super) type KeptAgent = (std::sync::Arc<pi_rpc::PiProcess>, async_channel::Receiver<pi_rpc::Incoming>);
 
 /// zanagsu: the parking key of the agent on conversation `path`.
-pub(super) fn keep_key(path: &std::path::Path) -> String {
+pub(crate) fn keep_key(path: &std::path::Path) -> String {
     format!("agent:{}", path.display())
 }
 
@@ -1159,7 +1159,9 @@ impl Drop for SessionView {
             && let (Some(path), state::BackendStatus::Ready(process), Some(rx)) =
                 (self.session_file(), &self.backend.status, self.kept_rx.take())
         {
-            gentle_keep::park(keep_key(&path), (process.clone(), rx) as KeptAgent);
+            gentle_keep::park_with(keep_key(&path), (process.clone(), rx) as KeptAgent, |(p, _): &KeptAgent| {
+                p.shutdown(std::time::Duration::from_secs(3))
+            });
         }
     }
 }

@@ -143,8 +143,8 @@ fn main() {
                         // 1. The old build saves its layout; 2. its root goes
                         // with `reloading` on, so its terminals and agents park
                         // (this update's end releases the entities); 3. the new
-                        // build mounts and takes them back; 4. what nobody
-                        // took ends.
+                        // build mounts and takes them back; 4. the new build
+                        // ends what no pane of its layout will take (gentle_keep::retain).
                         let r = handle.update(cx, |_, window, cx| {
                             if let Some(unmount) = current.unmount {
                                 unmount(cx);
@@ -160,7 +160,6 @@ fn main() {
                             })
                         });
                         hot_deps::gentle_keep::set_reloading(false);
-                        hot_deps::gentle_keep::clear();
                         current = next;
                         eprintln!("hot-app-base: pid {} reloaded build {n} in the same window ({:?})", std::process::id(), r.is_ok());
                         continue;

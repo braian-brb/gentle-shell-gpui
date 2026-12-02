@@ -143,6 +143,7 @@ pub struct TerminalView {
     /// zanagsu: the persistent id this terminal parks under on a hot reload.
     keep_key: Option<String>,
     keep_events: async_channel::Receiver<TermEvent>,
+    _reader: Task<()>,
     pid: Option<u32>,
 }
 
@@ -431,7 +432,9 @@ impl TerminalView {
             dims,
         };
         let keep_events = rx.clone();
-        cx.spawn(async move |this, cx| {
+        // zanagsu: held, not detached: a parked terminal's old reader must not
+        // eat the events of the view that takes the channel back.
+        let reader = cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
                 let mut batch = vec![event];
                 while let Ok(event) = rx.try_recv() {
@@ -447,8 +450,7 @@ impl TerminalView {
                     break;
                 }
             }
-        })
-        .detach();
+        });
 
         Self {
             term,
@@ -468,6 +470,7 @@ impl TerminalView {
             close_hints: 0,
             keep_key: None,
             keep_events,
+            _reader: reader,
             pid,
         }
     }

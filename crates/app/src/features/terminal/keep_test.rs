@@ -46,6 +46,7 @@ fn a_terminal_is_parked_on_reload_and_taken_back(cx: &mut TestAppContext) {
     let had_idle = cx.read(|cx| view.read(cx).shell_idle.is_some());
 
     // A reload: the view goes away while the base says so.
+    let _lock = gentle_keep::test_lock();
     gentle_keep::set_reloading(true);
     cx.update(|_, _| drop(view));
     cx.run_until_parked();

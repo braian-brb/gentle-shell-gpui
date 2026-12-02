@@ -1385,6 +1385,8 @@ mod tests {
         first.update_in(cx, |view, window, cx| view.start(window, cx));
         assert!(ready(&first, cx), "the first tab never started");
 
+        let _lock = gentle_keep::test_lock();
+
         gentle_keep::set_reloading(true);
         cx.update(|_, _| drop(first));
         cx.run_until_parked();

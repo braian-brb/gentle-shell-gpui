@@ -48,16 +48,20 @@ swaymsg -m -t subscribe '["window"]' >"$tmp/events.jsonl" 2>&1 &
 pids="$pids $!"
 
 win() { swaymsg -t get_tree | jq -c '[.. | objects | select(.pid? and .pid > 0)] | map({id, pid, name})'; }
-mkdir -p "$tmp/home" "$tmp/data" "$tmp/folder"
-# A saved layout with one terminal; its "shell" (only the one on a tty) is
+mkdir -p "$tmp/home" "$tmp/data" "$tmp/folder/b"
+# A saved layout with two terminal tabs (the second in folder/b runs
+# `sleep 614`), the second active: it is built first, then ctrl-1 shows the
+# first, so at the reload the second is a tab not shown. One terminal; its "shell" (only the one on a tty) is
 # `sleep 613`, so its pid tells whether the reload kept the terminal alive.
-printf '#!/bin/sh\n[ -t 0 ] && exec sleep 613\nexec /bin/sh "$@"\n' >"$tmp/sh613"
+printf '#!/bin/sh\nif [ -t 0 ]; then case $PWD in */b) exec sleep 614;; esac; exec sleep 613; fi\nexec /bin/sh "$@"\n' >"$tmp/sh613"
 chmod +x "$tmp/sh613"
-state=$(jq -n --arg d "$tmp/folder" '{version: 1, current: 0, tabs_sidebar_width: 220, workspaces: [{name: "e2e", root: $d, active_tab: 0, tabs: [{layout: {leaf: {kind: "terminal", cwd: $d}}}]}]}')
+state=$(jq -n --arg d "$tmp/folder" '{version: 1, current: 0, tabs_sidebar_width: 220, workspaces: [{name: "e2e", root: $d, active_tab: 1, tabs: [{layout: {leaf: {kind: "terminal", cwd: $d}}}, {layout: {leaf: {kind: "terminal", cwd: ($d + "/b")}}}]}]}')
 mkdir -p "$tmp/data/gentle-shell-gpui"
 echo "$state" >"$tmp/data/workspaces.json"
 echo "$state" >"$tmp/data/gentle-shell-gpui/workspaces.json"
-sleeper() { pgrep -f "^sleep 613\$" | head -n1; }
+sleeper() { pgrep -f "^sleep ${1:-613}\$" | head -n1; }
+# Keys only inside this sway; gpui may drop a new wtype's first key.
+key() { wtype -k Shift_L; sleep 0.3; wtype -M ctrl -k "$1" -m ctrl; }
 RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
     HOME="$tmp/home" SHELL="$tmp/sh613" XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
     GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" GENTLE_HOT_FOLDER="$tmp/folder" \
@@ -72,12 +76,20 @@ done
 sleep 1
 before=$(win)
 n=0
+until [ "$(sleeper 614)" ]; do
+    n=$((n + 1)); [ $n -gt 300 ] && fail "no terminal running sleep 614 in 30 s"
+    sleep 0.1
+done
+other_before=$(sleeper 614)
+key 1
+n=0
 until [ "$(sleeper)" ]; do
     n=$((n + 1)); [ $n -gt 300 ] && fail "no terminal running sleep 613 in 30 s"
     sleep 0.1
 done
 term_before=$(sleeper)
 echo "terminal process before: $term_before"
+echo "tab not shown, process before: $other_before"
 echo "before: $before (hot-app-base pid $base)"
 grim "$tmp/shots/1.png"
 
@@ -99,6 +111,14 @@ sleep 2
 term_after=$(sleeper)
 echo "terminal process after:  $term_after"
 [ "$term_after" = "$term_before" ] || fail "the terminal did not survive (sleep 613: $term_before -> $term_after)"
+other_after=$(sleeper 614)
+echo "tab not shown, process after:  $other_after"
+[ "$other_after" = "$other_before" ] || fail "the tab not shown lost its terminal (sleep 614: $other_before -> $other_after)"
+key 2
+sleep 2
+other_shown=$(sleeper 614)
+echo "after showing it:            $other_shown (sleep 614 count: $(pgrep -fc "^sleep 614\$"))"
+[ "$other_shown" = "$other_before" ] && [ "$(pgrep -fc "^sleep 614\$")" = 1 ] || fail "showing the tab started another terminal"
 [ "$(echo "$before" | jq length)" = 1 ] && [ "$(echo "$after" | jq length)" = 1 ] || fail "not exactly one window"
 [ "$(echo "$before" | jq '.[0].id')" = "$(echo "$after" | jq '.[0].id')" ] || fail "window id changed"
 [ "$(echo "$after" | jq '.[0].pid')" = "$base" ] || fail "window pid is not hot-app-base's"
@@ -110,4 +130,4 @@ echo "window events: new=$news close=$closes"
 grep 'hot-app-base:' "$tmp/base.log" | sed 's/^/base| /'
 
 echo "app builds still mapped: $(grep 'hot-app-' "/proc/$base/maps" | awk '{print $6}' | sort -u | wc -l)"
-echo "PASS: same pid ($base), same window id ($(echo "$after" | jq ".[0].id")), same terminal process ($term_before), title and pixels changed"
+echo "PASS: same pid ($base), same window id ($(echo "$after" | jq ".[0].id")), same terminal processes ($term_before shown, $other_before not shown, then shown), title and pixels changed"
