@@ -40,6 +40,7 @@ use crate::args::{self, Options};
 use crate::desktop::{self, Desktop};
 use crate::models;
 use crate::permissions;
+use crate::questions::{self, Asking, Key, Step};
 use crate::resume;
 
 /// How often the transcript is checked for new records.
@@ -93,6 +94,11 @@ pub struct Follow {
     ask: Option<(String, Ask)>,
     last_ask: Option<Ask>,
     ask_seq: u64,
+    /// zanagsu: an `AskUserQuestion` being walked through, one dialog per
+    /// step, and the `tool_use` id of the last one answered (the host keeps
+    /// repeating the ask until the pane moves on).
+    question: Option<Asking>,
+    answered_question: Option<String>,
     last_text: String,
     /// What the app asks about subagents and background jobs: Claude Code's
     /// own, read from the same transcripts.
@@ -136,6 +142,8 @@ impl Follow {
             ask: None,
             last_ask: None,
             ask_seq: 0,
+            question: None,
+            answered_question: None,
             last_text: String::new(),
             desktop: Desktop::default(),
             widget: 0,
@@ -538,6 +546,8 @@ impl Follow {
         if matches!(event.state(), Some("working" | "done" | "idle")) {
             withdraw_ask(&mut self.ask, out)?;
             self.last_ask = None;
+            self.question = None;
+            self.answered_question = None;
         }
         match event.state() {
             Some("working") => {
@@ -983,6 +993,31 @@ impl Follow {
         if self.last_ask.as_ref() == Some(&ask) {
             return Ok(());
         }
+        // zanagsu: Claude Code's question dialog, read from the transcript
+        // with every question and option (the host's ask may only say
+        // "permission" or carry the first question's labels).
+        if is_question(&ask)
+            && let Some((tool_use, input)) = self.transcript.as_deref().and_then(pending_question)
+        {
+            let asked = questions::parse(&input);
+            let same = |key: Option<&String>| key.is_some_and(|key| *key == tool_use);
+            if same(self.question.as_ref().map(|asking| &asking.key))
+                || same(self.answered_question.as_ref())
+            {
+                self.last_ask = Some(ask);
+                return Ok(());
+            }
+            if !asked.is_empty() {
+                self.ask_seq += 1;
+                let mut asking = Asking::new(asked, tool_use, &format!("gsg-ask-{}", self.ask_seq));
+                let dialog = asking.start();
+                withdraw_ask(&mut self.ask, out)?;
+                self.last_ask = Some(ask.clone());
+                self.ask = Some((asking.id().to_string(), ask));
+                self.question = Some(asking);
+                return self.write(out, &dialog);
+            }
+        }
         self.ask_seq += 1;
         let id = format!("gsg-ask-{}", self.ask_seq);
         let dialog = match ask.kind.as_str() {
@@ -1032,6 +1067,34 @@ impl Follow {
             return Ok(());
         }
         self.ask = None;
+        if let Some(mut asking) = self.question.take() {
+            let result = match asking.answer(command) {
+                Step::Dialog(dialog) => {
+                    self.ask = Some((asking.id().to_string(), ask));
+                    self.question = Some(asking);
+                    return self.write(out, &dialog);
+                }
+                Step::Done(answers) => {
+                    self.answered_question = Some(asking.key.clone());
+                    self.type_keys(&questions::keys(&asking.questions, &answers))
+                }
+                // Esc: Claude Code's own "no" to the questions.
+                Step::Cancelled => self.host.answer(self.pane, Some("decline"), None),
+            };
+            return match result {
+                Ok(()) => Ok(()),
+                Err(error) => self.write(
+                    out,
+                    &json!({
+                        "type": "extension_ui_request",
+                        "id": format!("{id}-error"),
+                        "method": "notify",
+                        "message": format!("Could not answer the pane: {error:#}"),
+                        "notifyType": "error",
+                    }),
+                ),
+            };
+        }
         let (choice, text) = decision(&ask, command);
         // A host may not be able to answer: the dialog says nothing happened
         // and the person answers in the terminal instead.
@@ -1049,6 +1112,21 @@ impl Follow {
                     "notifyType": "error",
                 }),
             );
+        }
+        Ok(())
+    }
+
+    /// zanagsu: press `keys` in the pane, one at a time, so Claude Code's
+    /// dialog redraws between them.
+    fn type_keys(&self, keys: &[Key]) -> Result<()> {
+        for (index, key) in keys.iter().enumerate() {
+            if index > 0 {
+                std::thread::sleep(KEY_GAP);
+            }
+            match key {
+                Key::Press(key) => self.host.keys(self.pane, &[key.as_str()])?,
+                Key::Type(text) => self.host.send(self.pane, text, false)?,
+            }
         }
         Ok(())
     }
@@ -1151,6 +1229,56 @@ pub(crate) fn withdraw_ask(ask: &mut Option<(String, Ask)>, out: &mut impl Write
         out.flush()?;
     }
     Ok(())
+}
+
+/// zanagsu: the pause between two keys typed into a pane's dialog.
+#[cfg(not(test))]
+const KEY_GAP: Duration = Duration::from_millis(60);
+#[cfg(test)]
+const KEY_GAP: Duration = Duration::from_millis(0);
+
+/// zanagsu: whether the host's ask can be Claude Code's question dialog: a
+/// `question`, or a permission ask that names no tool or names that one (the
+/// notification that follows the dialog says only "permission").
+fn is_question(ask: &Ask) -> bool {
+    ask.kind == "question" || ask.tool.is_empty() || ask.tool == questions::TOOL
+}
+
+/// zanagsu: the last `AskUserQuestion` call in the transcript with no result
+/// yet: its `tool_use` id and input. Only the file's end is read.
+fn pending_question(path: &Path) -> Option<(String, Value)> {
+    const WINDOW: u64 = 512 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(WINDOW))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut pending: Option<(String, Value)> = None;
+    for line in text.lines() {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if record["isSidechain"] == true {
+            continue;
+        }
+        for block in record["message"]["content"].as_array().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("tool_use") if block["name"] == questions::TOOL => {
+                    if let Some(id) = block["id"].as_str() {
+                        pending = Some((id.to_string(), block["input"].clone()));
+                    }
+                }
+                Some("tool_result") => {
+                    if pending.as_ref().is_some_and(|(id, _)| block["tool_use_id"] == id.as_str()) {
+                        pending = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    pending
 }
 
 /// The plan ask's two answers: zterm answers a plan by number, never by
@@ -2109,6 +2237,69 @@ mod tests {
             calls.lock().unwrap().clone(),
             vec!["answer 7 Some(\"2\") None"]
         );
+    }
+
+    /// zanagsu: the bug this fixes: the host's ask for an `AskUserQuestion`
+    /// said only "permission", and the app showed "Allow once / Always allow"
+    /// whose second button answered option 2. The transcript's call is the
+    /// question: every question and option, and the keys that answer it.
+    #[test]
+    fn an_ask_user_question_is_asked_whole_and_typed_back_exactly() {
+        let transcript =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/ask-user-question.jsonl");
+        let (mut follow, calls) = follow(FakeHost::watch(&transcript));
+        let mut out = Vec::new();
+        let ask = pane_host::parse_event(
+            r#"{"ev":"state","pane":7,"state":"ask","ask":{"kind":"permission","text":"Claude needs your permission"}}"#,
+        )
+        .unwrap();
+        follow.on_event(&ask, &mut out).unwrap();
+        let first = events_from(&out).pop().unwrap();
+        assert_eq!(first["method"], "select");
+        assert_eq!(first["title"], "(1/2) Database: Which database should the service use?");
+        assert_eq!(first["options"][1], "SQLite — One file, no server");
+        assert_ne!(first["options"], json!(permissions::OPTIONS));
+
+        let answer = |id: &Value, value: &str, follow: &mut Follow| {
+            let mut out = Vec::new();
+            follow
+                .answer_ask(&json!({"type": "extension_ui_response", "id": id, "value": value}), &mut out)
+                .unwrap();
+            events_from(&out).pop()
+        };
+        let second = answer(&first["id"], "MySQL — The classic", &mut follow).unwrap();
+        assert_eq!(second["title"], "(2/2) Features: Which features should ship first?");
+        // The host repeating its ask (or its notification) changes nothing.
+        let mut repeat = Vec::new();
+        let again = pane_host::parse_event(
+            r#"{"ev":"state","pane":7,"state":"ask","ask":{"kind":"question","text":"x","options":["a"]}}"#,
+        )
+        .unwrap();
+        follow.on_event(&again, &mut repeat).unwrap();
+        assert!(repeat.is_empty(), "{}", String::from_utf8_lossy(&repeat));
+        let second = answer(&second["id"], "[ ] Auth — Login and sessions", &mut follow).unwrap();
+        let second = answer(&second["id"], "[ ] Billing — Plans and invoices", &mut follow).unwrap();
+        assert!(calls.lock().unwrap().is_empty(), "nothing typed before the end");
+        assert!(answer(&second["id"], "Done", &mut follow).is_none());
+        assert_eq!(
+            calls.lock().unwrap().clone(),
+            vec![
+                "keys 7 [\"3\"]",
+                "keys 7 [\"1\"]",
+                "keys 7 [\"4\"]",
+                "keys 7 [\"down\"]",
+                "keys 7 [\"down\"]",
+                "keys 7 [\"down\"]",
+                "keys 7 [\"down\"]",
+                "keys 7 [\"down\"]",
+                "keys 7 [\"enter\"]",
+                "keys 7 [\"enter\"]",
+            ]
+        );
+        // Answered: the same ask until the pane moves on opens nothing.
+        let mut out = Vec::new();
+        follow.on_event(&ask, &mut out).unwrap();
+        assert!(out.is_empty());
     }
 
     #[test]
