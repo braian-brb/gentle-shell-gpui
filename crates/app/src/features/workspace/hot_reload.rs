@@ -117,12 +117,17 @@ impl Workspace {
                 // In-process agents mid-turn die with the app; zterm ones don't.
                 let busy = this
                     .update(cx, |this, _| {
-                        this.panes.values().filter(|p| p.running && !p.follow).count()
+                        this.panes
+                            .values()
+                            .filter(|p| p.running && !p.follow)
+                            .count()
                     })
                     .unwrap_or(0);
                 let forced = FORCE.swap(false, Ordering::AcqRel);
                 if first {
-                    log(&format!("new build on disk; {busy} agent turn(s) running here"));
+                    log(&format!(
+                        "new build on disk; {busy} agent turn(s) running here"
+                    ));
                 }
                 if busy > 0 && !forced && since.elapsed() < cap() {
                     let before = reload_badge().map(|b| b.0);
@@ -137,13 +142,21 @@ impl Workspace {
                 } else if forced {
                     format!("reload clicked with {busy} turn(s) running")
                 } else {
-                    format!("cap of {}s reached with {busy} turn(s) running", cap().as_secs())
+                    format!(
+                        "cap of {}s reached with {busy} turn(s) running",
+                        cap().as_secs()
+                    )
                 };
-                log(&format!("reloading after {}s: {why}", since.elapsed().as_secs()));
+                log(&format!(
+                    "reloading after {}s: {why}",
+                    since.elapsed().as_secs()
+                ));
                 set_phase(Phase::Reloading);
                 let _ = this.update(cx, |_, cx| cx.notify());
                 // A few frames for the pill before the window goes.
-                cx.background_executor().timer(Duration::from_millis(300)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
                 match spawn_reload(&exe) {
                     Ok(()) => {
                         cx.update(|cx| cx.quit());
@@ -228,18 +241,27 @@ fn spawn_reload(exe: &Path) -> std::io::Result<()> {
         "GS_RELOAD_CAP_SECS",
     ]
     .iter()
-    .filter_map(|k| app_profile::user_var(k).map(|v| format!("{k}={}", quote(&v.to_string_lossy()))))
+    .filter_map(|k| {
+        app_profile::user_var(k).map(|v| format!("{k}={}", quote(&v.to_string_lossy())))
+    })
     .collect();
     let cmd = format!(
         "{}{} {} {}",
-        if env.is_empty() { String::new() } else { format!("env {} ", env.join(" ")) },
+        if env.is_empty() {
+            String::new()
+        } else {
+            format!("env {} ", env.join(" "))
+        },
         quote(&exe.to_string_lossy()),
         app_profile::FLAG,
         quote(&app_profile::active().name)
     );
     let launch = match hypr_workspace() {
         Some(ws) => {
-            let lua = format!("hl.exec_cmd({}, {{ workspace = '{ws} silent' }})", lua_long(&cmd));
+            let lua = format!(
+                "hl.exec_cmd({}, {{ workspace = '{ws} silent' }})",
+                lua_long(&cmd)
+            );
             format!("hyprctl eval {} >/dev/null 2>&1 || exec {cmd}", quote(&lua))
         }
         None => format!("exec {cmd}"),
@@ -268,7 +290,10 @@ fn spawn_reload(exe: &Path) -> std::io::Result<()> {
 /// special one); `None` off Hyprland or when it isn't found.
 fn hypr_workspace() -> Option<String> {
     std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
-    let out = Command::new("hyprctl").args(["clients", "-j"]).output().ok()?;
+    let out = Command::new("hyprctl")
+        .args(["clients", "-j"])
+        .output()
+        .ok()?;
     let clients: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let me = std::process::id() as u64;
     let c = clients
