@@ -71,18 +71,19 @@ const TILE_GROUP: &str = "zterm-tile";
 
 impl Workspace {
     /// Watch the profile's zterm session, if it names one.
-    pub(super) fn zterm_start(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn zterm_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(config) = app_profile::active().pane_host else {
             return;
         };
         self.zterm_link.start(&config);
-        self.zterm_link.poll = Some(cx.spawn(async move |this, cx| {
+        self.zterm_link.poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;
-                let Ok(()) = this.update(cx, |this, cx| {
+                let Ok(()) = this.update_in(cx, |this, window, cx| {
                     if this.zterm_link.poll_once() {
+                        this.zterm_promote(window, cx);
                         cx.notify();
                     }
                 }) else {
@@ -838,6 +839,54 @@ impl Workspace {
         self.zterm_attach(row.id, cwd, window, cx);
     }
 
+    /// zanagsu: a pane shown as its terminal whose agent is there now (it
+    /// started after the tab opened, or its transcript was named late) turns
+    /// into its chat: the follow tab opens and the terminal closes. A terminal
+    /// the person asked for over the chat (⌘⇧U) stays.
+    fn zterm_promote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panes = &self.panes;
+        self.zterm_link
+            .terminals
+            .retain(|_, id| panes.contains_key(id));
+        let terminals = &self.zterm_link.terminals;
+        self.zterm_link
+            .manual
+            .retain(|number| terminals.contains_key(number));
+        let ready: Vec<(PaneInfo, crate::shared::pane::PaneId)> = self
+            .zterm_link
+            .rows()
+            .iter()
+            .filter(|row| chat_ready(row) && !self.zterm_link.manual.contains(&row.id))
+            .filter_map(|row| {
+                let id = self.zterm_link.terminals.get(&row.id).copied()?;
+                Some((row.clone(), id))
+            })
+            .collect();
+        if ready.is_empty() {
+            return;
+        }
+        let focused = self.focused_pane();
+        for (row, terminal) in ready {
+            let cwd = self
+                .panes
+                .get(&terminal)
+                .map(|pane| pane.cwd.clone())
+                .unwrap_or_else(|| self.root());
+            self.zterm_follow(&row, cwd, window, cx);
+            self.zterm_link.terminals.remove(&row.id);
+            if self.panes.contains_key(&terminal) {
+                self.close_pane_now(terminal, window, cx);
+            }
+        }
+        // The person keeps looking where they were, unless that was one of
+        // the terminals just turned into its chat (the chat is shown then).
+        if let Some(focused) = focused
+            && self.panes.contains_key(&focused)
+        {
+            self.reveal_pane(focused, window, cx);
+        }
+    }
+
     /// Show pane `row.id`'s Claude Code session as a normal agent tab that
     /// follows it: the tab already showing it, or a new one, whose agent is the
     /// bridge in follow mode (it reads the pane's transcript and follows it).
@@ -913,6 +962,7 @@ impl Workspace {
                 .find(|(_, desktop)| **desktop == id)
                 .map(|(number, _)| *number);
             if let Some(number) = number {
+                self.zterm_link.manual.insert(number);
                 self.zterm_attach(number, cwd, window, cx);
             }
             return;
@@ -939,6 +989,7 @@ impl Workspace {
         else {
             return;
         };
+        self.zterm_link.manual.remove(&number);
         self.open_zterm_pane(&row, window, cx);
     }
 

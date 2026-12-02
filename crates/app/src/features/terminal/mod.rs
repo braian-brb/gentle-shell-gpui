@@ -34,6 +34,8 @@ use gpui_kit::*;
 use crate::platform::shell_idle::ShellIdle;
 use crate::shared::ui;
 
+/// zanagsu: the cell kitty's unicode-placeholder images are drawn with.
+const KITTY_PLACEHOLDER: char = '\u{10EEEE}';
 /// Font size and padding in px at 100 %; they follow the interface size.
 const FONT_SIZE: f32 = 13.;
 const LINE_HEIGHT: f32 = 1.3;
@@ -1049,7 +1051,10 @@ fn build_frame(
         // Text.
         let decorated = flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
         let c = cell_ref.c;
-        let blank = (c == ' ' || c == '\0' || c == '\t') && !decorated;
+        // zanagsu: kitty's image placeholder (U+10EEEE plus diacritics that
+        // number the cell): this view draws no kitty images, so it is blank
+        // rather than a row of missing-glyph boxes.
+        let blank = (c == ' ' || c == '\0' || c == '\t' || c == KITTY_PLACEHOLDER) && !decorated;
         let contiguous = batch
             .as_ref()
             .is_some_and(|b| b.row == row && b.next_col + b.pending_spaces == col);

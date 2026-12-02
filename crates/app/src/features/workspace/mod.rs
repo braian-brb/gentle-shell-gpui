@@ -774,7 +774,7 @@ impl Workspace {
         };
         this.shell_check.watch = Some(Self::watch_shell(window, cx));
         this.follow_cwd(cx); // zanagsu: the Files sidebar follows the focused terminal
-        this.zterm_start(cx); // zanagsu: the profile's zterm session in the sidebar
+        this.zterm_start(window, cx); // zanagsu: the profile's zterm session in the sidebar
         this.watch_own_binary(cx); // zanagsu: live reload
         // Restore every workspace's tab list as cheap unbuilt placeholders now,
         // so the sidebar, counts, search and menus see one model everywhere.
