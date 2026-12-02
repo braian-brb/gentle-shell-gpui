@@ -293,7 +293,7 @@ pub(crate) fn user_message(record: &Value, messages: &mut Vec<Value>) {
         let mut text = Vec::new();
         for block in blocks {
             match block["type"].as_str() {
-                Some("tool_result") => results.push(tool_result(block)),
+                Some("tool_result") => results.push(tool_result(block, record, messages)),
                 Some("text") => {
                     if let Some(value) = block["text"].as_str().filter(|t| !t.is_empty()) {
                         text.push(json!({"type": "text", "text": value}));
@@ -313,30 +313,29 @@ pub(crate) fn user_message(record: &Value, messages: &mut Vec<Value>) {
     }
 }
 
-fn tool_result(block: &Value) -> Value {
-    let content = match &block["content"] {
-        Value::String(text) => vec![json!({"type": "text", "text": text})],
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|block| match block["type"].as_str() {
-                Some("text") => block["text"]
-                    .as_str()
-                    .map(|text| json!({"type": "text", "text": text})),
-                Some("image") => Some(json!({
-                    "type": "image",
-                    "data": block["source"]["data"],
-                    "mimeType": block["source"]["media_type"],
-                })),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+// zanagsu: the live chat's result shape (map.rs), an edit's diff included.
+fn tool_result(block: &Value, record: &Value, messages: &[Value]) -> Value {
+    let id = &block["tool_use_id"];
+    let call = messages
+        .iter()
+        .rev()
+        .flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .find(|part| part["type"] == "toolCall" && part["id"] == *id);
+    let details = call
+        .map(|call| {
+            crate::map::tool_details(
+                call["name"].as_str().unwrap_or_default(),
+                &call["arguments"],
+                record,
+            )
+        })
+        .unwrap_or(Value::Null);
     json!({
         "role": "toolResult",
-        "toolCallId": block["tool_use_id"],
-        "content": content,
+        "toolCallId": id,
+        "content": crate::map::result_content(&block["content"]),
         "isError": block["is_error"] == true,
+        "details": details,
     })
 }
 

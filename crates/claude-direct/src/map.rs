@@ -70,15 +70,22 @@ fn stop_reason(reason: &str) -> &'static str {
 /// A tool result's blocks in Pi's shape: text stays text, and a screenshot
 /// Claude Code returns (base64 with a media type) becomes the image block the
 /// app already draws for a Pi tool result.
-fn result_content(content: &Value) -> Vec<Value> {
+// zanagsu: a loaded tool (`tool_reference`) reads as a line, an error drops
+// its `<tool_use_error>` tags, and JSON text (MCP results) reads as text.
+pub(crate) fn result_content(content: &Value) -> Vec<Value> {
+    let text = |text: &str| json!({"type": "text", "text": readable(text)});
     match content {
-        Value::String(text) => vec![json!({"type": "text", "text": text})],
+        Value::String(body) => vec![text(body)],
         other => other
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|part| match part["type"].as_str() {
-                Some("text") => Some(json!({"type": "text", "text": part["text"]})),
+                Some("text") => Some(text(part["text"].as_str().unwrap_or_default())),
+                Some("tool_reference") => Some(json!({
+                    "type": "text",
+                    "text": format!("Loaded {}", part["tool_name"].as_str().unwrap_or("a tool")),
+                })),
                 Some("image") => {
                     let source = &part["source"];
                     Some(json!({
@@ -94,6 +101,95 @@ fn result_content(content: &Value) -> Vec<Value> {
             })
             .collect(),
     }
+}
+
+/// A result's text as a card shows it: without Claude Code's error tags,
+/// and a JSON body (most MCP tools answer `{"result": "..."}` or a bare
+/// object) as its `result`/`message` text or indented JSON.
+fn readable(text: &str) -> String {
+    let trimmed = text.trim();
+    let bare = trimmed
+        .strip_prefix("<tool_use_error>")
+        .and_then(|rest| rest.strip_suffix("</tool_use_error>"));
+    if let Some(bare) = bare {
+        return bare.trim().to_string();
+    }
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return text.to_string();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+        return text.to_string();
+    };
+    let said = ["result", "message", "text"]
+        .iter()
+        .find_map(|key| value[*key].as_str().filter(|said| !said.trim().is_empty()));
+    match said {
+        Some(said) => said.to_string(),
+        None => serde_json::to_string_pretty(&value).unwrap_or_else(|_| text.to_string()),
+    }
+}
+
+/// The `details` a tool's end carries: its arguments, plus for an edit the
+/// diff the app's edit card draws (Pi's `+12 text` / `-3 text` lines), from
+/// the patch Claude Code recorded or else the strings the call swapped.
+pub(crate) fn tool_details(name: &str, args: &Value, record: &Value) -> Value {
+    let mut details = args.clone();
+    if !matches!(name, "Edit" | "MultiEdit") || !details.is_object() {
+        return details;
+    }
+    let outcome = if record["toolUseResult"].is_object() {
+        &record["toolUseResult"]
+    } else {
+        &record["tool_use_result"]
+    };
+    let mut lines = Vec::new();
+    for hunk in outcome["structuredPatch"].as_array().into_iter().flatten() {
+        let (mut old, mut new) = (
+            hunk["oldStart"].as_u64().unwrap_or(1),
+            hunk["newStart"].as_u64().unwrap_or(1),
+        );
+        for line in hunk["lines"].as_array().into_iter().flatten() {
+            let line = line.as_str().unwrap_or_default();
+            let (sign, text) = line.split_at(line.len().min(1));
+            match sign {
+                "-" => {
+                    lines.push(format!("-{old} {text}"));
+                    old += 1;
+                }
+                "+" => {
+                    lines.push(format!("+{new} {text}"));
+                    new += 1;
+                }
+                _ => {
+                    lines.push(format!(" {new} {text}"));
+                    old += 1;
+                    new += 1;
+                }
+            }
+        }
+    }
+    if lines.is_empty() {
+        let edits = match args["edits"].as_array() {
+            Some(edits) => edits.clone(),
+            None => vec![args.clone()],
+        };
+        for edit in &edits {
+            let side = |key: &str, sign: char| {
+                edit[key]
+                    .as_str()
+                    .unwrap_or_default()
+                    .lines()
+                    .map(|line| format!("{sign} {line}"))
+                    .collect::<Vec<_>>()
+            };
+            lines.extend(side("old_string", '-'));
+            lines.extend(side("new_string", '+'));
+        }
+    }
+    if !lines.is_empty() {
+        details["diff"] = Value::String(lines.join("\n"));
+    }
+    details
 }
 
 /// Accumulates one assistant message from the deltas and closes it, and turns
@@ -128,7 +224,7 @@ impl Translator {
             {
                 Vec::new()
             }
-            Some("user") => self.tool_results(&record["message"]["content"]),
+            Some("user") => self.tool_results(record),
             Some("result") => {
                 let mut events = self.flush();
                 events.extend(self.result(record));
@@ -411,8 +507,8 @@ impl Translator {
     }
 
     /// A tool result closes the tool Pi was told started.
-    fn tool_results(&mut self, content: &Value) -> Vec<Value> {
-        content
+    fn tool_results(&mut self, record: &Value) -> Vec<Value> {
+        record["message"]["content"]
             .as_array()
             .into_iter()
             .flatten()
@@ -425,7 +521,10 @@ impl Translator {
                     "toolCallId": id,
                     "toolName": name,
                     "isError": block["is_error"].as_bool().unwrap_or(false),
-                    "result": {"content": result_content(&block["content"]), "details": args},
+                    "result": {
+                        "content": result_content(&block["content"]),
+                        "details": tool_details(&name, &args, record),
+                    },
                 })
             })
             .collect()
@@ -632,6 +731,113 @@ mod tests {
         assert_eq!(content[1]["type"], "image");
         assert_eq!(content[1]["data"], "QUJD");
         assert_eq!(content[1]["mimeType"], "image/jpeg");
+    }
+
+    /// One whole-record call and its result (the shapes a followed pane's
+    /// transcript has), mapped: the tool's end event.
+    fn call_and_result(name: &str, input: Value, result: Value) -> (Value, Value) {
+        let mut translator = Translator::default();
+        let started = translator.feed(&json!({
+            "type": "assistant",
+            "message": {"id": "m1", "content": [
+                {"type": "tool_use", "id": "t1", "name": name, "input": input},
+            ]},
+        }));
+        let start = started
+            .into_iter()
+            .find(|event| event["type"] == "tool_execution_start")
+            .expect("a start");
+        let mut record = json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": result["content"]},
+        ]}});
+        if result["is_error"] == true {
+            record["message"]["content"][0]["is_error"] = json!(true);
+        }
+        if result["toolUseResult"].is_object() {
+            record["toolUseResult"] = result["toolUseResult"].clone();
+        }
+        let end = translator.feed(&record).remove(0);
+        (start, end)
+    }
+
+    fn output(end: &Value) -> String {
+        end["result"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn claude_code_tools_reach_the_cards_readable() {
+        // Bash: the command and what it is for travel as arguments; the
+        // result pairs with its call by id and keeps its name.
+        let (start, end) = call_and_result(
+            "Bash",
+            json!({"command": "ls -la", "description": "List files", "run_in_background": true}),
+            json!({"content": "total 0"}),
+        );
+        assert_eq!(start["args"]["description"], "List files");
+        assert_eq!((end["toolName"].as_str(), output(&end).as_str()), (Some("Bash"), "total 0"));
+
+        // An MCP result that is JSON in text reads as its `result` text.
+        let (_, end) = call_and_result(
+            "mcp__engram__mem_search",
+            json!({"query": "gentle shell", "match_mode": "any"}),
+            json!({"content": [{"type": "text", "text": "{\"project\":\"\",\"result\":\"Found 2 memories:\\n\\n[1] #6085\"}"}]}),
+        );
+        assert_eq!(output(&end), "Found 2 memories:\n\n[1] #6085");
+
+        // One without a `result` reads as indented JSON.
+        let (_, end) = call_and_result(
+            "mcp__engram__mem_save",
+            json!({"title": "x", "content": "y"}),
+            json!({"content": [{"type": "text", "text": "{\"candidates\":[{\"id\":6088}]}"}]}),
+        );
+        assert!(output(&end).contains("\n  \"candidates\": ["), "{}", output(&end));
+
+        // ToolSearch answers with tool references, not text.
+        let (_, end) = call_and_result(
+            "ToolSearch",
+            json!({"query": "select:Monitor"}),
+            json!({"content": [{"type": "tool_reference", "tool_name": "Monitor"}]}),
+        );
+        assert_eq!(output(&end), "Loaded Monitor");
+
+        // A failed call keeps the error flag and drops Claude Code's tags.
+        let (_, end) = call_and_result(
+            "Read",
+            json!({"file_path": "/x/missing.rs"}),
+            json!({"content": "<tool_use_error>File does not exist.</tool_use_error>", "is_error": true}),
+        );
+        assert_eq!(end["isError"], true);
+        assert_eq!(output(&end), "File does not exist.");
+
+        // An edit's details carry the diff the edit card draws, numbered from
+        // the patch Claude Code recorded.
+        let (_, end) = call_and_result(
+            "Edit",
+            json!({"file_path": "/x/a.md", "old_string": "old", "new_string": "new"}),
+            json!({
+                "content": "The file /x/a.md has been updated successfully.",
+                "toolUseResult": {"structuredPatch": [{
+                    "oldStart": 5, "newStart": 5,
+                    "lines": [" keep", "-old", "+new"],
+                }]},
+            }),
+        );
+        assert_eq!(end["result"]["details"]["diff"], " 5 keep\n-6 old\n+6 new");
+        assert_eq!(end["result"]["details"]["file_path"], "/x/a.md");
+
+        // Without the patch, the swapped strings.
+        let (_, end) = call_and_result(
+            "Edit",
+            json!({"file_path": "/x/a.md", "old_string": "a\nb", "new_string": "c"}),
+            json!({"content": "ok"}),
+        );
+        assert_eq!(end["result"]["details"]["diff"], "- a\n- b\n+ c");
     }
 
     #[test]
