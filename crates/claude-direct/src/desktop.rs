@@ -103,6 +103,8 @@ struct Agent {
     /// zanagsu: the first and last timestamps of its transcript (Unix ms).
     first_at: Option<u64>,
     last_at: Option<u64>,
+    /// zanagsu: when its closing record says it ended (Unix ms), else when that record was read.
+    ended_at: Option<u64>,
     /// zanagsu: each assistant message's usage (input, output, cache read) by
     /// message id: Claude Code writes one record per content block, each
     /// carrying the message's usage, so the last one of an id counts.
@@ -117,6 +119,25 @@ impl Agent {
             "cancelled" => "cancelled",
             _ => "running",
         }
+    }
+
+    /// zanagsu: its last step in one line: the last tool call's `description`
+    /// (else its command, path or pattern, else its name), or its last text.
+    fn now(&self) -> Option<String> {
+        self.thread.iter().rev().find_map(|item| match item {
+            Item::Tool { name, args, .. } => {
+                let args: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+                let subject = ["description", "command", "file_path", "pattern", "url", "prompt"]
+                    .iter()
+                    .find_map(|key| args[*key].as_str().filter(|s| !s.trim().is_empty()));
+                Some(match subject {
+                    Some(subject) => first_line(subject),
+                    None => name.clone(),
+                })
+            }
+            Item::Text(text) if !text.trim().is_empty() => Some(first_line(text)),
+            _ => None,
+        })
     }
 
     fn value(&self) -> Value {
@@ -145,11 +166,15 @@ impl Agent {
             "activeTool": self.active_tool,
             "usage": usage,
         });
+        // zanagsu: one line of what it does now, for the strip above the composer.
+        if let Some(now) = self.now() {
+            value["now"] = json!(now);
+        }
         if let Some(first) = self.first_at {
             value["startedAt"] = json!(first);
             // A running one's time runs to now, on the app's clock.
             if self.status != "running" {
-                value["endedAt"] = json!(self.last_at.unwrap_or(first));
+                value["endedAt"] = json!(self.ended_at.or(self.last_at).unwrap_or(first));
             }
         }
         value
@@ -316,6 +341,7 @@ impl Desktop {
                             total_tokens: 0,
                             first_at: None,
                             last_at: None,
+                            ended_at: None,
                             usage: HashMap::new(),
                         };
                         if let Some(task) = record["task_id"].as_str() {
@@ -416,6 +442,7 @@ impl Desktop {
         if let Some(agent) = self.agents.get_mut(&agent_id) {
             agent.status = status.to_string();
             agent.active_tool = None;
+            agent.ended_at = ended_at;
             return true;
         }
         if let Some(job) = self.jobs.get_mut(id) {
@@ -566,11 +593,13 @@ impl Desktop {
             .filter_map(|id| self.agents.get(id))
             .map(|agent| {
                 format!(
-                    "{}:{}:{}:{}",
+                    "{}:{}:{}:{}:{}:{}",
                     agent.id,
                     agent.status,
                     agent.last_step(),
-                    agent.active_tool.as_deref().unwrap_or("")
+                    agent.active_tool.as_deref().unwrap_or(""),
+                    agent.now().unwrap_or_default(),
+                    agent.usage.values().map(|u| u.1).sum::<u64>()
                 )
             })
             .collect();
@@ -940,4 +969,10 @@ mod tests {
         assert_eq!(first["kind"], "event");
         assert_eq!(desktop.snapshot()["sequence"], 1);
     }
+}
+
+/// zanagsu: the first non-empty line of `text`, cut at 120 characters.
+fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    cut(line, 120)
 }

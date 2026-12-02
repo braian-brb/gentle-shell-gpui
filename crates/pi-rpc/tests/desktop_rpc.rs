@@ -1329,6 +1329,7 @@ fn full_agent() -> DesktopAgent {
         },
         started_at: None,
         ended_at: None,
+        now: None,
     }
 }
 

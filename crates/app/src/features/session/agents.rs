@@ -2206,6 +2206,7 @@ mod tests {
             usage,
             started_at: None,
             ended_at: None,
+            now: None,
         }
     }
 

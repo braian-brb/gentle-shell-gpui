@@ -417,6 +417,19 @@ may be using.
    `run_line`, `row_frame`, the `subagent_run` click), `session/agents.rs` (the tab, `follow_chat`,
    `stick_chat`, `helper_prompt`, `render_thread_chat`, `thread_text`),
    `session/agents_dock.rs`.
+
+   **Agents strip over the composer** (`session/view/agents_strip.rs`): while a
+   helper or a background job runs (or ended under 5 s ago), Claude Code's list
+   above its prompt: `main` (the turn's clock) then one row per helper (state
+   dot, agent name, one line of what it does now: the bridge's `now`, the last
+   tool call's `description` or its last text, `Agent::now` in
+   `claude-direct/src/desktop.rs`) and per job (`bash`, its label), with its
+   time and `↓ N tokens` of output on the right, ticking every second. It sits
+   over the activity line; the Helpers chip stays as the full list (finished
+   ones too) and the transcript's `Working…` line as the session's spinner. With the composer empty, ↓ walks into it
+   (`strip_key`, ahead of prompt history in the tab's keystroke
+   interceptor), Enter or a click opens that helper on Chat (a job on Jobs),
+   Esc or ↑ from the top goes back to typing.
 16. **Hot mode: the app reloads in its own window** — for working on the app,
    not the daily launch. `sh zanagsu/hot-app.sh` builds into `target/hot`
    (`-C prefer-dynamic`): the base `hot-app-base`, `libhot_deps.so` (the
