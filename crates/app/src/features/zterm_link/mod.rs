@@ -30,13 +30,16 @@ pub fn pane_name(pane: &PaneInfo) -> &str {
     }
 }
 
-/// Whether the pane's chat can be shown natively: Claude Code or Pi (gs)
-/// with a transcript on disk.
+/// Whether the pane's chat can be shown natively: it runs Claude Code, or Pi
+/// (gs) with its session file named.
+/// zanagsu: the file need not be on disk — neither agent writes it before the
+/// first prompt, and a pane just started (`claude`, `gs`) is a chat from its
+/// first frame: the bridge follows the file once the pane names or writes it.
 pub fn chat_ready(pane: &PaneInfo) -> bool {
-    pane.transcript
-        .as_deref()
-        .is_some_and(|path| std::path::Path::new(path).is_file())
-        && (matches!(pane.agent.as_deref(), Some("claude" | "claude-code" | "cc")) || runs_pi(pane))
+    if runs_pi(pane) {
+        return pane.transcript.is_some();
+    }
+    matches!(pane.agent.as_deref(), Some("claude" | "claude-code" | "cc"))
 }
 
 /// Whether the pane runs Pi (gs is Pi inside Gentle Shell): its transcript is
@@ -473,6 +476,11 @@ mod tests {
         assert!(!runs_pi(&pane("claude", Some(&file))));
         // No transcript (an older zterm-status): the attached terminal, as before.
         assert!(!chat_ready(&pane("pi", None)));
+        // zanagsu: a pane just started has written nothing yet.
+        let unwritten = std::env::temp_dir().join("gsg-chat-ready-none.jsonl");
+        assert!(chat_ready(&pane("gs", Some(&unwritten))));
+        assert!(chat_ready(&pane("claude", None)));
+        assert!(!chat_ready(&pane("fish", None)));
         assert!(!chat_ready(&pane("codex", Some(&file))));
     }
 

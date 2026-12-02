@@ -123,6 +123,13 @@ pub trait PaneHost: Send + Sync {
         Err(unsupported(self.kind(), "setting a draft"))
     }
 
+    /// zanagsu: the model the agent in `pane` was started with (`--model X`
+    /// on its command line), as written there; `None` when it named none or
+    /// the host cannot tell.
+    fn launch_model(&self, _pane: u64) -> Option<String> {
+        None
+    }
+
     /// The argv a terminal runs to show `pane` here.
     fn attach_command(&self, pane: u64) -> Vec<String>;
 

@@ -118,6 +118,24 @@ impl PaneHost for ZtermHost {
         Ok(panes)
     }
 
+    fn launch_model(&self, pane: u64) -> Option<String> {
+        let pane = pane.to_string();
+        // The agent is the oldest process of the pane started with a model.
+        let mut pids: Vec<u32> = std::fs::read_dir("/proc")
+            .ok()?
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .collect();
+        pids.sort_unstable();
+        pids.into_iter().find_map(|pid| {
+            let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+            if !runs_in_pane(&environ, &pane, &self.session) {
+                return None;
+            }
+            model_arg(&std::fs::read(format!("/proc/{pid}/cmdline")).ok()?)
+        })
+    }
+
     fn events(&self, panes: &[u64]) -> Result<EventStream> {
         let listed = panes
             .iter()
@@ -295,7 +313,16 @@ fn claude_session(pane: u64, session: &str) -> Option<(String, String)> {
         let record: serde_json::Value = serde_json::from_str(&text).ok()?;
         let session_id = record["sessionId"].as_str()?.to_string();
         let cwd = record["cwd"].as_str().unwrap_or_default();
-        let transcript = transcript_path(&dir.join("projects"), cwd, &session_id)?;
+        // zanagsu: a session with no prompt yet has no file: the place
+        // Claude Code will write it, so the pane is followed from the start.
+        let projects = dir.join("projects");
+        let transcript = match transcript_path(&projects, cwd, &session_id) {
+            Some(path) => path,
+            None if cwd.is_empty() => return None,
+            None => projects
+                .join(project_folder(cwd))
+                .join(format!("{session_id}.jsonl")),
+        };
         return Some((session_id, transcript.display().to_string()));
     }
     None
@@ -317,15 +344,35 @@ fn runs_in_pane(environ: &[u8], pane: &str, session: &str) -> bool {
     in_pane && own_session == session
 }
 
+/// zanagsu: `--model X` or `--model=X` in a process command line
+/// (`NUL`-separated).
+fn model_arg(cmdline: &[u8]) -> Option<String> {
+    let mut args = cmdline
+        .split(|byte| *byte == 0)
+        .map(String::from_utf8_lossy);
+    while let Some(arg) = args.next() {
+        let value = match arg.strip_prefix("--model=") {
+            Some(value) => value.to_string(),
+            None if arg == "--model" => args.next()?.into_owned(),
+            None => continue,
+        };
+        return (!value.is_empty()).then_some(value);
+    }
+    None
+}
+
+/// Claude Code's folder name for a project: every non-alphanumeric as `-`.
+fn project_folder(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
 /// `projects/<cwd with every non-alphanumeric as '-'>/<id>.jsonl`, or the
 /// first project folder holding `<id>.jsonl`.
 fn transcript_path(projects: &std::path::Path, cwd: &str, session_id: &str) -> Option<PathBuf> {
     let file = format!("{session_id}.jsonl");
-    let folder: String = cwd
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let direct = projects.join(folder).join(&file);
+    let direct = projects.join(project_folder(cwd)).join(&file);
     if direct.is_file() {
         return Some(direct);
     }
@@ -339,6 +386,17 @@ fn transcript_path(projects: &std::path::Path, cwd: &str, session_id: &str) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_line_names_its_model() {
+        assert_eq!(
+            model_arg(b"claude\0--model\0claude-opus-5-5\0--effort\0medium\0").as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(model_arg(b"gs\0--model=nan/glm5.3\0").as_deref(), Some("nan/glm5.3"));
+        assert_eq!(model_arg(b"sh\0-c\0claude --model opus\0"), None);
+        assert_eq!(model_arg(b"claude\0--model\0"), None);
+    }
 
     #[test]
     fn a_process_environment_names_its_pane_and_session() {

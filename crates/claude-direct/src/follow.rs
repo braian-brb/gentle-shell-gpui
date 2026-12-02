@@ -135,8 +135,14 @@ pub struct Follow {
 impl Follow {
     fn new(options: Options, host: Box<dyn PaneHost>, pane: u64) -> Self {
         let requested = args::model(&options);
+        // zanagsu: the model the pane's `claude --model X` was started with
+        // comes before the settings' one.
+        let launched = host
+            .launch_model(pane)
+            .map(|model| claude_model(&model).unwrap_or(model));
         Self {
-            model: settings_model()
+            model: launched
+                .or_else(settings_model)
                 .unwrap_or_else(|| crate::catalog::catalog().resolve(&requested)),
             model_known: false,
             host,
@@ -630,6 +636,14 @@ impl Follow {
         }
         let info = &event.info;
         self.follow_transcript(info.transcript.clone(), info.session_id.clone());
+        // zanagsu: a pane followed since before its first prompt, whose event
+        // names no transcript: the host's list may know it by now.
+        if self.transcript.is_none()
+            && let Ok(panes) = self.host.list()
+            && let Some(listed) = panes.into_iter().find(|listed| listed.id == self.pane)
+        {
+            self.follow_transcript(listed.transcript, listed.session_id);
+        }
         // zanagsu: the pane left its ask without the app answering it (it was
         // answered in the terminal): the app's dialog goes too.
         if matches!(event.state(), Some("working" | "done" | "idle")) {
@@ -1328,7 +1342,12 @@ fn settings_model() -> Option<String> {
     };
     let text = std::fs::read_to_string(dir.join("settings.json")).ok()?;
     let settings: Value = serde_json::from_str(&text).ok()?;
-    let model = settings["model"].as_str()?;
+    claude_model(settings["model"].as_str()?)
+}
+
+/// A model as Claude Code takes it (an id, or an alias such as `opus`), as
+/// the id the catalog lists.
+fn claude_model(model: &str) -> Option<String> {
     let catalog = crate::catalog::catalog();
     if let Some(entry) = catalog.find_id(model) {
         return Some(entry.id.clone());

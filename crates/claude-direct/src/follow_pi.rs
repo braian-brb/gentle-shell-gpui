@@ -126,7 +126,14 @@ impl FollowPi {
             return;
         };
         match panes.into_iter().find(|info| info.id == self.pane) {
-            Some(info) => self.follow_transcript(info.transcript, info.session_id),
+            Some(info) => {
+                self.follow_transcript(info.transcript, info.session_id);
+                // zanagsu: a session with nothing written yet names no model:
+                // the one it was started with, else Pi's default.
+                if self.model.is_null() {
+                    self.model = start_model(self.host.launch_model(self.pane));
+                }
+            }
             // zanagsu: the pane is gone already: nothing to follow.
             None => std::process::exit(0),
         }
@@ -147,7 +154,11 @@ impl FollowPi {
         }
         let entries = entries_of(&path);
         self.messages = branch_messages(&entries);
-        self.model = last_model(&entries);
+        // zanagsu: a file with no model yet keeps the one the pane started with.
+        let model = last_model(&entries);
+        if !model.is_null() || self.model.is_null() {
+            self.model = model;
+        }
         self.thinking = last_thinking(&entries);
         self.tail.skip(&path);
         self.transcript = Some(path);
@@ -602,6 +613,34 @@ fn model_in(entry: &Value) -> Option<Value> {
         model["provider"] = json!(provider);
     }
     Some(model)
+}
+
+/// zanagsu: the model a Pi that has written nothing yet runs: its
+/// `--model provider/id`, else the default of its settings
+/// (`~/.gentle-shell/agent/settings.json`).
+fn start_model(launched: Option<String>) -> Value {
+    let named = launched.or_else(|| {
+        let home = std::env::var_os("HOME")?;
+        let file = PathBuf::from(home).join(".gentle-shell/agent/settings.json");
+        let settings: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+        let model = settings["defaultModel"].as_str()?;
+        Some(match settings["defaultProvider"].as_str() {
+            Some(provider) => format!("{provider}/{model}"),
+            None => model.to_string(),
+        })
+    });
+    let Some(named) = named else {
+        return Value::Null;
+    };
+    let (provider, id) = match named.split_once('/') {
+        Some((provider, id)) => (Some(provider), id),
+        None => (None, named.as_str()),
+    };
+    let mut model = models::model_object(id);
+    if let Some(provider) = provider {
+        model["provider"] = json!(provider);
+    }
+    model
 }
 
 fn last_model(entries: &[Value]) -> Value {

@@ -254,8 +254,10 @@ instead (`app_profile::PATCHED_BUILD`).
    message or `working` and closes on `done`/`idle`, and a Pi dialog
    (`select`/`confirm`/`input` in the ask) is answered by option number or
    text. The draft is not shared with a Pi pane (its box is not Claude Code's
-   `›` line), and the Desktop channel is Claude-only. A Pi pane with no
-   transcript (an older zterm-status) opens the terminal as before.
+   `›` line), and the Desktop channel is Claude-only. A Pi pane that names no
+   transcript (an older zterm-status) opens the terminal as before; one that
+   names a file not written yet (a `gs` just started) is a chat already, with
+   the model of its `--model`, else Pi's default (`settings.json`).
 
    The model chip is the pane's: follow mode reads it from the transcript
    (Claude Code: the last reply's `message.model`, matched to the catalog id
@@ -303,9 +305,12 @@ instead (`app_profile::PATCHED_BUILD`).
 
    `⌘⇧U`
    (`ctrl-shift-u`) toggles between that tab and the terminal attached to the
-   pane (`zterm pane-attach PANE`, through the host's `attach_command`). Any
-   other pane, or a claude pane whose transcript is not on disk yet, opens the
-   terminal as before. A follow tab is not restored on restart: `Pane.follow`
+   pane (`zterm pane-attach PANE`, through the host's `attach_command`). A claude pane with no transcript yet (a `claude` just started, no prompt sent)
+   is a chat from its first frame too — typing `claude` or `gs` in a shell pane
+   turns its terminal into the chat (`zterm_promote`) — with the model of its
+   `--model` (`PaneHost::launch_model`, read from `/proc`), else the settings'
+   one; the bridge follows the file once it is named or written. Any other
+   pane opens the terminal as before. A follow tab is not restored on restart: `Pane.follow`
    makes `saved_pane` skip it, and the sidebar opens it again. `+` on a space
    runs the host's `create_tab(Some(N))`, the foot's `+` its `create_space`, and
    a `×` (on hover in the folded rail) its `close(pane)`. The horizontal tab
