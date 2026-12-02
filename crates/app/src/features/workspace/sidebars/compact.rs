@@ -23,7 +23,7 @@ const GROUP_GAP: f32 = 6.;
 
 /// Compact tiles use the perimeter for both working and attention states.
 /// Attention takes priority: a steady warning outline, without a dot.
-pub(in crate::features::workspace) fn compact_agent_status(running: bool, needs_you: bool, reduce_motion: bool) -> Option<Div> {
+fn compact_agent_status(running: bool, needs_you: bool, reduce_motion: bool) -> Option<Div> {
     if needs_you {
         Some(
             div()

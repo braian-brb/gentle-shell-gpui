@@ -296,7 +296,10 @@ instead (`app_profile::PATCHED_BUILD`).
    closes its job or subagent and never counts as queued. In mirror mode
    zterm's top strip shows the same spinner (amber dot on `ask`) after a tab
    working, and a compact pane tile shows it in place of the agent glyph
-   (`workspace/zterm_link.rs`, `state_slot`).
+   (`workspace/zterm_link.rs`, `state_slot`). The folded rail draws each space as zterm's rail
+   chip (patch 9's `rail_chip`: its orchestrator, its number, state border,
+   ask bubble, the other panes hanging below, the shown space marked), with no
+   pane rows, `+` or `×`: a click shows the space.
 
    `⌘⇧U`
    (`ctrl-shift-u`) toggles between that tab and the terminal attached to the

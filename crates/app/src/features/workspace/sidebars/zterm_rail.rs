@@ -27,7 +27,7 @@ fn r(px_at_16: f32) -> Rems {
 
 /// What runs in a pane, for its icon.
 #[derive(Clone, Copy, PartialEq)]
-enum Who {
+pub(in crate::features::workspace) enum Who {
     Claude,
     Pi,
     Shell,
@@ -35,14 +35,10 @@ enum Who {
 
 /// An agent's state, heaviest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum St {
+pub(in crate::features::workspace) enum St {
     Ask,
-    /// Not reported by desktop panes today; drawn when one is.
-    #[allow(dead_code)]
     Err,
     Work,
-    /// Not reported by desktop panes today; drawn when one is.
-    #[allow(dead_code)]
     Done,
     Idle,
 }
@@ -60,13 +56,13 @@ impl St {
 }
 
 #[derive(Clone, Copy)]
-struct Agent {
-    who: Who,
-    st: St,
+pub(in crate::features::workspace) struct RailAgent {
+    pub who: Who,
+    pub st: St,
 }
 
 /// The heaviest state of `agents`, idle when there are none.
-fn heaviest(agents: &[Agent]) -> St {
+fn heaviest(agents: &[RailAgent]) -> St {
     agents.iter().map(|a| a.st).min().unwrap_or(St::Idle)
 }
 
@@ -124,6 +120,215 @@ fn kind_icon(who: Who, color: Hsla, size: f32) -> impl IntoElement {
     .size(r(size))
 }
 
+/// A space's chip: its orchestrator (`lead` of `agents`) big in the middle
+/// and `number` small in the corner (just the number when it has no panes),
+/// the border of its heaviest state, the bubble of the one that asks or
+/// failed, and the others hanging on its bottom edge. `current` marks the
+/// shown one. Shared by zterm's rail and the compact mirror rail.
+pub(in crate::features::workspace) fn rail_chip(
+    number: impl ToString,
+    current: bool,
+    agents: &[RailAgent],
+    lead: Option<usize>,
+    reduce_motion: bool,
+) -> Div {
+    let number_text = number.to_string();
+    let st = heaviest(&agents);
+    let urgent = agents
+        .iter()
+        .position(|a| matches!(a.st, St::Ask | St::Err));
+    let rest: Vec<RailAgent> = agents
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != urgent && Some(*i) != lead)
+        .map(|(_, a)| *a)
+        .collect();
+    let urgent = urgent.map(|i| agents[i]);
+
+    // The shown one stands out on every channel: the bar on the rail's
+    // edge, the accent fill, the bright bold number, and an accent border
+    // when no state draws one.
+    let number = if current {
+        ui::fg()
+    } else if st == St::Idle {
+        ui::faint()
+    } else {
+        ui::muted()
+    };
+    let border = match st {
+        St::Idle if current => Some(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(r(CHIP_RADIUS))
+                .border_1()
+                .border_color(ui::accent()),
+        ),
+        St::Idle => None,
+        St::Work => Some(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(r(CHIP_RADIUS))
+                .border_1()
+                .border_color(st.color().opacity(0.3))
+                .child(ui::tab_work_orbit(r(CHIP_RADIUS), reduce_motion)),
+        ),
+        St::Done => Some(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(r(CHIP_RADIUS))
+                .border_1()
+                .border_color(st.color().opacity(0.4)),
+        ),
+        St::Ask | St::Err => Some(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(r(CHIP_RADIUS))
+                .border_1()
+                .border_color(st.color()),
+        ),
+    };
+    // The one that asks or failed: a bubble on the top right corner.
+    let bubble = urgent.map(|a| {
+        h_flex()
+            .absolute()
+            .top(r(-9.))
+            .right(r(-9.))
+            .h(r(13.))
+            .px(r(3.))
+            .gap(px(1.))
+            .items_center()
+            .rounded_tl(r(7.))
+            .rounded_tr(r(7.))
+            .rounded_br(r(7.))
+            .rounded_bl(px(2.))
+            .bg(a.st.color())
+            .text_color(ui::panel())
+            .text_size(r(8.))
+            .line_height(r(13.))
+            .font_weight(FontWeight::EXTRA_BOLD)
+            .child(kind_icon(a.who, ui::panel(), 7.))
+            .child(if a.st == St::Ask { "?" } else { "!" })
+    });
+    // The rest hang on the bottom edge, the first on top: in reverse
+    // order on a reversed row, so the later ones paint under it.
+    let hang = (!rest.is_empty()).then(|| {
+        let mut items: Vec<AnyElement> = rest
+            .iter()
+            .take(AVATARS)
+            .enumerate()
+            .map(|(i, a)| {
+                div()
+                    .flex_none()
+                    .size(r(AVATAR))
+                    .rounded_full()
+                    .bg(ui::panel())
+                    .border_1()
+                    .border_color(a.st.color())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(i > 0, |d| d.ml(r(-AVATAR_OVERLAP)))
+                    .when(a.st == St::Idle, |d| d.opacity(0.7))
+                    .child(kind_icon(a.who, a.who.color(), 7.))
+                    .into_any_element()
+            })
+            .collect();
+        if rest.len() > AVATARS {
+            let hidden = heaviest(&rest[AVATARS..]);
+            items.push(
+                div()
+                    .flex_none()
+                    .ml(r(-AVATAR_OVERLAP))
+                    .h(r(AVATAR))
+                    .min_w(r(13.))
+                    .px(r(2.))
+                    .rounded_full()
+                    .bg(hidden.color())
+                    .text_color(ui::panel())
+                    .text_size(r(7.))
+                    .line_height(r(AVATAR))
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .flex()
+                    .justify_center()
+                    .child(format!("+{}", rest.len() - AVATARS))
+                    .into_any_element(),
+            );
+        }
+        items.reverse();
+        h_flex()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(r(-7.))
+            .flex_row_reverse()
+            .justify_center()
+            .children(items)
+    });
+
+    div()
+        .relative()
+        .flex_none()
+        .size(r(CHIP))
+        .rounded(r(CHIP_RADIUS))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(ui::mono())
+        .text_color(number)
+        .when(current, |d| d.bg(ui::accent().opacity(0.28)))
+        .when(!current, |d| d.hover(|d| d.bg(ui::surface_hover())))
+        // The orchestrator big in the middle, the number small in the
+        // corner; an empty workspace keeps its number in the middle.
+        .map(|d| match lead.map(|i| agents[i].who) {
+            Some(who) => d.child(kind_icon(who, who.color(), 14.)).child(
+                div()
+                    .absolute()
+                    .top(r(3.))
+                    .left(r(3.))
+                    .text_size(r(9.))
+                    .line_height(r(9.))
+                    .font_weight(if current {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::SEMIBOLD
+                    })
+                    .child(number_text.clone()),
+            ),
+            None => d
+                .text_size(ui::code_rems(13.))
+                .when(current, |d| d.font_weight(FontWeight::BOLD))
+                .child(number_text.clone()),
+        })
+        .children(border)
+        .children(hang)
+        .children(bubble)
+}
+
+/// The bar on the rail's left edge beside the shown space's chip.
+pub(in crate::features::workspace) fn current_bar() -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .w(px(3.))
+        .rounded_r(px(2.))
+        .bg(ui::accent())
+}
+
+/// The orchestrator of `agents`: the first agent in tab order, else the
+/// first shell.
+pub(in crate::features::workspace) fn rail_lead(agents: &[RailAgent]) -> Option<usize> {
+    agents
+        .iter()
+        .position(|a| a.who != Who::Shell)
+        .or((!agents.is_empty()).then_some(0))
+}
+
 impl Workspace {
     pub(in super::super) fn render_zterm_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut rail = v_flex()
@@ -146,7 +351,7 @@ impl Workspace {
     /// The agents and shells of workspace `index`, one per pane: a built
     /// tab's live panes with their state, an unbuilt one's saved panes idle
     /// (a saved agent is a plain Pi one: the layout keeps no agent type).
-    fn rail_agents(&self, index: usize) -> Vec<Agent> {
+    fn rail_agents(&self, index: usize) -> Vec<RailAgent> {
         let Some(space) = self.spaces.get(index) else {
             return Vec::new();
         };
@@ -171,7 +376,7 @@ impl Workspace {
                         } else {
                             St::Idle
                         };
-                        agents.push(Agent { who, st });
+                        agents.push(RailAgent { who, st });
                     }
                 }
                 TabState::Unbuilt(saved) => {
@@ -181,7 +386,7 @@ impl Workspace {
                             PaneKind::Terminal => Who::Shell,
                             _ => continue,
                         };
-                        agents.push(Agent { who, st: St::Idle });
+                        agents.push(RailAgent { who, st: St::Idle });
                     }
                 }
             }
@@ -193,190 +398,13 @@ impl Workspace {
     fn rail_space(&self, space: &SpaceEntry, cx: &mut Context<Self>) -> Stateful<Div> {
         let index = space.index;
         let agents = self.rail_agents(index);
-        // The orchestrator: the first agent in tab order, else the first shell.
-        let lead = agents
-            .iter()
-            .position(|a| a.who != Who::Shell)
-            .or((!agents.is_empty()).then_some(0));
+        let lead = rail_lead(&agents);
         let tip: SharedString = match lead.map(|i| agents[i].who) {
             Some(Who::Claude) => format!("{} · Claude", space.tooltip()).into(),
             Some(Who::Pi) => format!("{} · Pi", space.tooltip()).into(),
             _ => space.tooltip(),
         };
-        let st = heaviest(&agents);
-        let urgent = agents
-            .iter()
-            .position(|a| matches!(a.st, St::Ask | St::Err));
-        let rest: Vec<Agent> = agents
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| Some(*i) != urgent && Some(*i) != lead)
-            .map(|(_, a)| *a)
-            .collect();
-        let urgent = urgent.map(|i| agents[i]);
-        let reduce_motion = cx.reduce_motion();
-
-        // The shown one stands out on every channel: the bar on the rail's
-        // edge, the accent fill, the bright bold number, and an accent border
-        // when no state draws one.
-        let number = if space.current {
-            ui::fg()
-        } else if st == St::Idle {
-            ui::faint()
-        } else {
-            ui::muted()
-        };
-        let border = match st {
-            St::Idle if space.current => Some(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(r(CHIP_RADIUS))
-                    .border_1()
-                    .border_color(ui::accent()),
-            ),
-            St::Idle => None,
-            St::Work => Some(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(r(CHIP_RADIUS))
-                    .border_1()
-                    .border_color(st.color().opacity(0.3))
-                    .child(ui::tab_work_orbit(r(CHIP_RADIUS), reduce_motion)),
-            ),
-            St::Done => Some(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(r(CHIP_RADIUS))
-                    .border_1()
-                    .border_color(st.color().opacity(0.4)),
-            ),
-            St::Ask | St::Err => Some(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(r(CHIP_RADIUS))
-                    .border_1()
-                    .border_color(st.color()),
-            ),
-        };
-        // The one that asks or failed: a bubble on the top right corner.
-        let bubble = urgent.map(|a| {
-            h_flex()
-                .absolute()
-                .top(r(-9.))
-                .right(r(-9.))
-                .h(r(13.))
-                .px(r(3.))
-                .gap(px(1.))
-                .items_center()
-                .rounded_tl(r(7.))
-                .rounded_tr(r(7.))
-                .rounded_br(r(7.))
-                .rounded_bl(px(2.))
-                .bg(a.st.color())
-                .text_color(ui::panel())
-                .text_size(r(8.))
-                .line_height(r(13.))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .child(kind_icon(a.who, ui::panel(), 7.))
-                .child(if a.st == St::Ask { "?" } else { "!" })
-        });
-        // The rest hang on the bottom edge, the first on top: in reverse
-        // order on a reversed row, so the later ones paint under it.
-        let hang = (!rest.is_empty()).then(|| {
-            let mut items: Vec<AnyElement> = rest
-                .iter()
-                .take(AVATARS)
-                .enumerate()
-                .map(|(i, a)| {
-                    div()
-                        .flex_none()
-                        .size(r(AVATAR))
-                        .rounded_full()
-                        .bg(ui::panel())
-                        .border_1()
-                        .border_color(a.st.color())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(i > 0, |d| d.ml(r(-AVATAR_OVERLAP)))
-                        .when(a.st == St::Idle, |d| d.opacity(0.7))
-                        .child(kind_icon(a.who, a.who.color(), 7.))
-                        .into_any_element()
-                })
-                .collect();
-            if rest.len() > AVATARS {
-                let hidden = heaviest(&rest[AVATARS..]);
-                items.push(
-                    div()
-                        .flex_none()
-                        .ml(r(-AVATAR_OVERLAP))
-                        .h(r(AVATAR))
-                        .min_w(r(13.))
-                        .px(r(2.))
-                        .rounded_full()
-                        .bg(hidden.color())
-                        .text_color(ui::panel())
-                        .text_size(r(7.))
-                        .line_height(r(AVATAR))
-                        .font_weight(FontWeight::EXTRA_BOLD)
-                        .flex()
-                        .justify_center()
-                        .child(format!("+{}", rest.len() - AVATARS))
-                        .into_any_element(),
-                );
-            }
-            items.reverse();
-            h_flex()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(r(-7.))
-                .flex_row_reverse()
-                .justify_center()
-                .children(items)
-        });
-
-        let chip = div()
-            .relative()
-            .flex_none()
-            .size(r(CHIP))
-            .rounded(r(CHIP_RADIUS))
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_family(ui::mono())
-            .text_color(number)
-            .when(space.current, |d| d.bg(ui::accent().opacity(0.28)))
-            .when(!space.current, |d| d.hover(|d| d.bg(ui::surface_hover())))
-            // The orchestrator big in the middle, the number small in the
-            // corner; an empty workspace keeps its number in the middle.
-            .map(|d| match lead.map(|i| agents[i].who) {
-                Some(who) => d.child(kind_icon(who, who.color(), 14.)).child(
-                    div()
-                        .absolute()
-                        .top(r(3.))
-                        .left(r(3.))
-                        .text_size(r(9.))
-                        .line_height(r(9.))
-                        .font_weight(if space.current {
-                            FontWeight::BOLD
-                        } else {
-                            FontWeight::SEMIBOLD
-                        })
-                        .child((index + 1).to_string()),
-                ),
-                None => d
-                    .text_size(ui::code_rems(13.))
-                    .when(space.current, |d| d.font_weight(FontWeight::BOLD))
-                    .child((index + 1).to_string()),
-            })
-            .children(border)
-            .children(hang)
-            .children(bubble);
+        let chip = rail_chip(index + 1, space.current, &agents, lead, cx.reduce_motion());
 
         div()
             .id(("zterm-rail-space", index))
@@ -388,18 +416,7 @@ impl Workspace {
             .justify_center()
             .cursor_pointer()
             .child(chip)
-            .when(space.current, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(3.))
-                        .rounded_r(px(2.))
-                        .bg(ui::accent()),
-                )
-            })
+            .when(space.current, |d| d.child(current_bar()))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })

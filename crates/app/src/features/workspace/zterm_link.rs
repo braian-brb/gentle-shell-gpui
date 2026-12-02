@@ -68,10 +68,6 @@ fn mark(row: Option<&PaneInfo>) -> (Option<char>, Hsla) {
 
 // The compact rail's tiles, the same size as the workspace ones.
 const TILE: f32 = 28.;
-const TILE_ROW: f32 = 24.;
-const SPACE_GAP: f32 = 6.;
-/// The id of a compact tile's hover group, for its `×`.
-const TILE_GROUP: &str = "zterm-tile";
 
 impl Workspace {
     /// Watch the profile's zterm session, if it names one.
@@ -197,7 +193,9 @@ impl Workspace {
         // keeps the amber dot.
         let orbit = (state == Some("working"))
             .then(|| ui::tab_work_orbit(rems(8. / 16.), cx.reduce_motion()));
-        let slot = (state == Some("ask")).then(|| state_slot(&r, cx.reduce_motion())).flatten();
+        let slot = (state == Some("ask"))
+            .then(|| state_slot(&r, cx.reduce_motion()))
+            .flatten();
         let name: SharedString = pane_name(&r).to_string().into();
         let tip: SharedString = format!("tab {number} · {name}").into();
         h_flex()
@@ -330,7 +328,10 @@ impl Workspace {
     ) -> AnyElement {
         let (glyph, color) = mark(self.zterm_link.space_row(space));
         let state = group_state_slot(
-            self.zterm_link.rows().iter().filter(|row| row.space == space),
+            self.zterm_link
+                .rows()
+                .iter()
+                .filter(|row| row.space == space),
             cx.reduce_motion(),
         );
         let tip: SharedString = format!("{space} {name}").into();
@@ -593,8 +594,9 @@ impl Workspace {
             .overflow_y_scroll()
             .w_full()
             .items_center()
-            .px(rems(2. / 16.))
-            .gap_1();
+            .pt(rems(12. / 16.))
+            .pb(rems(12. / 16.))
+            .gap(rems(19. / 16.));
         if let Some(error) = self.zterm_error() {
             return v_flex()
                 .size_full()
@@ -605,23 +607,10 @@ impl Workspace {
                 .child(error)
                 .into_any_element();
         }
+        // One chip per space, nothing else: its tabs are the strip on top, and
+        // new spaces and tabs come from the shortcuts and menus.
         for (space, space_name, tabs) in self.zterm_link.groups() {
             list = list.child(self.zterm_space_tile(space, &space_name, &tabs, cx));
-            if !self.zterm_link.space_open(space) {
-                continue;
-            }
-            for (tab, rows) in &tabs {
-                if rows.len() > 1 {
-                    for (i, row) in rows.iter().enumerate() {
-                        list = list.child(self.zterm_pane_tile(i as u64 + 1, row, cx));
-                    }
-                    continue;
-                }
-                if let Some(row) = rows.first() {
-                    list = list.child(self.zterm_pane_tile(*tab, row, cx));
-                }
-            }
-            list = list.child(self.zterm_plus_tile(space, cx));
         }
         v_flex()
             .size_full()
@@ -632,12 +621,13 @@ impl Workspace {
                 d.child(self.sidebar_compact_button(true, cx))
             })
             .child(list)
-            .child(self.zterm_new_space_tile(cx))
             .into_any_element()
     }
 
-    /// A space's tile: its number, the mark of its agent; a click opens the
-    /// space's pane and folds it open.
+    /// A space's chip, like zterm's rail: its orchestrator big in the middle,
+    /// its number in the corner, its panes' heaviest state on the border, the
+    /// one that asks as a bubble and the others (agents and shells) hanging
+    /// below; a click shows the space (its tabs on the strip, its pane here).
     fn zterm_space_tile(
         &self,
         space: u64,
@@ -645,184 +635,48 @@ impl Workspace {
         tabs: &[(u64, Vec<&PaneInfo>)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = self.zterm_link.space_row(space).cloned();
-        let (glyph, color) = mark(row.as_ref());
-        let open = self.zterm_link.space_open(space);
-        // The space's panes carry on its tile the way a native compact tile
-        // does: the line running round its edge while one works, the steady
-        // amber outline when one asks.
-        let (working, asks) = group_state(tabs.iter().flat_map(|(_, rows)| rows.iter().copied()));
-        let slot = sidebars::compact_agent_status(working, asks, cx.reduce_motion());
-        let panes: usize = tabs.iter().map(|(_, rows)| rows.len()).sum();
-        let tip: SharedString = match panes {
-            1 => format!("{space} {name} · 1 pane").into(),
-            n => format!("{space} {name} · {n} panes").into(),
+        // Its panes in tab order; the orchestrator is its first agent that no
+        // other pane opened, else its first agent, else its first shell.
+        let rows: Vec<&PaneInfo> = tabs
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().copied())
+            .collect();
+        let agents: Vec<sidebars::RailAgent> = rows.iter().map(|r| rail_agent(r)).collect();
+        let lead = rows
+            .iter()
+            .position(|r| r.agent.is_some() && r.parent.is_none())
+            .or_else(|| sidebars::rail_lead(&agents));
+        let current = self.zterm_link.current_space() == Some(space);
+        let panes = rows.len();
+        let mut tip = match panes {
+            1 => format!("{space} {name} · 1 pane"),
+            n => format!("{space} {name} · {n} panes"),
         };
+        if let Some(agent) = lead.and_then(|i| rows[i].agent.as_deref()) {
+            tip.push_str(&format!(" · {agent}"));
+        }
+        let tip: SharedString = tip.into();
+        let chip = sidebars::rail_chip(space, current, &agents, lead, cx.reduce_motion());
         h_flex()
             .id(("zterm-compact-space", space))
             .relative()
-            .mt(rems(SPACE_GAP / 16.))
             .flex_none()
-            .w(rems(TILE / 16.))
+            .w_full()
             .h(rems(TILE / 16.))
-            .justify_center()
-            .items_center()
-            .gap_px()
-            .rounded_md()
-            .bg(if open {
-                ui::raised()
-            } else {
-                ui::surface_hover().opacity(0.5)
-            })
-            .hover(|d| d.bg(ui::surface_hover()))
+            // Left of centre, so the bubble on its corner fits the rail.
+            .pl(rems(5. / 16.))
             .cursor_pointer()
+            .child(chip)
+            .when(current, |d| d.child(sidebars::current_bar()))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
-            .child(
-                div()
-                    .font_family(ui::mono())
-                    .text_xs()
-                    .text_color(if open { ui::fg() } else { ui::muted() })
-                    .child(space.to_string()),
-            )
-            .children(glyph.map(|glyph| {
-                div()
-                    .text_size(rems(11. / 16.))
-                    .text_color(color)
-                    .child(glyph.to_string())
-            }))
-            .children(slot)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.zterm_link.toggle_space(space);
-                if this.zterm_link.space_open(space)
-                    && let Some(row) = this.zterm_link.space_row(space).cloned()
-                {
+                this.zterm_link.select_space(space);
+                if let Some(row) = this.zterm_link.space_row(space).cloned() {
                     this.open_zterm_pane(&row, window, cx);
                 }
-                cx.notify();
-            }))
-            .into_any_element()
-    }
-
-    /// A tab's tile (or one of its panes'): the agent's mark, its number, and
-    /// a `×` on hover that closes it in zterm.
-    fn zterm_pane_tile(&self, number: u64, row: &PaneInfo, cx: &mut Context<Self>) -> AnyElement {
-        let pane = row.id;
-        let (glyph, color) = mark(Some(row));
-        let working = row.state.as_deref() == Some("working");
-        let asks = row.state.as_deref() == Some("ask");
-        let status = sidebars::compact_agent_status(working, asks, cx.reduce_motion());
-        let attached = self.zterm_link.shows(pane);
-        let name = pane_name(row).to_string();
-        let tip: SharedString = format!("{name} · pane {pane}").into();
-        let r = row.clone();
-        h_flex()
-            .id(("zterm-compact-pane", pane))
-            .group(TILE_GROUP)
-            .relative()
-            .mt_px()
-            .flex_none()
-            .w(rems(TILE / 16.))
-            .h(rems(TILE_ROW / 16.))
-            .justify_center()
-            .items_center()
-            .gap_px()
-            .rounded_md()
-            .when(attached, |d| d.bg(ui::raised()))
-            .hover(|d| d.bg(ui::surface_hover()))
-            .cursor_pointer()
-            .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .children(glyph.map(|glyph| {
-                div()
-                    .text_size(rems(11. / 16.))
-                    .text_color(color)
-                    .child(glyph.to_string())
-            }))
-            .child(
-                div()
-                    .font_family(ui::mono())
-                    .text_xs()
-                    .text_color(color)
-                    .child(number.to_string()),
-            )
-            .children(status)
-            .child(
-                div()
-                    .id(("zterm-compact-close", pane))
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .px(rems(1. / 16.))
-                    .text_size(rems(9. / 16.))
-                    .text_color(ui::muted())
-                    .opacity(0.)
-                    .group_hover(TILE_GROUP, |d| d.opacity(1.))
-                    .hover(|d| d.text_color(ui::danger()))
-                    .child("×")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.zterm_close(pane, window, cx);
-                    })),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.open_zterm_pane(&r, window, cx);
-            }))
-            .into_any_element()
-    }
-
-    /// A space's `+`: a new tab there in zterm.
-    fn zterm_plus_tile(&self, space: u64, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .id(("zterm-compact-tab-plus", space))
-            .mt_px()
-            .flex_none()
-            .w(rems(TILE / 16.))
-            .h(rems(TILE_ROW / 16.))
-            .justify_center()
-            .items_center()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(|d| d.bg(ui::surface_hover()))
-            .when(!self.popups_open(), |d| {
-                d.tooltip(|window, cx| Tooltip::new("New tab in zterm").build(window, cx))
-            })
-            .child(Icon::new(IconName::Plus).small().text_color(ui::muted()))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.zterm_new_tab(space);
-                cx.notify();
-            }))
-            .into_any_element()
-    }
-
-    /// The rail's foot: a new space in zterm.
-    fn zterm_new_space_tile(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .id("zterm-compact-new-space")
-            .flex_none()
-            .w(rems(TILE / 16.))
-            .h(rems(TILE_ROW / 16.))
-            .justify_center()
-            .items_center()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(|d| d.bg(ui::surface_hover()))
-            .when(!self.popups_open(), |d| {
-                d.tooltip(|window, cx| Tooltip::new("New space in zterm").build(window, cx))
-            })
-            .child(
-                Icon::new(IconName::FolderPlus)
-                    .small()
-                    .text_color(ui::muted()),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.zterm_new_space();
                 cx.notify();
             }))
             .into_any_element()
@@ -1117,4 +971,22 @@ pub(super) fn open_zterm_pane_of(
     cx: &mut Context<Workspace>,
 ) {
     this.open_zterm_pane(row, window, cx)
+}
+
+/// A pane as the rail's chips draw it: its agent's kind and state.
+fn rail_agent(row: &PaneInfo) -> sidebars::RailAgent {
+    use sidebars::{RailState as St, RailWho as Who};
+    let who = match row.agent.as_deref() {
+        None => Who::Shell,
+        Some(_) if zterm_link::runs_pi(row) => Who::Pi,
+        Some(_) => Who::Claude,
+    };
+    let st = match row.state.as_deref() {
+        Some("ask") => St::Ask,
+        Some("error" | "err" | "failed") => St::Err,
+        Some("working") => St::Work,
+        Some("done") => St::Done,
+        _ => St::Idle,
+    };
+    sidebars::RailAgent { who, st }
 }
