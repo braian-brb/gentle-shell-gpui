@@ -1,0 +1,29 @@
+✾ CC ◇ ⏵⏵ auto ◇ ⚠ 3 parches  ctx ▰▱▱▱▱▱▱▱ 3% ◇ w1   44% ↻3h27m ◇ 36% ↻vie 19:00
+────────────────────────────────────────────────────────────────────────────────
+ ▝▝   ▝▝   /tmp/gs-live.LImBGv/w1
+
+
+▎ Escribí 60 líneas con el formato 'LIVE-<n>: <una frase     04:51 · 02/12/2026
+▎ corta>' (n de 1 a 60), sin usar tools ni nada más.
+▎ ❀ Working… 4s
+
+● Pasos para empezar con el proyecto y dejarlo andando en la máquina local en
+  esta computadora:
+
+  - instalar las dependencias
+  - correr los tests con cuidado de no olvidar nada
+
+  ```sh
+  cargo build
+  cargo test
+  ```
+
+  Listo.
+  Segunda línea.
+
+  ✾ Working… 4s
+
+
+› 
+▎ ✿ waiting for input                                 claude-haiku-5-5 · medium
+  TPS ~22 tok/s, out ~65, 3.0s ●

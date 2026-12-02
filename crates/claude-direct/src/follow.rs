@@ -970,7 +970,7 @@ impl Follow {
                     self.live_acc_head = Some(head.clone());
                 }
                 merge_live(&mut self.live_acc, &window);
-                self.stream.live(&self.live_acc.join("\n"))
+                self.stream.live(&join_live(&self.live_acc, screen_width(&screen)))
             }
             _ => {
                 self.live_acc.clear();
@@ -2388,6 +2388,57 @@ fn merge_live(acc: &mut Vec<String>, window: &[String]) {
     *acc = window.to_vec();
 }
 
+/// zanagsu: the pane's width in columns less the two of indent the live text
+/// loses: the longest row on its screen (the rule under the answer fills it).
+fn screen_width(screen: &str) -> usize {
+    screen.lines().map(|line| line.chars().count()).max().unwrap_or(0).saturating_sub(2)
+}
+
+/// zanagsu: the live lines as markdown that keeps the answer's own breaks
+/// (markdown folds a single newline into a space): a line the terminal wrapped
+/// by width (the one above filled the row and this one is not a list item)
+/// joins the one above; code fences, blank lines and list items keep a plain
+/// newline; any other line break becomes a hard break.
+fn join_live(lines: &[String], width: usize) -> String {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let item = |line: &str| {
+        let t = line.trim_start();
+        let digits = t.trim_start_matches(|c: char| c.is_ascii_digit());
+        t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.starts_with("> ")
+            || t.starts_with('#') || t.starts_with('|')
+            || (digits.len() < t.len() && (digits.starts_with(". ") || digits.starts_with(") ")))
+    };
+    let mut out = String::new();
+    let mut fenced = false;
+    for (at, line) in lines.iter().enumerate() {
+        let fence = line.trim_start().starts_with("```");
+        if at > 0 {
+            let above = &lines[at - 1];
+            let first_word = line.split_whitespace().next().map_or(0, |w| w.chars().count());
+            let wrapped = !fenced
+                && !fence
+                && !line.trim().is_empty()
+                && !above.trim().is_empty()
+                && !item(line)
+                && indent(line) >= indent(above)
+                && above.chars().count() + 1 + first_word > width;
+            if wrapped {
+                out.push(' ');
+            } else if fenced || fence || line.trim().is_empty() || above.trim().is_empty() || item(line) {
+                out.push('\n');
+            } else {
+                out.push_str("  \n");
+            }
+        }
+        if fence {
+            fenced = !fenced;
+        }
+        let wrapped_in = at > 0 && out.ends_with(' ') && !out.ends_with("  \n");
+        out.push_str(if wrapped_in { line.trim_start() } else { line });
+    }
+    out
+}
+
 /// zanagsu: the spinner of the layout that draws it as `❀ Working… 4s`.
 fn elapsed_status(line: &str) -> bool {
     line.split_once("… ").is_some_and(|(_, rest)| {
@@ -2563,6 +2614,24 @@ mod tests {
         // Nothing in common: a new text.
         merge_live(&mut acc, &v("x\ny"));
         assert_eq!(acc, v("x\ny"));
+    }
+
+    #[test]
+    fn live_lines_keep_breaks_and_join_wraps() {
+        let v = |s: &str| s.lines().map(str::to_string).collect::<Vec<_>>();
+        // The real screen: each LIVE-n is its own line (hard breaks).
+        let scr = screen("layout-b-head.txt");
+        let (_, text) = live_item(&scr).unwrap();
+        let joined = join_live(&v(&text), screen_width(&scr));
+        assert!(joined.starts_with("LIVE-1: Arranca el día con café.  \nLIVE-2: "), "{joined}");
+        // A list and a code block as in the pane; a wrapped line is joined.
+        let scr = screen("list-and-code.txt");
+        let (_, text) = live_item(&scr).unwrap();
+        let joined = join_live(&v(&text), screen_width(&scr));
+        assert_eq!(
+            joined,
+            "Pasos para empezar con el proyecto y dejarlo andando en la máquina local en esta computadora:\n\n- instalar las dependencias\n- correr los tests con cuidado de no olvidar nada\n\n```sh\ncargo build\ncargo test\n```\n\nListo.  \nSegunda línea.",
+        );
     }
 
     #[test]
@@ -2912,7 +2981,7 @@ mod tests {
             .filter(|event| event["assistantMessageEvent"]["type"] == "text_end")
             .map(|event| event["assistantMessageEvent"]["content"].as_str().unwrap())
             .collect();
-        assert_eq!(texts, ["Miro los", "Miro los videos\nuno por uno."]);
+        assert_eq!(texts, ["Miro los", "Miro los videos  \nuno por uno."]);
 
         // Its record lands in the same message, once, and the screen's item
         // is then the chat's.
