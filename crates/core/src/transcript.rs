@@ -176,8 +176,44 @@ pub struct Usage {
     pub cost: f64,
 }
 
+/// zanagsu: when a turn ended and how long it took, drawn once under its reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnEnd {
+    /// Unix ms.
+    pub at_ms: i64,
+    pub took_ms: Option<u64>,
+}
+
+/// zanagsu: a turn still open: its first item and when it started (Unix ms).
+#[derive(Debug, Clone, Copy)]
+struct OpenTurn {
+    first: usize,
+    start: Option<i64>,
+    has_user: bool,
+}
+
+/// zanagsu: a message's own time as Unix ms: Pi's number or an ISO string.
+pub fn message_ms(message: &Value) -> Option<i64> {
+    match &message["timestamp"] {
+        Value::Number(n) => n.as_i64().filter(|ms| *ms > 0),
+        Value::String(text) => crate::usage::time::parse_iso_ms(text),
+        _ => None,
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
 pub struct Transcript {
     pub items: Vec<Item>,
+    /// zanagsu: when each user message (by item index) was sent, Unix ms.
+    pub user_at: std::collections::HashMap<usize, i64>,
+    /// zanagsu: finished turns, keyed by the item their footer goes under.
+    pub turn_ends: std::collections::HashMap<usize, TurnEnd>,
+    open_turn: Option<OpenTurn>,
     /// Index into `items` of the assistant message being streamed.
     streaming: Option<usize>,
     /// Item whose message came marked `"live": true` (a followed pane's
@@ -199,6 +235,9 @@ impl Default for Transcript {
     fn default() -> Self {
         Self {
             items: Vec::new(),
+            user_at: Default::default(),
+            turn_ends: Default::default(),
+            open_turn: None,
             streaming: None,
             live_item: None,
             running: false,
@@ -280,16 +319,60 @@ impl Transcript {
             return effects;
         };
         match kind {
-            "agent_start" => self.running = true,
+            "agent_start" => {
+                self.running = true;
+                if self.open_turn.is_none() {
+                    // A prompt echoed just before the turn opened is its start.
+                    let last_user = self
+                        .items
+                        .len()
+                        .checked_sub(1)
+                        .filter(|ix| matches!(self.items[*ix], Item::User { .. }));
+                    self.open_turn = Some(match last_user {
+                        Some(ix) => OpenTurn {
+                            first: ix,
+                            start: self.user_at.get(&ix).copied(),
+                            has_user: true,
+                        },
+                        None => OpenTurn {
+                            first: self.items.len(),
+                            start: Some(now_ms()),
+                            has_user: false,
+                        },
+                    });
+                }
+            }
             "agent_settled" => {
                 self.running = false;
+                if let Some(turn) = self.open_turn.take() {
+                    let at = now_ms();
+                    let took = event["durationMs"]
+                        .as_u64()
+                        .or_else(|| turn.start.map(|start| (at - start).max(0) as u64));
+                    self.end_turn(turn.first, at, took);
+                }
                 self.close_stream();
                 // Pi ends every tool, even on abort; one left running would
                 // spin forever.
                 self.settle_tools();
                 effects.settled = true;
             }
-            "message_start" => self.message_start(&event["message"]),
+            "message_start" => {
+                self.message_start(&event["message"]);
+                // zanagsu: a live prompt with no time of its own is now.
+                if event["message"]["role"] == "user"
+                    && let Some(ix) = self.items.len().checked_sub(1)
+                    && matches!(self.items[ix], Item::User { .. })
+                {
+                    let at = *self.user_at.entry(ix).or_insert_with(now_ms);
+                    if let Some(turn) = &mut self.open_turn
+                        && !turn.has_user
+                    {
+                        turn.has_user = true;
+                        turn.start = Some(at);
+                    }
+                }
+            }
             "message_update" => {
                 // Streaming updates often carry an empty usage; keep the
                 // previous numbers until one reports output (or `message_end`).
@@ -459,6 +542,7 @@ impl Transcript {
     /// anymore, so nothing should keep animating.
     pub fn interrupt(&mut self) {
         self.running = false;
+        self.open_turn = None;
         self.close_stream();
         self.settle_tools();
         for ix in 0..self.items.len() {
@@ -470,6 +554,28 @@ impl Transcript {
             }
         }
         self.running_shells = 0;
+    }
+
+    /// zanagsu: the turn whose items start at `first` ended at `at_ms`: its
+    /// footer goes under its last answer that shows (or its last item).
+    fn end_turn(&mut self, first: usize, at_ms: i64, took_ms: Option<u64>) {
+        let Some(last) = self
+            .items
+            .len()
+            .checked_sub(1)
+            .filter(|last| *last >= first)
+        else {
+            return;
+        };
+        let anchor = (first..=last)
+            .rev()
+            .find(|ix| {
+                matches!(self.items[*ix], Item::Assistant { .. })
+                    && assistant_visible(&self.items[*ix])
+            })
+            .unwrap_or(last);
+        self.turn_ends.insert(anchor, TurnEnd { at_ms, took_ms });
+        self.touch(anchor);
     }
 
     /// Mark tools still running as failed.
@@ -511,6 +617,9 @@ impl Transcript {
     /// Replace the conversation with persisted messages (`get_messages`).
     pub fn load_messages(&mut self, messages: &[Value]) {
         self.items.clear();
+        self.user_at.clear();
+        self.turn_ends.clear();
+        self.open_turn = None;
         self.streaming = None;
         self.running_shells = 0;
         self.running_tools = 0;
@@ -531,7 +640,48 @@ impl Transcript {
         let last = messages
             .iter()
             .rposition(|m| matches!(m["role"].as_str(), Some("user" | "assistant")));
+        // zanagsu: each turn's span (from a prompt to the next), its last
+        // time and, from Claude Code's `turn_duration`, how long it took.
+        struct Span {
+            first: usize,
+            start: Option<i64>,
+            last_at: Option<i64>,
+            took: Option<u64>,
+            ended_at: Option<i64>,
+        }
+        let mut span: Option<Span> = None;
+        let close = |this: &mut Self, span: Span| {
+            let Some(at) = span.ended_at.or(span.last_at) else {
+                return;
+            };
+            let took = span
+                .took
+                .or_else(|| span.start.map(|start| (at - start).max(0) as u64));
+            this.end_turn(span.first, at, took);
+        };
         for (index, message) in messages.iter().enumerate() {
+            let at = message_ms(message);
+            if message["role"] == "user" {
+                if let Some(done) = span.take() {
+                    close(self, done);
+                }
+                span = Some(Span {
+                    first: self.items.len(),
+                    start: at,
+                    last_at: at,
+                    took: None,
+                    ended_at: None,
+                });
+            }
+            if let Some(span) = &mut span {
+                if at.is_some() {
+                    span.last_at = at;
+                }
+                if let Some(took) = message["turnDurationMs"].as_u64() {
+                    span.took = Some(took);
+                    span.ended_at = message["turnEndAt"].as_i64().or(at);
+                }
+            }
             match message["role"].as_str() {
                 Some("user") => self.message_start(message),
                 Some("assistant") => {
@@ -583,6 +733,18 @@ impl Transcript {
                 _ => {}
             }
         }
+        // The last turn is done only when it says so: Claude Code's
+        // `turn_duration`, or an answer that stopped on its own.
+        if let Some(last) = span {
+            let finished = last.took.is_some()
+                || messages.last().is_some_and(|m| {
+                    m["role"] == "assistant"
+                        && matches!(m["stopReason"].as_str(), Some("stop" | "end_turn"))
+                });
+            if finished {
+                close(self, last);
+            }
+        }
     }
 
     fn message_start(&mut self, message: &Value) {
@@ -596,6 +758,9 @@ impl Transcript {
                     ),
                     _ => (String::new(), Vec::new()),
                 };
+                if let Some(at) = message_ms(message) {
+                    self.user_at.insert(self.items.len(), at);
+                }
                 self.push(Item::User { text, images });
             }
             Some("assistant") => {
@@ -1350,5 +1515,42 @@ mod tests {
         t.take_dirty();
         t.apply(&update);
         assert_eq!(t.take_dirty(), None);
+    }
+
+    #[test]
+    fn history_turns_keep_the_prompt_time_and_the_turn_duration() {
+        let mut t = Transcript::default();
+        t.load_messages(&[
+            json!({"role": "user", "content": "hi", "timestamp": 1_000}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "a"}], "timestamp": 3_000}),
+            json!({"role": "toolResult", "toolCallId": "x", "content": [], "timestamp": 4_000,
+                   "turnDurationMs": 6_000, "turnEndAt": 7_000}),
+            json!({"role": "user", "content": "again", "timestamp": 10_000}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "b"}], "timestamp": 12_000}),
+        ]);
+        assert_eq!(t.user_at.get(&0), Some(&1_000));
+        assert_eq!(t.user_at.get(&2), Some(&10_000));
+        assert_eq!(
+            t.turn_ends.get(&1),
+            Some(&TurnEnd { at_ms: 7_000, took_ms: Some(6_000) })
+        );
+        // The last turn never said it ended: no footer yet.
+        assert_eq!(t.turn_ends.len(), 1);
+    }
+
+    #[test]
+    fn a_live_turn_ends_under_its_answer_with_the_settled_duration() {
+        let mut t = Transcript::default();
+        t.apply(&json!({"type": "agent_start"}));
+        let user = json!({"role": "user", "content": "hi"});
+        t.apply(&json!({"type": "message_start", "message": user}));
+        t.apply(&json!({"type": "message_end", "message": user}));
+        let answer = json!({"role": "assistant", "content": [{"type": "text", "text": "a"}]});
+        t.apply(&json!({"type": "message_start", "message": answer}));
+        t.apply(&json!({"type": "message_end", "message": answer}));
+        assert!(t.user_at.contains_key(&0));
+        assert!(t.turn_ends.is_empty());
+        t.apply(&json!({"type": "agent_settled", "durationMs": 6_000}));
+        assert_eq!(t.turn_ends.get(&1).map(|end| end.took_ms), Some(Some(6_000)));
     }
 }

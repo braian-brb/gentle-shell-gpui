@@ -158,26 +158,53 @@ pub fn load_file(path: &Path) -> Vec<Value> {
 }
 
 pub fn messages_in(records: impl IntoIterator<Item = Value>) -> Vec<Value> {
-    let mut messages = Vec::new();
+    let mut messages: Vec<Value> = Vec::new();
     for record in records {
         if record["isSidechain"] == true || record["isMeta"] == true {
             continue;
         }
-        match record["type"].as_str() {
-            Some("user") => user_message(&record, &mut messages),
-            // A message the person sent while Claude Code was working is filed
-            // as an attachment: the history shows it as their message, in its
-            // place (zanagsu).
-            Some("attachment") => {
-                if let Some(prompt) = queued_command(&record) {
-                    user_message(&prompt, &mut messages);
+        // zanagsu: every message keeps its record's time (Unix ms), and
+        // Claude Code's `turn_duration` marks the last one as its turn's end,
+        // so the chat shows when each prompt went and how long its reply took.
+        let at = record["timestamp"]
+            .as_str()
+            .and_then(crate::desktop::iso_ms);
+        if record["type"] == "system" && record["subtype"] == "turn_duration" {
+            if let Some(last) = messages.last_mut() {
+                last["turnDurationMs"] = record["durationMs"].clone();
+                if let Some(at) = at {
+                    last["turnEndAt"] = json!(at);
                 }
             }
-            Some("assistant") => assistant_message(&record, &mut messages),
-            _ => {}
+            continue;
+        }
+        let before = messages.len();
+        push_messages(&record, &mut messages);
+        if let Some(at) = at {
+            for message in messages.iter_mut().skip(before) {
+                if !message["timestamp"].is_u64() {
+                    message["timestamp"] = json!(at);
+                }
+            }
         }
     }
     messages
+}
+
+fn push_messages(record: &Value, messages: &mut Vec<Value>) {
+    match record["type"].as_str() {
+        Some("user") => user_message(record, messages),
+        // A message the person sent while Claude Code was working is filed
+        // as an attachment: the history shows it as their message, in its
+        // place (zanagsu).
+        Some("attachment") => {
+            if let Some(prompt) = queued_command(record) {
+                user_message(&prompt, messages);
+            }
+        }
+        Some("assistant") => assistant_message(record, messages),
+        _ => {}
+    }
 }
 
 /// The person's message as Claude Code files it when they sent it mid-turn: an

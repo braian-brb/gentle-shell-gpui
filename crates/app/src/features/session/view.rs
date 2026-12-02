@@ -1644,17 +1644,56 @@ impl SessionView {
             )
     }
 
-    /// Under a message you sent, shown on hover: copy its text.
+    /// zanagsu: the local UTC offset, read once per view.
+    fn offset_secs(&self) -> i64 {
+        *self
+            .local_offset
+            .get_or_init(crate::features::usage::local_offset_secs)
+    }
+
+    /// zanagsu: a finished turn's quiet line: `done · 1m 12s · 12:46`.
+    fn turn_footer(&self, ix: usize, end: gentle_core::transcript::TurnEnd) -> Div {
+        let (time, _) = local_stamp(end.at_ms, self.offset_secs());
+        let text = match end.took_ms {
+            Some(took) => format!("done · {} · {time}", clock(Duration::from_millis(took))),
+            None => format!("done · {time}"),
+        };
+        h_flex()
+            .debug_selector(move || format!("turn-end-{ix}"))
+            .pt(rems(4. / 16.))
+            .text_size(rems(11. / 16.))
+            .text_color(ui::faint())
+            .child(text)
+    }
+
+    /// Under a message you sent: its time, and on hover copy its text.
     fn render_message_actions(&self, ix: usize, cx: &mut Context<Self>) -> Div {
+        // zanagsu: when it was sent (`12:46 · 02/12/2026`), always shown; the
+        // copy button only on hover.
+        let sent = self.transcript.user_at.get(&ix).map(|at| {
+            let (time, date) = local_stamp(*at, self.offset_secs());
+            format!("{time} · {date}")
+        });
         h_flex()
             .w_full()
             .justify_end()
+            .items_center()
+            .gap_1()
             .h(rems(20. / 16.))
             .mt(px(2.))
-            .invisible()
-            .group_hover("user", |s| s.visible())
+            .when_some(sent, |row, sent| {
+                row.child(
+                    div()
+                        .debug_selector(move || format!("message-time-{ix}"))
+                        .text_size(rems(11. / 16.))
+                        .text_color(ui::faint())
+                        .child(sent),
+                )
+            })
             .child(
                 div()
+                    .invisible()
+                    .group_hover("user", |s| s.visible())
                     .debug_selector(move || format!("copy-message-{ix}"))
                     .child(
                         Button::new(("copy-message", ix))
@@ -2371,6 +2410,16 @@ impl SessionView {
                         .child(self.render_item(i, item, narrow, cx))
                         .into_any_element(),
                     _ => self.render_item(i, item, narrow, cx),
+                };
+                // zanagsu: under a turn's last answer, when it finished and
+                // how long it took (`done · 6s · 12:46`).
+                let element = match self.transcript.turn_ends.get(&i) {
+                    Some(end) => v_flex()
+                        .w_full()
+                        .child(element)
+                        .child(self.turn_footer(i, *end))
+                        .into_any_element(),
+                    None => element,
                 };
                 // Keyed by index: items animate in once, never again.
                 self.list
@@ -3436,6 +3485,18 @@ fn tail_slice(text: &str, lines: usize, max: usize) -> (&str, usize) {
     (&text[start..], hidden)
 }
 
+/// zanagsu: Unix ms as local `HH:MM` and `DD/MM/YYYY`.
+fn local_stamp(ms: i64, offset_secs: i64) -> (String, String) {
+    use gentle_core::usage::time::{DAY, civil_from_days};
+    let secs = ms.div_euclid(1000) + offset_secs;
+    let (year, month, day) = civil_from_days(secs.div_euclid(DAY));
+    let rem = secs.rem_euclid(DAY);
+    (
+        format!("{:02}:{:02}", rem / 3600, rem % 3600 / 60),
+        format!("{day:02}/{month:02}/{year}"),
+    )
+}
+
 fn clock(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     if secs < 60 {
@@ -4089,10 +4150,22 @@ fn working_indicator(
 mod tests {
     use super::{
         BubbleText, USER_LINES, USER_SLACK, command_language, extension_caps, follows_step,
-        head_slice, language_for_path, line_count, parse_diff_line, tail_slice,
+        head_slice, language_for_path, line_count, local_stamp, parse_diff_line, tail_slice,
     };
     use gentle_core::transcript::{Block, Item, ToolStatus};
     use gpui_kit::AppContext as _;
+
+    /// zanagsu: a message's time in local `HH:MM` and `DD/MM/YYYY`.
+    #[test]
+    fn message_time_reads_as_local_clock_and_date() {
+        // 2026-12-02T15:46:00Z at UTC-3.
+        let ms = 1_796_226_360_000;
+        assert_eq!(
+            local_stamp(ms, -3 * 3600),
+            ("12:46".to_string(), "02/12/2026".to_string())
+        );
+        assert_eq!(local_stamp(ms, 0).0, "15:46");
+    }
 
     /// S13: a tile names a file's kind in short caps, and shows only the glyph
     /// for a file whose name has no extension to name.

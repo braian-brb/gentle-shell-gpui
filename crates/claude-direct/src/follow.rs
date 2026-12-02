@@ -111,6 +111,8 @@ pub struct Follow {
     /// The turn ends on the transcript's `[Request interrupted` record, not
     /// on the Esc itself (the pane's state stays `working` a while).
     stopping: Option<(Instant, u8)>,
+    /// zanagsu: the turn's `turn_duration`, for its `agent_settled`.
+    turn_took: Option<u64>,
     /// zanagsu: the model changed during the turn: its replies still name the
     /// old one and must not move the chip back.
     switched: bool,
@@ -192,6 +194,7 @@ impl Follow {
             busy: false,
             pending_model: None,
             stopping: None,
+            turn_took: None,
             switched: false,
             queued: Vec::new(),
             typed_here: Vec::new(),
@@ -1033,6 +1036,9 @@ impl Follow {
                 Some("turn_duration" | "stop_hook_summary")
             )
         {
+            if let Some(took) = record["durationMs"].as_u64() {
+                self.turn_took = Some(took);
+            }
             return self.close_turn(out, false);
         }
         // The person's own record for a prompt that was queued: it is in the
@@ -1426,8 +1432,13 @@ impl Follow {
             events.push(
                 json!({"type": "agent_end", "messages": [], "willRetry": false, "costUsd": 0.0}),
             );
-            events.push(json!({"type": "agent_settled", "aborted": aborted}));
+            let mut settled = json!({"type": "agent_settled", "aborted": aborted});
+            if let Some(took) = self.turn_took {
+                settled["durationMs"] = json!(took);
+            }
+            events.push(settled);
         }
+        self.turn_took = None;
         self.emit(&events, out)?;
         self.clear_queue(out)
     }
