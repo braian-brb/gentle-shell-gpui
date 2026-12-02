@@ -63,6 +63,10 @@ pub struct FollowPi {
     last_ask: Option<Ask>,
     ask_seq: u64,
     last_text: String,
+    /// Prompts this bridge typed while the turn ran: Pi steers them in when
+    /// its turn allows, so until their `user` message lands they are the
+    /// app's `N queued` line.
+    queued: Vec<String>,
 }
 
 impl FollowPi {
@@ -82,6 +86,7 @@ impl FollowPi {
             last_ask: None,
             ask_seq: 0,
             last_text: String::new(),
+            queued: Vec::new(),
         }
     }
 
@@ -271,6 +276,8 @@ impl FollowPi {
             return self.fail(out, id, &kind, &format!("{error:#}"));
         }
         if self.busy {
+            self.queued.push(message);
+            self.publish_queue(out)?;
             return self.respond(out, id, &kind, json!({"disposition": "queued"}));
         }
         self.busy = true;
@@ -333,11 +340,24 @@ impl FollowPi {
             return Ok(());
         }
         self.busy = false;
+        if !self.queued.is_empty() {
+            self.queued.clear();
+            self.publish_queue(out)?;
+        }
         self.emit(
             &[
                 json!({"type": "agent_end", "messages": [], "willRetry": false, "costUsd": 0.0}),
                 json!({"type": "agent_settled", "aborted": aborted}),
             ],
+            out,
+        )
+    }
+
+    /// What waits behind the turn, as Pi's own `queue_update`.
+    fn publish_queue(&mut self, out: &mut impl Write) -> Result<()> {
+        let steering = self.queued.clone();
+        self.emit(
+            &[json!({"type": "queue_update", "steering": steering, "followUp": []})],
             out,
         )
     }
@@ -362,6 +382,11 @@ impl FollowPi {
             // when the pane's state has not said so yet.
             if entry["message"]["role"] == "user" {
                 self.open_turn(out)?;
+                let text = text_of(&entry["message"]);
+                if let Some(ix) = self.queued.iter().position(|queued| queued.trim() == text.trim()) {
+                    self.queued.remove(ix);
+                    self.publish_queue(out)?;
+                }
             }
             let events = live_events(&entry["message"]);
             self.emit(&events, out)?;
