@@ -38,6 +38,7 @@ echo "FAKE-CLAUDE \$*"
 [ -e "$tmp/state-on" ] && ZTERM_AGENT_PID=\$\$ "$HOME/.local/bin/zterm-agent-state" claude idle </dev/null
 # "STATE x" typed into the pane sets its agent state, like the hooks would.
 while read line; do
+    echo "GOT \$line"
     case \$line in "STATE "*) ZTERM_AGENT_PID=\$\$ "$HOME/.local/bin/zterm-agent-state" claude "\${line#STATE }" </dev/null ;; esac
 done
 sleep 600
@@ -264,17 +265,19 @@ until [ "$(attached "$pa2")" = no ]; do
 done
 # The state hook said idle only with state-on, which we set; keep it set.
 before=$(z ls | jq -r --argjson p "$pa2" 'select(.pane == $p) | .state')
-wtype -s 400 "E2E-ONCE-uno a message from the desktop"
-sleep 0.5
-wtype -k Return
+# Text and Enter in one wtype: a second wtype is a new virtual keyboard, and
+# its lone first key (Return) never reaches the window (it re-enters focus).
+wtype -s 400 "E2E-ONCE-uno a message from the desktop" -s 500 -k Return
 t0=$(date +%s%N)
 n=0
-until z read "$pa2" 2>/dev/null | grep -q "E2E-ONCE-uno"; do
+# "GOT" is the stand-in reading the submitted line: the draft alone in the
+# box does not count.
+until z read "$pa2" 2>/dev/null | grep -q "^GOT E2E-ONCE-uno"; do
     n=$((n + 1)); [ $n -gt 60 ] && fail "the zterm pane $pa2 never got the desktop message (state $before)"
     sleep 0.1
 done
 echo "   message landed: $(( ($(date +%s%N) - t0) / 1000000 )) ms"
-cnt=$(z read "$pa2" 2>/dev/null | grep -c "E2E-ONCE-uno")
+cnt=$(z read "$pa2" 2>/dev/null | grep -c "^GOT E2E-ONCE-uno")
 [ "$cnt" = 1 ] || fail "the message arrived $cnt times to pane $pa2 (wanted once)"
 sleep 1
 shot 4-message-once
