@@ -360,7 +360,14 @@ impl Desktop {
                     }
                     _ => {
                         let id = record["task_id"].as_str().unwrap_or_default().to_string();
-                        if id.is_empty() || self.jobs.contains_key(&id) {
+                        // zanagsu: a followed tab reads a subagent's notification
+                        // as a job when it never saw the spawn; the subagent is
+                        // already listed (from its metadata file), so no job.
+                        if id.is_empty()
+                            || self.jobs.contains_key(&id)
+                            || self.agents.contains_key(&id)
+                            || self.task_of_tool.contains_key(&id)
+                        {
                             return false;
                         }
                         if !tool_use_id.is_empty() {
@@ -446,18 +453,21 @@ impl Desktop {
             .get(id)
             .cloned()
             .unwrap_or_else(|| id.to_string());
+        let mut moved = false;
         if let Some(agent) = self.agents.get_mut(&agent_id) {
             agent.status = status.to_string();
             agent.active_tool = None;
             agent.ended_at = ended_at;
-            return true;
+            moved = true;
         }
+        // zanagsu: a job opened under the same id (a notification read before
+        // its subagent was listed) ends with it.
         if let Some(job) = self.jobs.get_mut(id) {
             job.status = status.to_string();
             job.ended_at = ended_at;
-            return true;
+            moved = true;
         }
-        false
+        moved
     }
 
     /// A message: a subagent's when it carries `parent_tool_use_id`, the
@@ -974,6 +984,32 @@ mod tests {
             desktop.agents["toolu_1"].ended_at,
             iso_ms("2026-12-02T06:00:09.000Z")
         );
+    }
+
+    /// zanagsu: a followed tab that never saw a subagent's spawn reads its
+    /// notification as a job start plus its end. With the subagent listed no
+    /// job opens; a job opened before it was listed ends with it — no `bash`
+    /// row left running for hours.
+    #[test]
+    fn a_subagent_notification_leaves_no_running_job() {
+        let mut desktop = Desktop::default();
+        desktop.observe(&json!({"type": "system", "subtype": "task_started",
+            "task_type": "local_agent", "task_id": "a71", "tool_use_id": "toolu_9"}));
+        desktop.observe(&json!({"type": "system", "subtype": "task_started",
+            "task_type": "local_bash", "task_id": "a71", "tool_use_id": "toolu_9",
+            "description": "Prove live preview"}));
+        assert!(desktop.jobs.is_empty());
+
+        let mut late = Desktop::default();
+        late.observe(&json!({"type": "system", "subtype": "task_started",
+            "task_type": "local_bash", "task_id": "a72", "tool_use_id": "toolu_8",
+            "description": "Rename sync"}));
+        late.observe(&json!({"type": "system", "subtype": "task_started",
+            "task_type": "local_agent", "task_id": "a72", "tool_use_id": "toolu_8"}));
+        late.observe(&json!({"type": "system", "subtype": "task_notification",
+            "task_id": "a72", "tool_use_id": "toolu_8", "status": "completed"}));
+        assert_eq!(late.jobs["a72"].status, "done");
+        assert_eq!(late.agents["toolu_8"].status, "done");
     }
 
     /// zanagsu: a record of a running subagent that only moves its tokens a
