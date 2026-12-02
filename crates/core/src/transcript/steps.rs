@@ -21,6 +21,15 @@ pub enum StepKind {
 impl StepKind {
     /// The kind of the tool called `name`.
     pub fn of(name: &str) -> Self {
+        // zanagsu: Claude Code names its tools in PascalCase ("Bash",
+        // "Read", "Glob", "Agent"); they count as Pi's.
+        let lower = name.to_ascii_lowercase();
+        let name = match lower.as_str() {
+            "glob" => "find",
+            "multiedit" | "notebookedit" => "edit",
+            "agent" | "task" => "subagent",
+            other => other,
+        };
         match name {
             "read" => Self::Read,
             "grep" | "find" | "ls" => Self::Search,
@@ -63,10 +72,28 @@ pub fn groupable(item: &Item) -> bool {
     }
 }
 
-/// Whether `item` can sit inside a run: a groupable step, or an item that
-/// shows nothing (a finished assistant message that only called tools).
-fn in_run(item: &Item) -> bool {
-    groupable(item) || !assistant_visible(item)
+/// Whether `item` can sit inside a run: a groupable step, an item that
+/// shows nothing (a finished assistant message that only called tools),
+/// or (zanagsu) a finished message that only thought: Claude Code thinks
+/// before most calls, and a "Thought" line between every two steps kept
+/// them from ever folding. Inside a folded run the thought hides with the
+/// steps; an open run shows it in place.
+pub fn in_run(item: &Item) -> bool {
+    groupable(item) || !assistant_visible(item) || only_thought(item)
+}
+
+/// A finished assistant message with thoughts and nothing else to show.
+fn only_thought(item: &Item) -> bool {
+    match item {
+        Item::Assistant {
+            blocks,
+            streaming: false,
+            error: None,
+        } => blocks
+            .iter()
+            .all(|b| !matches!(b, super::Block::Text(t) if !t.trim().is_empty())),
+        _ => false,
+    }
 }
 
 /// The run of groupable steps around item `ix`: from its first groupable
@@ -212,6 +239,53 @@ mod tests {
             let items = [done("read"), item, done("read")];
             assert_eq!(step_run(&items, 0), None);
         }
+    }
+
+    fn thought(text: &str) -> Item {
+        Item::Assistant {
+            blocks: vec![Block::Thinking(text.into()), Block::ToolCall],
+            streaming: false,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn thoughts_between_steps_stay_inside_the_run() {
+        let items = [
+            thought("first"),
+            done("Read"),
+            thought("then"),
+            done("Bash"),
+            thought("last"),
+            answer("done"),
+        ];
+        // The run spans its steps; the thoughts before and after show.
+        for ix in 1..4 {
+            assert_eq!(step_run(&items, ix), Some(1..4));
+        }
+        assert_eq!(step_run(&items, 0), None);
+        assert_eq!(step_run(&items, 4), None);
+        // A thought still streaming breaks it.
+        let live = Item::Assistant {
+            blocks: vec![Block::Thinking("hmm".into())],
+            streaming: true,
+            error: None,
+        };
+        let items = [done("Read"), live, done("Bash")];
+        assert_eq!(step_run(&items, 0), None);
+    }
+
+    #[test]
+    fn claude_code_tool_names_count_as_pis() {
+        assert_eq!(StepKind::of("Bash"), StepKind::Command);
+        assert_eq!(StepKind::of("Read"), StepKind::Read);
+        assert_eq!(StepKind::of("Glob"), StepKind::Search);
+        assert_eq!(StepKind::of("Grep"), StepKind::Search);
+        assert_eq!(StepKind::of("MultiEdit"), StepKind::Edit);
+        assert_eq!(StepKind::of("Write"), StepKind::Edit);
+        assert_eq!(StepKind::of("Agent"), StepKind::Delegate);
+        assert_eq!(StepKind::of("WebFetch"), StepKind::Web);
+        assert_eq!(StepKind::of("WebSearch"), StepKind::Search);
     }
 
     #[test]
