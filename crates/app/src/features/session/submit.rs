@@ -758,7 +758,7 @@ impl SessionView {
         let mut content = InputContent::new(text.clone());
         for (kind, count) in [
             (Kind::Pasted, self.pasted.len()),
-            (Kind::Image, self.attachments.len()),
+            (Kind::Image, self.attachments.len().max(self.box_images.len())),
         ] {
             for (range, n) in attachments::find_tokens(&text, kind) {
                 if (1..=count).contains(&n) {

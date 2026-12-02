@@ -56,8 +56,9 @@ const PASTE_TOKEN: &str = "[Pasted text #";
 
 /// What the share's threads report to the window.
 enum Msg {
-    /// The pane's box, under the push count it was read with.
-    Read(Option<String>, u64),
+    /// The pane's box, under the push count it was read with, and the images
+    /// pasted in it.
+    Read(Option<String>, u64, Vec<Attachment>),
     /// A push landed: reads asked for before it are stale. It carries the text
     /// the box holds now, `None` when the pane took nothing.
     Pushed(Option<String>),
@@ -175,10 +176,20 @@ impl SessionView {
         let reader = host.clone();
         let read_epoch = epoch.clone();
         std::thread::spawn(move || {
+            let mut known = std::collections::HashMap::new();
             loop {
                 let seen = read_epoch.load(Ordering::SeqCst);
                 let draft = reader.draft(pane);
-                if reads.send(Msg::Read(draft, seen)).is_err() {
+                // zanagsu: an image pasted in the box is a `[Image #N]` there
+                // and a file paste-thumbs saved; the composer shows that file.
+                let images = match draft.as_deref() {
+                    Some(text) if text.contains("[Image #") => reader
+                        .screen(pane)
+                        .map(|screen| box_images(&screen, &mut known))
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                if reads.send(Msg::Read(draft, seen, images)).is_err() {
                     return;
                 }
                 std::thread::sleep(READ_EVERY);
@@ -233,6 +244,7 @@ impl SessionView {
     /// the threads go with it.
     fn draft_stop(&mut self) {
         self.draft = DraftShare::default();
+        self.box_images.clear();
     }
 
     /// The same, from inside the task that applies the share: dropping that
@@ -243,6 +255,37 @@ impl SessionView {
             task: self.draft.task.take(),
             ..DraftShare::default()
         };
+        self.box_images.clear();
+    }
+
+    /// zanagsu: the images the box holds now. A composer that is the box
+    /// takes them as chips again (a read that found the image before its file
+    /// showed `[Image #1]` as text).
+    fn draft_box_images(
+        &mut self,
+        is_box: bool,
+        images: Vec<Attachment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_box {
+            return;
+        }
+        let keys = |list: &[Attachment]| list.iter().map(|image| image.key).collect::<Vec<_>>();
+        if keys(&images) == keys(&self.box_images) {
+            return;
+        }
+        self.box_images = images;
+        if std::env::var_os("GSG_DRAFT_TRACE").is_some() {
+            eprintln!("draft-trace: box images {}", self.box_images.len());
+        }
+        let composer = self.composer.read(cx).value().to_string();
+        if self.draft.known.as_deref().is_some_and(|known| same(known, &composer))
+            && !self.composer_owns(window)
+        {
+            self.set_composer(&composer, window, cx);
+        }
+        cx.notify();
     }
 
     /// Apply what the share's threads reported; `false` when the share ended.
@@ -254,14 +297,14 @@ impl SessionView {
             self.draft_end();
             return false;
         }
-        let mut reads: Vec<(Option<String>, u64)> = Vec::new();
+        let mut reads: Vec<(Option<String>, u64, Vec<Attachment>)> = Vec::new();
         let mut pushed: Option<Option<String>> = None;
         let mut box_wins = None;
         let mut open = true;
         if let Some(rx) = self.draft.rx.as_ref() {
             loop {
                 match rx.try_recv() {
-                    Ok(Msg::Read(draft, seen)) => reads.push((draft, seen)),
+                    Ok(Msg::Read(draft, seen, images)) => reads.push((draft, seen, images)),
                     Ok(Msg::Pushed(text)) => pushed = Some(text),
                     Ok(Msg::BoxWins(draft)) => {
                         pushed = Some(None);
@@ -297,11 +340,12 @@ impl SessionView {
         }
         // The newest read no push has made stale.
         let epoch = self.draft.epoch.load(Ordering::SeqCst);
-        if let Some((draft, _)) = reads
+        if let Some((draft, _, images)) = reads
             .into_iter()
-            .filter(|(_, seen)| *seen >= epoch)
+            .filter(|(_, seen, _)| *seen >= epoch)
             .next_back()
         {
+            self.draft_box_images(draft.is_some(), images, window, cx);
             self.draft_apply(draft, window, cx);
         }
         self.draft_push(cx);
@@ -477,6 +521,16 @@ impl SessionView {
             as u32;
         self.draft.edited = false;
         let text = text.to_string();
+        if std::env::var_os("GSG_DRAFT_TRACE").is_some() {
+            eprintln!("draft-trace: composer {text:?} images {}", self.box_images.len());
+        }
+        // The box's `[Image #N]` are chips over its images, as the composer's own.
+        if !self.box_images.is_empty() {
+            let end = text.len();
+            self.set_composer_text(text, end, window, cx);
+            cx.notify();
+            return;
+        }
         self.composer.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.set_cursor_position(Position::new(row, column), window, cx);
@@ -502,6 +556,7 @@ impl SessionView {
         }
         self.draft.edited = false;
         self.draft.typed_at = None;
+        self.box_images.clear();
         self.draft.sent = self.draft.known.take().filter(|known| !known.is_empty());
         self.draft.known = Some(String::new());
     }
@@ -520,6 +575,62 @@ impl SessionView {
         self.draft.held = Some((message.to_string(), std::mem::take(images)));
         true
     }
+}
+
+/// zanagsu: the images paste-thumbs shows over the box, by the hash on its
+/// badges: each is the `<n>.png` it saved under
+/// `/tmp/claude-<uid>/paste-thumbs/<session>/` with that sha256. `known`
+/// keeps what each hash resolved to, so a file is hashed once.
+fn box_images(
+    screen: &str,
+    known: &mut std::collections::HashMap<String, Option<Attachment>>,
+) -> Vec<Attachment> {
+    pane_host::image_hashes_from_screen(screen)
+        .into_iter()
+        .filter_map(|hash| {
+            if !known.contains_key(&hash) {
+                let found = find_pasted(&hash);
+                // Not saved yet: looked for again on the next read.
+                if found.is_none() {
+                    return None;
+                }
+                known.insert(hash.clone(), found);
+            }
+            known.get(&hash).cloned().flatten()
+        })
+        .collect()
+}
+
+/// The image paste-thumbs saved whose sha256 starts with `hash`.
+fn find_pasted(hash: &str) -> Option<Attachment> {
+    use sha2::Digest;
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata("/proc/self").ok()?.uid();
+    let root = std::path::PathBuf::from(format!("/tmp/claude-{uid}/paste-thumbs"));
+    for session in std::fs::read_dir(root).ok()?.flatten() {
+        let Ok(files) = std::fs::read_dir(session.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            let Some(stem) = name.strip_suffix(".png") else {
+                continue;
+            };
+            if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(file.path()) else {
+                continue;
+            };
+            let digest = sha2::Sha256::digest(&bytes);
+            let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+            if hex == hash {
+                return Attachment::from_bytes(&name, bytes).ok();
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

@@ -12,7 +12,9 @@
 #      one more char in the composer: the box must be that text + the char)
 #   5. typed while the box is hidden (Ctrl+R) -> not overwritten
 #   6. an [Image #1] chip pasted in zterm, then typed and erased from the
-#      composer (the live case of the bug: Backspace never erased)
+#      composer (the live case of the bug: Backspace never erased); the
+#      composer shows it as its own image (chip + thumbnail, from the file
+#      paste-thumbs saved), never as text with zterm's caps U+E0B6/U+E0B4
 #
 # USES THE REAL CLAUDE ACCOUNT for its login, but sends no prompt (no turn).
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
@@ -93,7 +95,7 @@ pids="$pids $!"
 wait_for 6 sh -c "ls $XDG_RUNTIME_DIR/wayland-* >/dev/null" || fail "sway did not start"
 WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
 export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
-(cd "$w1" && exec "$GS") >"$tmp/gs.log" 2>&1 &
+(cd "$w1" && GSG_DRAFT_TRACE=1 exec "$GS") >"$tmp/gs.log" 2>&1 &
 pids="$pids $!"
 wait_for 30 sh -c "[ \"\$(swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length')\" != 0 ]" || fail "no desktop window"
 sleep 3
@@ -168,6 +170,12 @@ chip=$(box)
 sleep 2
 swaymsg -q 'workspace 1'
 sleep 1
+# The composer took the box as the chip over the image file, with no caps.
+has_image() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -q '"\[Image #1\]" images 1$'; }
+wait_for 6 has_image || fail "the composer did not take the image: $(grep -a draft-trace "$tmp/gs.log" | tail -n3)"
+caps=$(printf '\356\202\266\|\356\202\264')
+! grep -a "draft-trace: composer" "$tmp/gs.log" | grep -q "$caps" || fail "the composer shows zterm's caps around the chip"
+shot 6-image
 wtype -s 300 " hola desde el desktop"
 box_settles "$chip hola desde el desktop" "typed after the chip"
 n_bs=8; bs

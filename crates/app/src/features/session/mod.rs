@@ -236,6 +236,10 @@ pub struct SessionView {
     /// thumbnails of its strip and sent in that order; the N-th is the one
     /// the text's `[Image #N]` token names.
     attachments: Vec<attachments::Attachment>,
+    /// zanagsu: the images pasted in the followed pane's box (share_draft),
+    /// shown in the strip like the composer's own: the box holds them and
+    /// sends them, so they are never part of the prompt sent from here.
+    box_images: Vec<attachments::Attachment>,
     /// Regular files waiting to go with the next prompt, shown as cards in
     /// the same strip and sent as paths in the prompt's `message`.
     files: Vec<attachments::AttachedFile>,
@@ -507,6 +511,7 @@ impl SessionView {
             composer_len: 0,
             path_menu: view::PathMenu::default(),
             attachments: Vec::new(),
+            box_images: Vec::new(),
             files: Vec::new(),
             checking_files: false,
             pasted: Vec::new(),

@@ -312,12 +312,61 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
             draft.push(if *wrapped { ' ' } else { '\n' });
         }
         let row = if *wrapped { row.trim() } else { row.trim_end() };
-        draft.push_str(row);
+        draft.push_str(&without_caps(row));
     }
     // A box it reads and finds empty is `Some("")`; `None` is a screen that is
     // not the box, which says nothing about the draft.
     let draft = draft.trim_end();
     Some(if draft.trim().is_empty() { String::new() } else { draft.to_string() })
+}
+
+/// zanagsu: zterm draws an image chip (`[Image #1]`) between two round caps,
+/// U+E0B6 and U+E0B4: drawing, not text. Left in, the composer showed them as
+/// stray glyphs around a plain `[Image #1]`.
+const CAP_OPEN: char = '\u{E0B6}';
+const CAP_CLOSE: char = '\u{E0B4}';
+
+/// `row` without the caps zterm draws around each `[Image #N]`.
+fn without_caps(row: &str) -> String {
+    let mut out = row.replace(&format!("{CAP_OPEN}[Image #"), "[Image #");
+    while let Some(at) = out.find(&format!("]{CAP_CLOSE}")) {
+        let before = &out[..at];
+        if before.rfind("[Image #").is_none() {
+            break;
+        }
+        out.replace_range(at + 1..at + 1 + CAP_CLOSE.len_utf8(), "");
+    }
+    out
+}
+
+/// zanagsu: the hashes paste-thumbs labels the box's pasted images with
+/// (`󰋩 imagen fe1c6f43`, the first 8 hex digits of the file's sha256), in the
+/// order its badge row shows them. Empty when the box shows no such row.
+pub fn image_hashes_from_screen(screen: &str) -> Vec<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let Some(marker) = lines.iter().rposition(|line| prompt_text(line).is_some()) else {
+        return Vec::new();
+    };
+    let from = marker.saturating_sub(THUMB_ROWS + 8);
+    let Some(row) = lines[from..marker].iter().rev().find(|line| line.contains(BADGE_ICON)) else {
+        return Vec::new();
+    };
+    let mut hashes = Vec::new();
+    for badge in row.split(BADGE_ICON).skip(1) {
+        let badge = badge.trim_start_matches([' ', '\u{a0}']);
+        let Some(rest) = badge.strip_prefix("imagen") else {
+            continue;
+        };
+        let hash: String = rest
+            .trim_start_matches([' ', '\u{a0}'])
+            .chars()
+            .take_while(char::is_ascii_hexdigit)
+            .collect();
+        if hash.len() == 8 {
+            hashes.push(hash);
+        }
+    }
+    hashes
 }
 
 /// A prompt line's text: the marker at the line's start, and the space after
@@ -519,6 +568,16 @@ pub fn parse_event(line: &str) -> Option<PaneEvent> {
 
 #[cfg(test)]
 mod tests {
+    /// zanagsu: an image pasted in zterm: the box's chip comes back as
+    /// `[Image #1]` without zterm's caps, and the badge row names its hash.
+    #[test]
+    fn an_image_chip_reads_without_caps() {
+        let rule = "─".repeat(60);
+        let screen = rule + "\n \u{F02E9} imagen fe1c6f43\n› \u{E0B6}[Image #1]\u{E0B4} hola\n";
+        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("[Image #1] hola"));
+        assert_eq!(super::image_hashes_from_screen(&screen), vec!["fe1c6f43".to_string()]);
+    }
+
     /// zanagsu: a pasted path's thumbnail rows between the rule and the prompt
     /// line still leave a box to read.
     #[test]

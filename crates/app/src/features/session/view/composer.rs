@@ -306,9 +306,24 @@ impl SessionView {
     /// The strip's tiles: numbered image thumbnails, then the files in the
     /// same tile, each with its ×.
     fn render_attachments(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.attachments.is_empty() && self.files.is_empty() && self.pasted.is_empty() {
+        if self.attachments.is_empty()
+            && self.box_images.is_empty()
+            && self.files.is_empty()
+            && self.pasted.is_empty()
+        {
             return None;
         }
+        // zanagsu: the images in the followed pane's box, numbered as its
+        // `[Image #N]`; erased there (or their chip here), they go.
+        let box_images = self.box_images.iter().enumerate().map(|(ix, attachment)| {
+            image_tile(
+                Some(attachment.image.clone()),
+                rems(64. / 16.),
+                rems(64. / 16.),
+            )
+            .debug_selector(move || format!("composer-box-image-{ix}"))
+            .child(number_badge(ix + 1))
+        });
         let images: Vec<_> = self
             .attachments
             .iter()
@@ -370,6 +385,7 @@ impl SessionView {
                 .flex_wrap()
                 .gap_2()
                 .children(images)
+                .children(box_images)
                 .children(files)
                 .children(pastes),
         )
