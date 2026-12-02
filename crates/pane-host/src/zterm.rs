@@ -119,12 +119,11 @@ impl PaneHost for ZtermHost {
         // session yet (started before the hook sent `sid:`/`tp:`, or idle
         // since): Claude Code's own record of the process says it.
         for pane in &mut panes {
-            if pane.transcript.is_none() && is_claude(pane.agent.as_deref()) {
-                if let Some((session_id, transcript)) = claude_session(pane.id, &self.session) {
+            if pane.transcript.is_none() && is_claude(pane.agent.as_deref())
+                && let Some((session_id, transcript)) = claude_session(pane.id, &self.session) {
                     pane.session_id.get_or_insert(session_id);
                     pane.transcript = Some(transcript);
                 }
-            }
         }
         Ok(panes)
     }
