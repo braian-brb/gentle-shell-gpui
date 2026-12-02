@@ -226,7 +226,16 @@ instead (`app_profile::PATCHED_BUILD`).
    its status, exit code and output. `cancel_subagent`/`cancel_job` stay
    unadvertised: Claude Code has none this bridge can reach, and
    `get/set_permission_mode` are the pane's own, so a follow tab answers
-   `capabilities` without them (`desktop::follow_capabilities`).
+   `capabilities` without them (`desktop::follow_capabilities`). The tab opens
+   working when zterm lists the pane as `working`/`ask` (`agent_start` from
+   `seed_from_list`), the history it opens on is read into those lists once
+   (jobs and subagents started before the tab, with their status), and a
+   notification Claude Code absorbs mid-turn — a `queued_command` attachment
+   with `commandMode: task-notification`, plus its `queue-operation` pair —
+   closes its job or subagent and never counts as queued. In mirror mode
+   zterm's top strip shows the same spinner (amber dot on `ask`) after a tab
+   working, and a compact pane tile shows it in place of the agent glyph
+   (`workspace/zterm_link.rs`, `state_slot`).
 
    `⌘⇧U`
    (`ctrl-shift-u`) toggles between that tab and the terminal attached to the
