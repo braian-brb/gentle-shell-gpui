@@ -86,6 +86,7 @@ impl Workspace {
                         this.zterm_promote(window, cx);
                         cx.notify();
                     }
+                    this.zterm_dump();
                 }) else {
                     break;
                 };
@@ -116,6 +117,52 @@ impl Workspace {
 
     /// The tab of `space` the desktop is showing: the focused tab's pane,
     /// when it follows or is attached to one of the host's panes.
+    /// zanagsu/e2e-sync.sh: with `GSG_LINK_DUMP=<file>`, what the rail and
+    /// the strip draw (each pane's space, tab, name, agent and state, the
+    /// chosen space and the pane on screen) is written there whenever it
+    /// changes, so a headless test compares it with `zterm ls`.
+    fn zterm_dump(&mut self) {
+        let Some(path) = std::env::var_os("GSG_LINK_DUMP") else {
+            return;
+        };
+        let focused = self.focused_pane();
+        let shown = focused.and_then(|focused| {
+            self.zterm_link
+                .panes
+                .iter()
+                .chain(self.zterm_link.terminals.iter())
+                .find(|(_, pane)| **pane == focused)
+                .map(|(number, _)| *number)
+        });
+        let rows: Vec<serde_json::Value> = self
+            .zterm_link
+            .rows()
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "pane": row.id, "space": row.space, "space_name": row.space_name,
+                    "tab": row.tab, "name": crate::features::zterm_link::pane_name(row),
+                    "agent": row.agent, "state": row.state,
+                    "follow": self.zterm_link.panes.contains_key(&row.id),
+                })
+            })
+            .collect();
+        let dump = serde_json::json!({
+            "selected": self.zterm_link.current_space(),
+            "shown": shown,
+            "rows": rows,
+        })
+        .to_string();
+        if self.zterm_link.last_dump.as_deref() == Some(dump.as_str()) {
+            return;
+        }
+        let tmp = std::path::PathBuf::from(&path).with_extension("tmp");
+        if std::fs::write(&tmp, &dump).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+        self.zterm_link.last_dump = Some(dump);
+    }
+
     fn zterm_shown_tab(&self, space: u64) -> Option<u64> {
         let focused = self.focused_pane()?;
         let number = self

@@ -131,6 +131,8 @@ pub struct Link {
     dirty: Option<Arc<AtomicBool>>,
     /// Where it polls and drops the finished work; set by the workspace.
     pub poll: Option<gpui_kit::Task<()>>,
+    /// zanagsu: the last `GSG_LINK_DUMP` written (e2e-sync.sh).
+    pub last_dump: Option<String>,
 }
 
 /// zanagsu: how often the panes are read again with no event from the host:
