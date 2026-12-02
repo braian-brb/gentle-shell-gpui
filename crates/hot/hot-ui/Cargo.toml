@@ -1,0 +1,12 @@
+[package]
+name = "hot-ui"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+# A Rust dylib (not cdylib): a cdylib would carry its own static GPUI.
+[lib]
+crate-type = ["dylib"]
+
+[dependencies]
+hot-gpui = { path = "../hot-gpui" }

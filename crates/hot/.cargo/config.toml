@@ -1,0 +1,3 @@
+# One libstd for the base, libhot_gpui.so and every libhot_ui.so build.
+[build]
+rustflags = ["-C", "prefer-dynamic"]
