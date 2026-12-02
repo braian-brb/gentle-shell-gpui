@@ -89,6 +89,8 @@ pub struct Bridge {
     widget: u64,
     /// The lists as last published, so only a real change is an event.
     published: String,
+    /// zanagsu: the plan usage as last published (`rate_limit`).
+    usage_published: String,
     messages: Vec<Value>,
     last_text: String,
     session_name: Option<String>,
@@ -184,6 +186,7 @@ impl Bridge {
             desktop: Desktop::default(),
             widget: 0,
             published: String::new(),
+            usage_published: String::new(),
             messages: history,
             last_text: String::new(),
             session_name: None,
@@ -374,6 +377,7 @@ impl Bridge {
         self.emit(&events, out)?;
         if record["type"] == "result" {
             self.answer_abort(out, true)?;
+            self.publish_usage(out)?;
         }
         // A mode picked mid-turn drops the process only once the turn is out.
         if !self.busy && self.mode_dirty {
@@ -649,6 +653,21 @@ impl Bridge {
         self.write_widget(out, &event)?;
         let jobs = self.desktop.jobs();
         let event = self.desktop.event("jobs_update", jobs);
+        self.write_widget(out, &event)
+    }
+
+    /// zanagsu: a turn ended, so Claude Code (gsr-bar) has written the new
+    /// plan usage: tell the app when the numbers moved, so the composer's
+    /// plan chip follows each turn instead of waiting to be asked.
+    fn publish_usage(&mut self, out: &mut impl Write) -> Result<()> {
+        let snapshots = crate::usage::providers();
+        let signature = Value::Array(snapshots.clone()).to_string();
+        if snapshots.is_empty() || signature == self.usage_published {
+            return Ok(());
+        }
+        self.usage_published = signature;
+        let data = json!({"source": "response", "snapshots": snapshots});
+        let event = self.desktop.event("rate_limit", data);
         self.write_widget(out, &event)
     }
 

@@ -35,10 +35,13 @@ pub const METHODS: &[&str] = &[
     "get_job_output",
     "get_permission_mode",
     "set_permission_mode",
+    // zanagsu: plan usage, read from the files zterm reads (`usage.rs`).
+    "get_subscription_usage",
+    "refresh_subscription_usage",
 ];
 
 /// Events this bridge publishes.
-pub const EVENTS: &[&str] = &["agents_update", "jobs_update"];
+pub const EVENTS: &[&str] = &["agents_update", "jobs_update", "rate_limit"];
 
 /// One item of a subagent thread, in the protocol's own shape.
 #[derive(Clone)]
@@ -184,7 +187,7 @@ impl Agent {
 }
 
 /// zanagsu: an RFC 3339 UTC timestamp (`2026-12-01T10:20:30.123Z`) as Unix ms.
-fn iso_ms(text: &str) -> Option<u64> {
+pub(crate) fn iso_ms(text: &str) -> Option<u64> {
     let (date, time) = text.split_once('T')?;
     let mut date = date.split('-').map(|part| part.parse::<i64>().ok());
     let (y, m, d) = (date.next()??, date.next()??, date.next()??);
@@ -678,6 +681,9 @@ impl Desktop {
             "get_snapshot" => Ok(self.snapshot()),
             "list_subagents" => Ok(self.subagents()),
             "list_jobs" => Ok(self.jobs()),
+            "get_subscription_usage" | "refresh_subscription_usage" => {
+                Ok(json!({"providers": crate::usage::providers()}))
+            }
             "get_subagent_thread" => {
                 let id = params["id"].as_str().unwrap_or_default();
                 self.thread(id)

@@ -106,7 +106,8 @@ pub fn limit_tone(percent: f64) -> LimitTone {
 /// response), so either side of a model-provider → subscription-provider
 /// match uses this; anything else has no subscription windows to match.
 pub fn provider_alias(provider: &str) -> Option<&'static str> {
-    match provider {
+    // zanagsu: Claude direct's catalog says `Anthropic`.
+    match provider.to_ascii_lowercase().as_str() {
         "codex" | "openai-codex" => Some("codex"),
         "claude" | "anthropic" | "claude-bridge" => Some("claude"),
         "openai" => Some("openai"),

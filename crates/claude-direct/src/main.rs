@@ -16,6 +16,7 @@ mod models;
 mod permissions;
 mod questions;
 mod resume;
+mod usage;
 
 use anyhow::Result;
 
