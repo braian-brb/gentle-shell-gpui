@@ -230,16 +230,23 @@ while z ls | jq -e --argjson p "$pn" 'select(.pane == $p)' >/dev/null 2>&1; do
     n=$((n + 1)); [ $n -gt 30 ] && fail "zterm did not close $pn"
     sleep 0.1
 done; echo "   (zterm close confirmed)"
-# the desktop functioning probe: Alt+U (space 1) still types in $p1
+ms=$(rwait gone "$LIMIT_MS" dump_follow "$pn") || fail "the desktop rail still shows pane $pn ${ms} ms after zterm closed its space"
+echo "   rail dropped space $sn: ${ms} ms"
+# the desktop still works: Alt+U then Alt+1 (space 1, tab 1) types in $p1
 key -M alt u -m alt
+key -M alt 1 -m alt
 got=$(typed_in E2E-POS1)
-[ "$got" = "$p1" ] || fail "after external close, Alt+U typed in $got, wanted $p1"
+[ "$got" = "$p1" ] || fail "after external close, Alt+U Alt+1 typed in $got, wanted $p1"
 echo "   desktop still sane after external close (checked $(( ($(date +%s%N) - t0) / 1000000 )) ms after)"
 shot 5-external-close
 
 echo "== 6. zterm space move renumbers; Alt+U (space 1) lands in the pane that is now first"
-z space move "$(space_of "$p3")" 1 >/dev/null
-sleep 1.5
+z space move "$(space_of "$p3")" 1 >/dev/null || fail "zterm space move failed"
+until_is 1 space_of "$p3" || fail "pane $p3 is in space $(space_of "$p3") after the move, wanted 1"
+ms=$(rwait "1" "$LIMIT_MS" sh -c "jq -r --argjson p $p3 '.rows[] | select(.pane == \$p) | .space' '$tmp/link.json'") || fail "the desktop rail has pane $p3 out of space 1 ${ms} ms after the move"
+echo "   rail renumbered: ${ms} ms"
+key -M alt u -m alt
+key -M alt 1 -m alt
 got=$(typed_in E2E-MOVED)
 [ "$got" = "$p3" ] || fail "after space move, Alt+U typed in $got, wanted the moved pane $p3"
 shot 6-space-move
