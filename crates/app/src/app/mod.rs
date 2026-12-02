@@ -149,7 +149,7 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
         cx.defer_in(window, move |w, window, cx| w.report_keymap(&key_messages, window, cx))
     });
     let view = workspace.clone();
-    window.replace_root(cx, |window, cx| gpui_kit::base::Root::new(view.into(), window, cx));
+    window.replace_root(cx, |window, cx| gpui_kit::base::Root::new(view, window, cx));
     // The e2e test (zanagsu/e2e-hot-app.sh) rebuilds with another mark.
     if let Some(mark) = option_env!("GENTLE_HOT_MARK") {
         window.set_window_title(mark);
