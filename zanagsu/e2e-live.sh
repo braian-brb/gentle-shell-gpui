@@ -14,6 +14,7 @@
 #
 #   zanagsu/e2e-live.sh        (target/dist/gentle-shell-gpui + gsg-claude-direct)
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=… MAX_MS=500  KEEP=1 (keeps tmp + shots)
+#   FRAMES=1 saves each screen read of the pane under $tmp/frames (fixtures).
 #
 # Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 when it passes.
 set -eu
@@ -86,7 +87,9 @@ sleep 3
 wtype -s 300 -k Escape; sleep 0.4
 
 echo "== real claude (haiku) in pane $pane"
-z send "$pane" "claude --model claude-haiku-5-5" >/dev/null
+# The pane's claude gets the real XDG dirs (the user's mods and their layout
+# live there); the desktop and zterm keep the tmp ones.
+z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state claude --model claude-haiku-5-5" >/dev/null
 z keys "$pane" Enter >/dev/null
 wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
 sleep 1
@@ -98,6 +101,7 @@ while [ $n -lt 1200 ]; do
     n=$((n + 1))
     t=$(now)
     scr=$(z read "$pane" --visible 2>/dev/null) || scr=""
+    [ -z "${FRAMES:-}" ] || { mkdir -p "$tmp/frames"; printf '%s\n' "$scr" >"$tmp/frames/$n-$t.txt"; }
     if [ -z "$t_pane" ] && printf '%s\n' "$scr" | grep -q 'LIVE-1:'; then
         t_pane=$t
         sleep 0.6; shot 1-live-streaming

@@ -2352,6 +2352,14 @@ impl Stream {
     }
 }
 
+/// zanagsu: the spinner of the layout that draws it as `❀ Working… 4s`.
+fn elapsed_status(line: &str) -> bool {
+    line.split_once("… ").is_some_and(|(_, rest)| {
+        rest.strip_suffix('s')
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
 /// zanagsu: an assistant record of the session with a text or tool-call block.
 fn carries_item(record: &Value) -> bool {
     record["type"] == "assistant"
@@ -2405,16 +2413,18 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         let line = line.trim_start();
         let mut chars = line.chars();
         chars.next().is_some_and(|glyph| !glyph.is_alphanumeric() && glyph != '●' && glyph != '▎')
-            && line.contains("… (")
+            && (line.contains("… (") || elapsed_status(line))
     };
     let rule = |line: &str| line.starts_with('─') || line.starts_with("› ") || line == "›";
     let end = lines
         .iter()
         .position(|line| spinner(line))
         .or_else(|| lines.iter().position(|line| rule(line)))?;
-    let start = (0..end).rev().find(|&at| {
+    // (Row 0 is Claude Code's status line and a rule may follow it: neither
+    // is the answer's head, whichever layout the pane has.)
+    let start = (1..end).rev().find(|&at| {
         let line = lines[at];
-        !line.is_empty() && !line.starts_with(' ')
+        !line.is_empty() && !line.starts_with(' ') && !line.starts_with('─')
     });
     // An answer longer than the screen: its `●` scrolled off the top, and
     // every line left is its indented rest.
@@ -2538,6 +2548,13 @@ mod tests {
         // The answer whole, Claude Code running its Stop hooks under it.
         let (_, text) = live_item(&screen("stop-hooks.txt")).unwrap();
         assert!(text.contains("100. Fin."), "{text}");
+        // The other layout (status line on top, `❀ Working… 4s` under the text).
+        let (head, text) = live_item(&screen("layout-b-head.txt")).unwrap();
+        assert!(head.starts_with("● LIVE-1: "), "{head}");
+        assert!(text.ends_with("LIVE-8: Suena una guitarra lejana"), "{text}");
+        let (_, text) = live_item(&screen("layout-b-scrolled.txt")).unwrap();
+        assert!(text.starts_with("LIVE-20: Un libro queda abierto en la mesa."), "{text}");
+        assert_eq!(live_item(&screen("layout-b-thinking.txt")), None);
         // After a tool card, the answer, still streaming.
         let (head, text) = live_item(&screen("tool-then-answer.txt")).unwrap();
         assert_eq!(head, "● 1. Leí el archivo \u{e0b6}/tmp/lv0/w/a.txt\u{e0b4} con la herramienta Read.");
