@@ -77,6 +77,11 @@ pub struct WebSurface {
     popups: Option<(super::Popups, Task<()>)>,
     /// Where Esc the page didn't use goes; see [`Self::relay_escape`].
     escapes: Option<super::Escapes>,
+    /// The app's shortcuts pressed in the page reach the window; see
+    /// [`Self::relay_keys`].
+    keys: bool,
+    /// Types them into the window while the native view lives.
+    _keys: Option<Task<()>>,
 }
 
 /// The size a page out of sight is laid out at (an agent's parked page).
@@ -99,7 +104,18 @@ impl WebSurface {
             _window_moves: None,
             popups: None,
             escapes: None,
+            keys: false,
+            _keys: None,
         }
+    }
+
+    /// zanagsu: the app's shortcuts pressed inside the page act on the
+    /// window, as anywhere else in it ([`super::KEYS_SCRIPT`]): the page's
+    /// native window takes every key while the pointer is over it. For a
+    /// page of ours (Tower); a sandboxed page keeps its own channel. Takes
+    /// effect on the next native view.
+    pub fn relay_keys(&mut self) {
+        self.keys = cfg!(target_os = "linux");
     }
 
     /// Load what the page asks to open in a new window (`target="_blank"`,
@@ -330,12 +346,26 @@ impl WebSurface {
         let script = self.script.clone();
         let sandbox = self.sandbox.clone();
         let profile = self.profile.clone();
+        let handle = window.window_handle();
+        let keys = (self.keys && self.sandbox.is_none()).then(|| {
+            let (tx, rx) = async_channel::bounded::<String>(16);
+            self._keys = Some(cx.spawn(async move |_, cx| {
+                while let Ok(key) = rx.recv().await {
+                    if let Some(keystroke) = super::relayed_keystroke(&key) {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            window.dispatch_keystroke(keystroke, cx);
+                        });
+                    }
+                }
+            }));
+            tx
+        });
         let relays = super::Relays {
             popups: self.popups.as_ref().map(|(tx, _)| tx.clone()),
             escapes: self.escapes.clone(),
+            keys,
         };
         let background = page_background();
-        let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let view = native::NativeView::new(
                 host,

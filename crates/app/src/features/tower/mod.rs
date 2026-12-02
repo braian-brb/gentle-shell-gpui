@@ -214,6 +214,8 @@ impl TowerView {
                         let (shown, covered) = (this.shown, this.covered);
                         let surface = cx.new(|cx| {
                             let mut surface = WebSurface::new(url, None);
+                            // zanagsu: Alt+U, Alt+W… work over the page too.
+                            surface.relay_keys();
                             surface.set_covered(covered, cx);
                             if !shown {
                                 surface.hide(cx);
