@@ -133,6 +133,13 @@ echo "   message_start=$starts message_end=$ends final message_end with LIVE at 
 [ "$(echo "$final" | wc -w)" = 1 ] || fail "the answer was closed more than once"
 after=$(sed -n "$((final + 1)),\$p" "$tmp/trace.log" | grep -ac 'LIVE-' || true)
 [ "$after" = 0 ] || fail "$after events with the answer after its record replaced the live block"
+# The live text never blinks: from its first line on screen to the record
+# that replaces it, the block is not emptied (`text_end chars=0`) nor its
+# message closed and opened again (a redraw that left the item off one read
+# of the pane took it away and brought it back: the user saw it blink).
+first=$(grep -an ' message_update .*LIVE-' "$tmp/trace.log" | head -n1 | cut -d: -f1)
+blinks=$(sed -n "${first},$((final - 1))p" "$tmp/trace.log" | grep -aEc ' message_update text_end chars=0 | message_end | message_start ' || true)
+[ "$blinks" = 0 ] || fail "the live answer blinked $blinks times before its record (trace lines $first-$final: emptied, closed or reopened)"
 chars=$(sed -n "${final}p" "$tmp/trace.log" | sed 's/.* chars=\([0-9]*\) .*/\1/')
 echo "   final answer: $chars chars"
 # The desktop itself: where the answer's first lines go (under the prompt
@@ -142,4 +149,4 @@ ink() { magick "$tmp/shots/$1.png" -crop 1090x100+50+170 -colorspace Gray -thres
 live_ink=$(ink 1b-live-1.5s); end_ink=$(ink 2-after-record)
 echo "   desktop ink under Working... at 1.5 s (answer area): $live_ink (after the record: $end_ink)"
 awk -v a="$live_ink" -v b="$end_ink" 'BEGIN { exit !(a > 0.005) }' || fail "the bridge emitted the live text but the desktop drew none of it (a live-marked message must draw while it streams: crates/app view.rs, transcript live_item)"
-echo "OK: live text reached the bridge $delta ms after the pane (limit $MAX_MS), once, with its record replacing it"
+echo "OK: live text reached the bridge $delta ms after the pane (limit $MAX_MS), once, never blinking, with its record replacing it"

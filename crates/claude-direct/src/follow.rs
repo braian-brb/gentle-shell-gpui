@@ -45,6 +45,9 @@ use crate::resume::{self, Command};
 
 /// How often the transcript is checked for new records.
 pub(crate) const POLL: Duration = Duration::from_millis(250);
+/// zanagsu: how long the screen shows no live item before the live block
+/// goes (see `Follow::live_gone`).
+const LIVE_GONE_AFTER: Duration = Duration::from_millis(1000);
 
 /// zanagsu: how long a `/model` waits for Claude Code's `Switch model?`.
 const MODEL_SWITCH_WAIT: Duration = Duration::from_secs(4);
@@ -100,6 +103,12 @@ pub struct Follow {
     /// that scrolled off the pane's top keeps its beginning.
     live_acc: Vec<String>,
     live_acc_head: Option<String>,
+    /// zanagsu: since when the screen reads show no live item. Claude Code
+    /// redraws (a tool starting, the spinner line changing, the box resizing
+    /// as you type) leave the item off one read: taking the live block away
+    /// on that read and back on the next made the answer blink in the
+    /// desktop. Only `LIVE_GONE_AFTER` of none takes it away.
+    live_gone: Option<Instant>,
     /// The conversation as it was when the tab opened, for `get_messages`.
     messages: Vec<Value>,
     busy: bool,
@@ -190,6 +199,7 @@ impl Follow {
             settled_head: None,
             live_acc: Vec::new(),
             live_acc_head: None,
+            live_gone: None,
             messages: Vec::new(),
             busy: false,
             pending_model: None,
@@ -994,11 +1004,26 @@ impl Follow {
                     self.live_acc.clear();
                     self.live_acc_head = Some(head.clone());
                 }
+                self.live_gone = None;
                 merge_live(&mut self.live_acc, &window);
                 self.stream
                     .live(&join_live(&self.live_acc, screen_width(&screen)))
             }
-            _ => {
+            // The item the pane shows is the chat's already (its record
+            // arrived and replaced the live block): nothing to wait for.
+            Some(_) => {
+                self.live_gone = None;
+                self.live_acc.clear();
+                self.live_acc_head = None;
+                self.stream.unlive()
+            }
+            // No item on this read: the live block stays until the screen
+            // shows none for a while (a redraw is not the item going away).
+            None => {
+                let since = *self.live_gone.get_or_insert_with(Instant::now);
+                if since.elapsed() < LIVE_GONE_AFTER {
+                    return Ok(());
+                }
                 self.live_acc.clear();
                 self.live_acc_head = None;
                 self.stream.unlive()
@@ -2552,8 +2577,13 @@ fn trace_event(record: &Value) {
         .unwrap_or(ended.as_str());
     let _ = writeln!(
         file,
-        "{ms} {} chars={} {}",
+        "{ms} {}{} chars={} {}",
         record["type"].as_str().unwrap_or("?"),
+        // A block update names its kind (`message_update text_end`), so the
+        // e2e tells the live text going blank from a block starting.
+        record["assistantMessageEvent"]["type"]
+            .as_str()
+            .map_or(String::new(), |kind| format!(" {kind}")),
         text.chars().count(),
         text.chars()
             .take(40)
@@ -3158,6 +3188,52 @@ mod tests {
             json!([]),
             "{events:?}"
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_redraw_without_the_item_keeps_the_live_block() {
+        let path = copy("follow-live-redraw.jsonl");
+        let host = FakeHost::watch(&path);
+        let screen = host.screen.clone();
+        let show = |item: &str| {
+            *screen.lock().unwrap() = format!(
+                "▎ mirá los videos\n\n{item}\n\n✻ Germinating… (3s · ↓ 10 tokens)\n\n  ● main\n─ ✿ working… ─\n› \n"
+            )
+        };
+        let (mut follow, _) = follow(host);
+        show("");
+        follow.busy = true;
+        follow.settle();
+        let mut out = Vec::new();
+        show("● Miro los videos");
+        follow.live(&mut out).unwrap();
+        // Claude Code redraws: one read shows no item (no spinner, no rule
+        // either), then the answer is back. The desktop must not see it go.
+        *screen.lock().unwrap() = "▎ mirá los videos\n\n".to_string();
+        follow.live(&mut out).unwrap();
+        show("● Miro los videos");
+        follow.live(&mut out).unwrap();
+        show("● Miro los videos\n  uno por uno.");
+        follow.live(&mut out).unwrap();
+        let events = events_from(&out);
+        assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
+        assert!(of_type(&events, "message_end").is_empty(), "{events:?}");
+        let texts: Vec<_> = events
+            .iter()
+            .filter(|event| event["assistantMessageEvent"]["type"] == "text_end")
+            .map(|event| event["assistantMessageEvent"]["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["Miro los videos", "Miro los videos  \nuno por uno."], "the live text blinked");
+
+        // The item really gone (longer than the grace) takes it away.
+        let mut out = Vec::new();
+        *screen.lock().unwrap() = "▎ mirá los videos\n\n".to_string();
+        follow.live(&mut out).unwrap();
+        assert!(events_from(&out).is_empty());
+        std::thread::sleep(LIVE_GONE_AFTER + Duration::from_millis(50));
+        follow.live(&mut out).unwrap();
+        assert_eq!(of_type(&events_from(&out), "message_end").len(), 1);
         let _ = std::fs::remove_file(path);
     }
 
