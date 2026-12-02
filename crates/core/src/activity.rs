@@ -296,9 +296,92 @@ pub fn agent_figures(tokens: Option<u64>, cost: Option<f64>, elapsed: Option<&st
     .join(" · ")
 }
 
+/// zanagsu: a thread's tool step as the transcript's [`Item::Tool`], so the
+/// Agents window's Chat tab draws it with the session's own step cards.
+/// Claude Code's tool names (`Bash`, `Read`, …) and its `file_path` take
+/// pi's (`bash`, `read`, `path`), which the cards know. `None` for anything
+/// but a tool.
+///
+/// [`Item::Tool`]: crate::transcript::Item::Tool
+pub fn tool_item(item: &ThreadItem) -> Option<crate::transcript::Item> {
+    use crate::transcript::{Item, ToolStatus};
+    let ThreadItem::Tool {
+        name,
+        args,
+        running,
+        is_error,
+        output,
+    } = item
+    else {
+        return None;
+    };
+    let name = match name.as_str() {
+        "Bash" => "bash",
+        "Read" => "read",
+        "Write" => "write",
+        "Edit" | "MultiEdit" => "edit",
+        "Grep" => "grep",
+        "Glob" => "find",
+        "LS" => "ls",
+        other => other,
+    }
+    .to_string();
+    let mut args = serde_json::from_str::<serde_json::Value>(args)
+        .unwrap_or_else(|_| serde_json::Value::String(args.clone()));
+    if let Some(map) = args.as_object_mut()
+        && !map.contains_key("path")
+        && let Some(path) = map.get("file_path").cloned()
+    {
+        map.insert("path".into(), path);
+    }
+    Some(Item::Tool {
+        call_id: String::new(),
+        name,
+        args,
+        status: if *running {
+            ToolStatus::Running
+        } else if *is_error {
+            ToolStatus::Failed
+        } else {
+            ToolStatus::Done
+        },
+        output: output.clone().unwrap_or_default(),
+        images: Vec::new(),
+        details: serde_json::Value::Null,
+        duration_ms: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claude_tool_step_maps_to_the_transcripts_tool_item() {
+        use crate::transcript::{Item, ToolStatus};
+        let step = ThreadItem::Tool {
+            name: "Read".into(),
+            args: r#"{"file_path":"src/main.rs"}"#.into(),
+            running: false,
+            is_error: true,
+            output: Some("nope".into()),
+        };
+        let Some(Item::Tool {
+            name,
+            args,
+            status,
+            output,
+            ..
+        }) = tool_item(&step)
+        else {
+            panic!("a tool item");
+        };
+        assert_eq!(name, "read");
+        assert_eq!(args["path"], "src/main.rs");
+        assert_eq!(status, ToolStatus::Failed);
+        assert_eq!(output, "nope");
+        assert!(tool_item(&ThreadItem::Text { text: "hi".into() }).is_none());
+    }
 
     const PAYLOAD: &str = r#"{"schema":"gentle-agents.activity/v1","summary":{"running":1,"queued":0,"waiting":0,"finished":2},"tasks":[{"summary":{"id":"t_abc123","agent":"explore","label":"Map the auth module","prompt":"Explore how authentication works","status":"running","createdAt":1732000000000,"startedAt":1732000000100,"endedAt":null,"lastStep":"reading lib/auth.ts","lastActivityAt":1732000005000,"turns":2,"toolCalls":3,"error":null},"thread":{"version":7,"dropped":0,"items":[{"kind":"text","text":"Looking at the auth flow first."},{"kind":"tool","name":"read","args":"{\"path\":\"lib/auth.ts\"}","running":false,"isError":false,"output":"contents"},{"kind":"future"}]}}]}"#;
 

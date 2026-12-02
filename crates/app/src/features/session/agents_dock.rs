@@ -150,7 +150,7 @@ impl SessionView {
                 ))
                 .into_any_element()
         } else {
-            self.render_helper_activity(helper, cx)
+            self.render_helper_activity(helper, true, cx)
         };
         v_flex()
             .debug_selector(|| "agents-dock-activity".into())
@@ -163,6 +163,10 @@ impl SessionView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    // zanagsu: the panel's thread is a chat, kept at its end.
+                    .when(!self.agents_window_on_activity(), |d| {
+                        d.track_scroll(&self.agents_panel.chat_scroll)
+                    })
                     .px_2()
                     .pb_2()
                     .child(body),

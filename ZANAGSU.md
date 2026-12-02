@@ -329,6 +329,23 @@ pause, the person's keystrokes always winning over a read. It is off unless
 the profile asks for it (`share_draft: true`): it types into a pane the person
 may be using.
 
+15. **A helper's thread as a chat** — the Agents window gets a **Chat** tab
+   (Agents · Chat · Activity · Jobs) that draws the selected helper's thread
+   with the transcript's own pieces: the prompt it got as your bubble (the
+   widget's `prompt`, else the args of the transcript tool call whose id is
+   the helper's), answers as Markdown, thoughts folded to "Thought" and tool
+   steps as the session's step cards (`activity::tool_item` maps a thread
+   tool to `transcript::Item::Tool`, Claude Code's `Bash`/`Read`/`file_path`
+   to pi's names). Clicking a helper (a row of the list, the docked panel,
+   the right sidebar's counter, a `subagent_run` line) opens it on Chat
+   scrolled to its last message, and it stays at the end as the thread grows
+   unless you scrolled up; the docked panel's thread is a chat too. Activity
+   and Jobs are unchanged. Files: `core/src/activity.rs` (`tool_item`),
+   `session/view.rs` (`CHAT_BASE`, `render_chat_prompt/thinking/tool`, the
+   `subagent_run` click), `session/agents.rs` (the tab, `follow_chat`,
+   `stick_chat`, `helper_prompt`, `render_thread`'s chat mode),
+   `session/agents_dock.rs`.
+
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so
 upstream's own additions rarely touch the same lines. `panes.rs` has three

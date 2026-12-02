@@ -603,7 +603,7 @@ fn the_dock_lists_helpers_and_a_click_shows_one_helpers_activity(cx: &mut TestAp
 }
 
 /// A helper's activity opens in the docked panel when it shows the agent,
-/// else in the Agents window on its Activity tab with that helper selected.
+/// else in the Agents window on its Chat tab with that helper selected.
 #[gpui::test]
 fn a_helpers_activity_opens_in_the_dock_when_shown_else_in_the_agents_window(
     cx: &mut TestAppContext,
@@ -615,7 +615,7 @@ fn a_helpers_activity_opens_in_the_dock_when_shown_else_in_the_agents_window(
     assert!(drawn(cx, "agents-overlay"));
     view.read_with(cx, |view, _| {
         assert!(view.agents_panel.open);
-        assert!(view.agents_panel.tab == AgentsTab::Activity);
+        assert!(view.agents_panel.tab == AgentsTab::Chat);
         assert_eq!(view.agents_panel.selected.as_deref(), Some("agent-1"));
         assert_eq!(view.agents_dock.activity, None);
         assert_eq!(view.desktop.output().thread().unwrap().id, "agent-1");
