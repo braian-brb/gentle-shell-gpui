@@ -20,7 +20,7 @@ use gpui_kit::*;
 use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
 use super::session_details::{context_metrics, render_session_details};
-use super::{FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
+use super::{FileStrip, NARROW, TINY, file_thumbs, file_tile, image_tile, number_badge};
 use crate::features::session::SessionView;
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
@@ -339,7 +339,16 @@ impl SessionView {
                 attachments::human_size(file.bytes)
             )
             .into();
-            file_tile(("file-tile", ix), &file.name, tip, FileStrip::Composer)
+            // zanagsu: its thumbnail, and a click opens it (the × stops its
+            // own click from reaching the tile).
+            let tile = file_tile(
+                ("file-tile", ix),
+                &file.name,
+                tip,
+                FileStrip::Composer,
+                Some(&file.path),
+            );
+            file_thumbs::open_on_click(tile, file.path.clone(), Some(cx.entity().downgrade()))
                 .debug_selector(move || format!("composer-file-{ix}"))
                 .child(
                     remove_button(
@@ -1107,7 +1116,10 @@ fn remove_button(
         .cursor_pointer()
         .hover(|s| s.bg(ui::danger()))
         .tooltip(|window, cx| Tooltip::new("Remove").build(window, cx))
-        .on_click(on_click)
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            on_click(event, window, cx)
+        })
         .child(Icon::new(IconName::X).xsmall().text_color(ui::fg()))
 }
 

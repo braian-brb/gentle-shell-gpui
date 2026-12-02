@@ -247,7 +247,7 @@ pub struct SessionView {
     /// Decoded conversation images, by data hash.
     image_cache: attachments::ImageCache,
     /// zanagsu: the image shown whole over the pane, if any.
-    image_preview: Option<std::sync::Arc<Image>>,
+    image_preview: Option<ImageSource>,
     extension: state::ExtensionUi,
     dialog_input: Entity<TextareaState>,
     activity: state::TurnActivity,

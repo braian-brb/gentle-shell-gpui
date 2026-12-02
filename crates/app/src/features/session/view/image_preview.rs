@@ -11,8 +11,8 @@ use crate::features::session::SessionView;
 use crate::shared::ui;
 
 impl SessionView {
-    fn open_image(&mut self, image: Arc<Image>, cx: &mut Context<Self>) {
-        self.image_preview = Some(image);
+    pub(super) fn open_image(&mut self, image: impl Into<ImageSource>, cx: &mut Context<Self>) {
+        self.image_preview = Some(image.into());
         cx.notify();
     }
 

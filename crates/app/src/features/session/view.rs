@@ -32,6 +32,7 @@ mod dialogs;
 mod draft; // zanagsu: the draft shared with the followed pane
 mod effort;
 mod history_picker;
+mod file_thumbs; // zanagsu: file thumbnails
 mod image_preview; // zanagsu: image preview
 mod live;
 mod model_picker;
@@ -1225,6 +1226,7 @@ impl SessionView {
                     skill,
                     &self.bubble_images,
                     Some(cx.entity().downgrade()), // zanagsu: image preview
+                    &self.cwd,
                 );
                 if shown.markdown.trim().is_empty() && shown.skill.is_none() {
                     return bubble.into_any_element();
@@ -2340,6 +2342,7 @@ impl SessionView {
                     skill,
                     &self.bubble_images,
                     Some(cx.entity().downgrade()), // zanagsu: image preview
+                    &self.cwd,
                 );
                 self.list
                     .appear(("item", base), now, div().w_full().child(bubble))
@@ -2466,7 +2469,7 @@ impl SessionView {
                 let key = fold_key(ix, 0, OUTPUT);
                 let open = self.expanded.contains(&key);
                 let toggle = self.bubble_toggle(&shown, key, open, cx);
-                user_bubble(ix, &shown, Vec::new(), open, toggle, None, &self.bubble_images, None)
+                user_bubble(ix, &shown, Vec::new(), open, toggle, None, &self.bubble_images, None, &self.cwd)
                     .into_any_element()
             }
             Item::Assistant { blocks, .. } => {
@@ -3403,6 +3406,7 @@ fn user_bubble(
     skill: Option<(bool, Stateful<Div>)>,
     embedded: &Arc<crate::features::files::EmbeddedImages>,
     preview: Option<WeakEntity<SessionView>>, // zanagsu: image preview
+    cwd: &std::path::Path, // zanagsu: file thumbnails
 ) -> Div {
     let markdown = shown.visible(open);
     let files = &shown.files;
@@ -3454,7 +3458,16 @@ fn user_bubble(
                             // can make one message's tile an id the next
                             // message's file has too (S14/R2).
                             let id = format!("user-file-{ix}-{n}");
-                            file_tile(id.clone(), &name, path.clone(), FileStrip::Bubble)
+                            // zanagsu: its thumbnail, and a click opens it.
+                            let file = file_thumbs::resolve(path, cwd);
+                            let tile = file_tile(
+                                id.clone(),
+                                &name,
+                                path.clone(),
+                                FileStrip::Bubble,
+                                Some(&file),
+                            );
+                            file_thumbs::open_on_click(tile, file, preview.clone())
                                 .debug_selector(move || id.clone())
                         })),
                 )
@@ -3537,6 +3550,7 @@ impl FileStrip {
 }
 
 /// A file tile's type scale ([`FileStrip::text`]).
+#[derive(Clone, Copy)]
 struct TileText {
     /// The page glyph in the middle.
     glyph: Rems,
@@ -3558,9 +3572,18 @@ pub(super) fn file_tile(
     name: &str,
     tip: SharedString,
     strip: FileStrip,
+    path: Option<&std::path::Path>, // zanagsu: file thumbnails
 ) -> Stateful<Div> {
     let (width, height) = strip.bounds();
     let text = strip.text();
+    // zanagsu: a video, PDF or image shows its thumbnail where the glyph is
+    // (the glyph while it's made, or when it can't be).
+    let kind = path.map_or(file_thumbs::FileKind::Other, file_thumbs::FileKind::of);
+    let thumb = path.and_then(|path| file_thumbs::thumb_source(path, kind));
+    let glyph = {
+        let name = name.to_string();
+        move || file_glyph(&name, text).into_any_element()
+    };
     v_flex()
         .id(id)
         .relative()
@@ -3573,25 +3596,40 @@ pub(super) fn file_tile(
         .border_color(ui::border_strong())
         .bg(ui::well())
         .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
-        .child(
-            v_flex()
+        .child(match thumb {
+            None => glyph().into_any_element(),
+            Some(source) => div()
+                .relative()
                 .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
                 .child(
-                    Icon::new(IconName::File)
-                        .size(text.glyph)
-                        .text_color(ui::muted()),
+                    img(source)
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .with_loading({
+                            let glyph = glyph.clone();
+                            move || glyph()
+                        })
+                        .with_fallback(glyph),
                 )
-                .children(extension_caps(name).map(|ext| {
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(text.caps)
-                        .text_color(ui::faint())
-                        .child(ext)
-                })),
-        )
+                .when(kind == file_thumbs::FileKind::Video, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left(rems(4. / 16.))
+                            .bottom(rems(2. / 16.))
+                            .px(rems(4. / 16.))
+                            .rounded_sm()
+                            .bg(gpui_kit::black().opacity(0.6))
+                            .text_size(text.caps)
+                            .text_color(gpui_kit::white())
+                            .child("▶ video"),
+                    )
+                })
+                .into_any_element(),
+        })
         .child(
             div()
                 .w_full()
@@ -3604,6 +3642,28 @@ pub(super) fn file_tile(
                 .text_ellipsis_middle()
                 .child(name.to_string()),
         )
+}
+
+/// A file tile's glyph and its extension in short caps, in the middle.
+fn file_glyph(name: &str, text: TileText) -> Div {
+    v_flex()
+        .flex_1()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .child(
+            Icon::new(IconName::File)
+                .size(text.glyph)
+                .text_color(ui::muted()),
+        )
+        .children(extension_caps(name).map(|ext| {
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(text.caps)
+                .text_color(ui::faint())
+                .child(ext)
+        }))
 }
 
 /// A file's extension in short caps (`PDF`, `TXT`) for its tile: what follows
