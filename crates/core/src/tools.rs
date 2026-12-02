@@ -13,7 +13,16 @@ pub struct ToolSummary {
 pub fn summarize(name: &str, args: &Value, details: &Value) -> ToolSummary {
     let arg = |key: &str| args[key].as_str().unwrap_or_default().to_string();
     let (title, subject) = match name {
-        "bash" => ("Bash", crate::text::first_line(&arg("command"), 120)),
+        // zanagsu: a call without its command (cut short) says what it was for.
+        "bash" => {
+            let command = arg("command");
+            let shown = if command.trim().is_empty() {
+                arg("description")
+            } else {
+                command
+            };
+            ("Bash", crate::text::first_line(&shown, 120))
+        }
         "edit" => ("Edit", arg("path")),
         "write" => ("Write", arg("path")),
         "read" => ("Read", arg("path")),
@@ -82,6 +91,15 @@ pub fn summarize(name: &str, args: &Value, details: &Value) -> ToolSummary {
             ]
             .iter()
             .find_map(|k| args[*k].as_str())
+            // zanagsu: else what it was for, its first text argument, or
+            // the raw arguments that did not parse (Claude Code's tools).
+            .or_else(|| args["description"].as_str())
+            .or_else(|| {
+                args.as_object()?
+                    .values()
+                    .find_map(|v| v.as_str().filter(|s| !s.trim().is_empty()))
+            })
+            .or_else(|| args.as_str())
             .map(|s| crate::text::first_line(s, 120))
             .unwrap_or_default();
             return ToolSummary {
