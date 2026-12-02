@@ -2,12 +2,15 @@
 # zanagsu: proof that a GPUI UI reloads IN PLACE (crates/hot): a headless sway
 # (its own XDG_RUNTIME_DIR, Hyprland never sees it) runs hot-base, the UI is
 # rebuilt with another text, and the same process keeps the same window while
-# what it draws changes. No keys are sent anywhere.
+# what it draws changes. Then the base fingerprint changes (HOT_BASE_SALT, see
+# hot-gpui/build.rs) and the base must relaunch itself with the new binary
+# (exec: same pid, a close and a new window) showing the new UI. No keys are
+# sent anywhere.
 #
 #   sh zanagsu/e2e-hot-ui.sh        KEEP=1 keeps the tmp dir with the shots
 #
 # Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 when the
-# window survived the reload, 1 when not.
+# window survived the reload and the relaunch showed the new UI, 1 when not.
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -27,7 +30,7 @@ fail() {
 }
 
 echo "== build (UI text: hot-ui v1)"
-(cd "$H" && env -u HOT_UI_TEXT cargo build -q) || fail "build"
+(cd "$H" && env -u HOT_UI_TEXT -u HOT_BASE_SALT cargo build -q) || fail "build"
 
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
 export XDG_RUNTIME_DIR="$tmp/run"
@@ -65,7 +68,7 @@ grim "$tmp/shots/1.png"
 
 echo "== rebuild the UI (text: hot-ui v2)"
 t0=$(date +%s.%N)
-(cd "$H" && HOT_UI_TEXT="hot-ui v2" cargo build -q -p hot-ui) || fail "rebuild"
+(cd "$H" && HOT_UI_TEXT="hot-ui v2" env -u HOT_BASE_SALT cargo build -q -p hot-ui) || fail "rebuild"
 n=0
 until [ "$(win | jq -r '.[0].name // empty')" = "hot-ui v2" ]; do
     n=$((n + 1)); [ $n -gt 200 ] && fail "the title did not change in 20 s: $(win)"
@@ -88,4 +91,27 @@ echo "window events: new=$news close=$closes"
 grep 'hot-base:' "$tmp/base.log" | sed 's/^/base| /'
 # Info for the report (HOT_DLCLOSE=1 tries to unload the old build).
 echo "UI builds still mapped in hot-base: $(grep 'hot-ui-' "/proc/$base/maps" | awk '{print $6}' | sort -u | wc -l)"
-echo "PASS: same pid ($base), same window id ($(echo "$after" | jq '.[0].id')), title and pixels changed"
+echo "PASS 1 (in place): same pid ($base), same window id ($(echo "$after" | jq '.[0].id')), title and pixels changed"
+
+echo "== rebuild everything with another base fingerprint (HOT_BASE_SALT, text: hot-ui v3)"
+(cd "$H" && HOT_BASE_SALT="e2e-$$" HOT_UI_TEXT="hot-ui v3" cargo build -q) || fail "rebuild with salt"
+n=0
+until [ "$(win | jq -r '.[0].name // empty')" = "hot-ui v3" ]; do
+    n=$((n + 1)); [ $n -gt 600 ] && fail "no relaunched window titled 'hot-ui v3' in 60 s: $(win)"
+    sleep 0.1
+done
+sleep 1
+relaunched=$(win)
+echo "relaunched: $relaunched"
+grim "$tmp/shots/3.png"
+[ "$(echo "$relaunched" | jq length)" = 1 ] || fail "not exactly one window after the relaunch"
+news=$(grep -c '"change": *"new"' "$tmp/events.jsonl" || true)
+closes=$(grep -c '"change": *"close"' "$tmp/events.jsonl" || true)
+echo "window events: new=$news close=$closes"
+newpid=$(echo "$relaunched" | jq '.[0].pid')
+[ "$newpid" != "$base" ] || { [ "$news" = 2 ] && [ "$closes" = 1 ]; } || fail "no relaunch: same pid and no close+new"
+[ "$(echo "$relaunched" | jq '.[0].id')" != "$(echo "$after" | jq '.[0].id')" ] || fail "same window id: it did not relaunch"
+grep -q 'hot-base: .*relaunching: exec' "$tmp/base.log" || fail "no relaunch line in the log"
+[ "$(md5sum <"$tmp/shots/2.png")" != "$(md5sum <"$tmp/shots/3.png")" ] || fail "the drawing did not change after the relaunch"
+grep 'hot-base:' "$tmp/base.log" | sed 's/^/base| /'
+echo "PASS 2 (relaunch): pid $base -> $newpid, window id $(echo "$after" | jq '.[0].id') -> $(echo "$relaunched" | jq '.[0].id'), title and pixels changed"
