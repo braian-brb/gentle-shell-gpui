@@ -370,6 +370,17 @@ impl Workspace {
     /// `alt_a_agent` (zanagsu: Claude Code, Opus 5.5, medium effort); from an
     /// agent, a terminal in its folder, else any terminal, else a new one.
     fn swap_agent_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Mirroring zterm: the agent or shell is found or made there, so
+        // zterm shows it too (a desktop-only agent would not be in zterm).
+        if self.zterm_mirror() {
+            let cwd = self
+                .focused_pane()
+                .and_then(|id| self.panes.get(&id))
+                .map(|pane| self.live_cwd(pane, cx))
+                .unwrap_or_else(|| self.root());
+            self.zterm_swap_agent_terminal(cwd, window, cx);
+            return;
+        }
         let Some(space) = self.space() else {
             return;
         };
@@ -464,7 +475,7 @@ impl Workspace {
 
 /// `dir` as `/proc` spells it (symlinks resolved), so a shell's folder and an
 /// agent's compare equal; as given when it can't be resolved.
-fn same_dir(dir: &Path) -> PathBuf {
+pub(super) fn same_dir(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 

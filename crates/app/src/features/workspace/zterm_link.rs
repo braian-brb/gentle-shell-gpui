@@ -1082,7 +1082,7 @@ impl Workspace {
     /// A new tab in `space` of the host, in this workspace's folder.
     fn zterm_new_tab(&mut self, space: u64) {
         let cwd = self.root().display().to_string();
-        self.zterm_link.create_tab(Some(space), &cwd);
+        self.zterm_link.create_tab(Some(space), &cwd, None);
         self.zterm_link.refresh_now();
     }
 
@@ -1105,6 +1105,17 @@ impl Workspace {
 
     /// The space Alt+C asked for, once listed: shown, and its pane opened.
     fn zterm_open_awaited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((space, known)) = self.zterm_link.awaiting_tab.as_ref()
+            && let Some(row) = self
+                .zterm_link
+                .rows()
+                .iter()
+                .find(|row| row.space == *space && !known.contains(&row.id))
+                .cloned()
+        {
+            self.zterm_link.awaiting_tab = None;
+            self.open_zterm_pane(&row, window, cx);
+        }
         let Some(known) = self.zterm_link.awaiting_space.as_ref() else {
             return;
         };
@@ -1190,4 +1201,70 @@ fn rail_agent(row: &PaneInfo) -> sidebars::RailAgent {
         _ => St::Idle,
     };
     sidebars::RailAgent { who, st }
+}
+
+impl Workspace {
+    /// zanagsu: Alt+A with the sidebar mirroring zterm. The agent or shell
+    /// lives in zterm, so both sides show it: from a shell, an agent of the
+    /// shown space in the shell's folder, else a new tab there running the
+    /// profile's agent (Claude Code with `alt_a_model`/`alt_a_effort`); from
+    /// an agent, a shell of the space in its folder, else any of its shells,
+    /// else a new one. `cwd`: the folder when the focused tab is not one of
+    /// zterm's panes.
+    pub(super) fn zterm_swap_agent_terminal(
+        &mut self,
+        cwd: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self.zterm_link.current_space() else {
+            return;
+        };
+        let focused = self.zterm_focused_row();
+        let (want_agent, cwd) = match &focused {
+            Some(row) => (row.agent.is_none(), PathBuf::from(&row.cwd)),
+            None => (true, cwd),
+        };
+        let dir = super::zterm_keys::same_dir(&cwd);
+        let rows: Vec<&PaneInfo> = self
+            .zterm_link
+            .rows()
+            .iter()
+            .filter(|row| row.space == space && row.agent.is_some() == want_agent)
+            .filter(|row| focused.as_ref().is_none_or(|f| f.id != row.id))
+            .collect();
+        let pick = rows
+            .iter()
+            .find(|row| super::zterm_keys::same_dir(Path::new(&row.cwd)) == dir)
+            .or_else(|| if want_agent { None } else { rows.first() })
+            .map(|row| (*row).clone());
+        if let Some(row) = pick {
+            self.open_zterm_pane(&row, window, cx);
+            return;
+        }
+        let run = want_agent.then(alt_a_command);
+        let known = self.zterm_link.rows().iter().map(|row| row.id).collect();
+        self.zterm_link.awaiting_tab = Some((space, known));
+        let cwd = if cwd.is_dir() { cwd } else { self.root() };
+        self.zterm_link
+            .create_tab(Some(space), &cwd.display().to_string(), run.as_deref());
+        self.zterm_link.refresh_now();
+        cx.notify();
+    }
+}
+
+/// What a new Alt+A agent runs in zterm: Claude Code with the profile's
+/// model and effort, or gs when the profile's Alt+A agent is Pi.
+fn alt_a_command() -> String {
+    let Some(agent) = app_profile::active().alt_a.agent() else {
+        return "gs".to_string();
+    };
+    let mut cmd = "claude".to_string();
+    if let Some(model) = agent.model {
+        cmd.push_str(&format!(" --model {model}"));
+    }
+    if let Some(effort) = agent.effort {
+        cmd.push_str(&format!(" --effort {effort}"));
+    }
+    cmd
 }

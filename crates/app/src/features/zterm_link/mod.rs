@@ -114,6 +114,9 @@ pub struct Link {
     /// zanagsu: Alt+C asked the host for a space; the spaces there were then.
     /// The first read with one more opens its pane here.
     pub awaiting_space: Option<std::collections::HashSet<u64>>,
+    /// zanagsu: Alt+A asked the host for a tab in this space; the panes
+    /// there were then. The first read with a new pane in it opens it here.
+    pub awaiting_tab: Option<(u64, std::collections::HashSet<u64>)>,
     /// The first read already chose the space to open.
     seeded: bool,
     rx: Option<Receiver<Msg>>,
@@ -396,14 +399,16 @@ impl Link {
         Some(self.host.as_ref()?.attach_command(pane))
     }
 
-    /// A new tab in `space` (when named) working in `cwd`, off the UI thread.
-    pub fn create_tab(&self, space: Option<u64>, cwd: &str) {
+    /// A new tab in `space` (when named) working in `cwd`, running `run`
+    /// instead of the shell when given, off the UI thread.
+    pub fn create_tab(&self, space: Option<u64>, cwd: &str, run: Option<&str>) {
         let Some(host) = self.host.clone() else {
             return;
         };
         let cwd = cwd.to_string();
+        let run = run.map(str::to_string);
         std::thread::spawn(move || {
-            let _ = host.create_tab(space, &cwd);
+            let _ = host.create_tab(space, &cwd, run.as_deref());
         });
     }
 

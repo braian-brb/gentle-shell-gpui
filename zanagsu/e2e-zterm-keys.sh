@@ -29,6 +29,11 @@ mkdir -p "$XDG_RUNTIME_DIR/zterm" "$ZTERM_STATE_DIR" "$tmp/config/zterm" \
     "$tmp/config/gentle-shell-gpui" "$tmp/data" "$tmp/shots" "$tmp/w1" "$tmp/w2" "$tmp/w3"
 chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
 : >"$ZTERM_CONFIG"
+# Alt+A runs `claude` in zterm: a stand-in that prints its arguments and waits.
+mkdir -p "$tmp/bin"
+printf '#!/bin/sh\necho "FAKE-CLAUDE $*"\nexec sleep 600\n' >"$tmp/bin/claude"
+chmod +x "$tmp/bin/claude"
+export PATH="$tmp/bin:$PATH"
 # Past the welcome screen, straight to the workspace.
 echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
 cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOF
@@ -159,4 +164,18 @@ got=$(typed_in E2E-TRES)
 [ "$got" = "$p3" ] || fail "after Alt+Q typed in pane $got, wanted space 3's pane $p3"
 shot 4-alt-q
 
-echo "OK: Alt+U, Alt+W, Alt+2, Alt+Shift+W and Alt+Q act on zterm and keep focus on its pane"
+echo "== 5. Alt+A from space 3's shell opens the agent in zterm, in that space and folder"
+s3=$(space_of "$p3")
+key -M alt a -m alt
+until_is 2 tabs_of "$s3" || fail "Alt+A: zterm space $s3 still has $(tabs_of "$s3") tab(s), no agent pane"
+pa=$(z ls | jq -r --argjson s "$s3" --argjson p "$p3" 'select(.space == $s and .pane != $p) | .pane' | head -n1)
+n=0
+until z read "$pa" 2>/dev/null | grep -q "FAKE-CLAUDE --model claude-opus-5-5 --effort medium"; do
+    n=$((n + 1)); [ $n -gt 60 ] && fail "pane $pa does not run claude --model claude-opus-5-5 --effort medium"
+    sleep 0.1
+done
+[ "$(z ls | jq -r --argjson p "$pa" 'select(.pane == $p) | .cwd')" = "$tmp/w3" ] || fail "agent pane $pa not in $tmp/w3"
+sleep 1.5
+shot 5-alt-a
+
+echo "OK: Alt+U, Alt+W, Alt+2, Alt+Shift+W, Alt+Q and Alt+A act on zterm and keep focus on its pane"

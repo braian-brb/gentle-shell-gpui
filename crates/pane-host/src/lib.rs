@@ -127,7 +127,8 @@ pub trait PaneHost: Send + Sync {
     fn attach_command(&self, pane: u64) -> Vec<String>;
 
     /// A new tab, in `space` when named, working in `cwd`.
-    fn create_tab(&self, _space: Option<u64>, _cwd: &str) -> Result<()> {
+    /// `run`: the command the new pane runs instead of the shell.
+    fn create_tab(&self, _space: Option<u64>, _cwd: &str, _run: Option<&str>) -> Result<()> {
         Err(unsupported(self.kind(), "creating a tab"))
     }
 

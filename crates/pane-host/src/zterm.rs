@@ -215,7 +215,7 @@ impl PaneHost for ZtermHost {
         self.argv(&["pane-attach", pane.as_str()])
     }
 
-    fn create_tab(&self, space: Option<u64>, cwd: &str) -> Result<()> {
+    fn create_tab(&self, space: Option<u64>, cwd: &str, run: Option<&str>) -> Result<()> {
         let mut args = vec!["tab".to_string(), "new".to_string()];
         if let Some(space) = space {
             args.push("--space".to_string());
@@ -223,6 +223,10 @@ impl PaneHost for ZtermHost {
         }
         args.push("--cwd".to_string());
         args.push(cwd.to_string());
+        if let Some(run) = run {
+            args.push("--run".to_string());
+            args.push(run.to_string());
+        }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         self.output(&args).map(|_| ())
     }
