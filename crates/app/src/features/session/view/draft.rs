@@ -305,8 +305,11 @@ impl SessionView {
         // The pane's box only replaces a composer this side has not changed
         // since the last time the two agreed: the person's own text is never
         // overwritten or wiped by a read.
-        let untouched =
-            composer.is_empty() || self.draft.known.as_deref() == Some(composer.as_str());
+        // A share that just started (nothing seen yet) takes a box that holds
+        // text: what was written in zterm wins over a stale composer.
+        let untouched = composer.is_empty()
+            || self.draft.known.as_deref() == Some(composer.as_str())
+            || (self.draft.known.is_none() && !text.is_empty());
         self.draft.known = Some(text.clone());
         // A box holding a long paste shows its token, not its text.
         if untouched && composer != text && !text.starts_with(PASTE_TOKEN) {
@@ -324,6 +327,12 @@ impl SessionView {
             // No box on screen (a dialog, the welcome): nothing to take.
             return;
         };
+        // The box still shows the prompt just sent (the bridge has not pressed
+        // Enter yet): that is no draft to take. The push is tried again later.
+        if self.draft.sent.as_deref().is_some_and(|sent| sent.trim() == text.trim()) {
+            self.draft.typed_at = Some(Instant::now());
+            return;
+        }
         if self.draft.known.as_deref() == Some(text.as_str()) {
             return;
         }
