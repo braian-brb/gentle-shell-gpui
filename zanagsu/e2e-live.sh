@@ -104,7 +104,7 @@ while [ $n -lt 1200 ]; do
     [ -z "${FRAMES:-}" ] || { mkdir -p "$tmp/frames"; printf '%s\n' "$scr" >"$tmp/frames/$n-$t.txt"; }
     if [ -z "$t_pane" ] && printf '%s\n' "$scr" | grep -q 'LIVE-1:'; then
         t_pane=$t
-        sleep 0.6; shot 1-live-streaming
+        sleep 0.4; shot 1a-live-0.4s; sleep 1; shot 1b-live-1.5s; sleep 1.5; shot 1c-live-3s
     fi
     if [ -n "$t_pane" ] && printf '%s\n' "$scr" | grep -q 'LIVE-60:' && printf '%s\n' "$scr" | grep -q 'waiting for input'; then t_idle=$t; break; fi
     sleep 0.1
@@ -116,9 +116,9 @@ sleep 12 # the real records land (6-11 s late); then the live block must be gone
 shot 2-after-record
 
 # The bridge's own log: wall-clock ms, event, chars, first 40 chars.
-grep -a 'text_end' "$tmp/trace.log" | grep -a 'LIVE-' | head -n 3 | sed 's/^/   trace| /'
-t_bridge=$(grep -a ' text_end ' "$tmp/trace.log" | grep -a 'LIVE-' | head -n1 | cut -d' ' -f1)
-[ -n "$t_bridge" ] || fail "the bridge never emitted live text (trace has no text_end with LIVE-)"
+grep -a ' message_update ' "$tmp/trace.log" | grep -a 'LIVE-' | head -n 3 | sed 's/^/   trace| /'
+t_bridge=$(grep -a ' message_update ' "$tmp/trace.log" | grep -a 'LIVE-' | head -n1 | cut -d' ' -f1)
+[ -n "$t_bridge" ] || fail "the bridge never emitted live text (trace has no live message_update with LIVE-)"
 delta=$((t_bridge - t_pane))
 echo "   pane -> bridge: $delta ms (limit $MAX_MS)"
 [ "$delta" -le "$MAX_MS" ] || fail "text reached the desktop bridge $delta ms after the pane (> $MAX_MS)"
@@ -135,4 +135,11 @@ after=$(sed -n "$((final + 1)),\$p" "$tmp/trace.log" | grep -ac 'LIVE-' || true)
 [ "$after" = 0 ] || fail "$after events with the answer after its record replaced the live block"
 chars=$(sed -n "${final}p" "$tmp/trace.log" | sed 's/.* chars=\([0-9]*\) .*/\1/')
 echo "   final answer: $chars chars"
+# The desktop itself: the chat area under the "Working…" row, in the shot taken
+# while the answer streamed (1b, 1.5 s after the pane showed it), must have
+# text pixels (mean of a thresholded crop); the shot after the record has lots.
+ink() { magick "$tmp/shots/$1.png" -crop 1090x520+50+260 -colorspace Gray -threshold 30% -format '%[fx:mean]' info: 2>/dev/null || echo 0; }
+live_ink=$(ink 1b-live-1.5s); end_ink=$(ink 2-after-record)
+echo "   desktop ink under Working... at 1.5 s: $live_ink (after the record: $end_ink)"
+awk -v a="$live_ink" -v b="$end_ink" 'BEGIN { exit !(a >= b / 4) }' || fail "the bridge emitted the live text but the desktop drew none of it (crates/app view.rs skips the text of a streaming message: 'Block::Text(_) if *streaming')"
 echo "OK: live text reached the bridge $delta ms after the pane (limit $MAX_MS), once, with its record replacing it"
