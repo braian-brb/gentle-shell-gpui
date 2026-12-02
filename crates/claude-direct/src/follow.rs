@@ -2362,10 +2362,16 @@ fn trace_event(record: &Value) {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
+    let ended: String = record["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     let text = record["assistantMessageEvent"]["content"]
         .as_str()
-        .or_else(|| record["content"].as_str())
-        .unwrap_or("");
+        .unwrap_or(ended.as_str());
     let _ = writeln!(
         file,
         "{ms} {} chars={} {}",
