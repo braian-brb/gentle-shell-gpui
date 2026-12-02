@@ -296,6 +296,31 @@ pub fn agent_figures(tokens: Option<u64>, cost: Option<f64>, elapsed: Option<&st
     .join(" · ")
 }
 
+/// zanagsu: a thread item as the transcript's [`Item`], for the Agents
+/// window's Chat tab: an answer or thought as an assistant message of that
+/// one block (an empty thought shows nothing), a tool step as
+/// [`tool_item`], a note as an info notice; anything else shows nothing.
+///
+/// [`Item`]: crate::transcript::Item
+pub fn transcript_item(item: &ThreadItem) -> crate::transcript::Item {
+    use crate::transcript::{Block, Item, NoticeLevel};
+    let message = |blocks| Item::Assistant {
+        blocks,
+        streaming: false,
+        error: None,
+    };
+    match item {
+        ThreadItem::Text { text } => message(vec![Block::Text(text.clone())]),
+        ThreadItem::Thinking { text } => message(vec![Block::Thinking(text.clone())]),
+        ThreadItem::Note { text } => Item::Notice {
+            level: NoticeLevel::Info,
+            text: text.clone(),
+        },
+        ThreadItem::Tool { .. } => tool_item(item).unwrap_or_else(|| message(Vec::new())),
+        ThreadItem::Other => message(Vec::new()),
+    }
+}
+
 /// zanagsu: a thread's tool step as the transcript's [`Item::Tool`], so the
 /// Agents window's Chat tab draws it with the session's own step cards.
 /// Claude Code's tool names (`Bash`, `Read`, …) and its `file_path` take
@@ -323,11 +348,17 @@ pub fn tool_item(item: &ThreadItem) -> Option<crate::transcript::Item> {
         "Grep" => "grep",
         "Glob" => "find",
         "LS" => "ls",
+        "WebFetch" => "web_fetch",
+        "WebSearch" => "web_search",
         other => other,
     }
     .to_string();
-    let mut args = serde_json::from_str::<serde_json::Value>(args)
-        .unwrap_or_else(|_| serde_json::Value::String(args.clone()));
+    // A long call's arguments can arrive cut short: close the string and
+    // object they stop in, so its command or path still reads.
+    let mut args = ["", "\"}", "}"]
+        .iter()
+        .find_map(|end| serde_json::from_str::<serde_json::Value>(&format!("{args}{end}")).ok())
+        .unwrap_or_else(|| serde_json::Value::String(args.clone()));
     if let Some(map) = args.as_object_mut()
         && !map.contains_key("path")
         && let Some(path) = map.get("file_path").cloned()

@@ -331,19 +331,24 @@ may be using.
 
 15. **A helper's thread as a chat** — the Agents window gets a **Chat** tab
    (Agents · Chat · Activity · Jobs) that draws the selected helper's thread
-   with the transcript's own pieces: the prompt it got as your bubble (the
-   widget's `prompt`, else the args of the transcript tool call whose id is
-   the helper's), answers as Markdown, thoughts folded to "Thought" and tool
-   steps as the session's step cards (`activity::tool_item` maps a thread
-   tool to `transcript::Item::Tool`, Claude Code's `Bash`/`Read`/`file_path`
-   to pi's names). Clicking a helper (a row of the list, the docked panel,
+   as a read-only session chat, through the transcript's own row code: the
+   prompt it got as your bubble (the widget's `prompt`, else the args of the
+   transcript tool call whose id is the helper's), then the thread mapped to
+   transcript items (`activity::transcript_item`; `tool_item` maps Claude
+   Code's `Bash`/`Read`/`file_path`/`WebFetch` to pi's names and closes cut
+   JSON args) and drawn by `render_chat_rows`: answers as Markdown, empty
+   thoughts hidden, runs of finished steps folded to the same summary line
+   ("Read 3 files · Ran 2 commands", `run_line` takes the items and their
+   base index) and the same centred column (`row_frame`, `card_gap`, shared
+   with `render_row`). `tools::summarize` falls back to a call's
+   `description` or first text argument when it has no known subject. Clicking a helper (a row of the list, the docked panel,
    the right sidebar's counter, a `subagent_run` line) opens it on Chat
    scrolled to its last message, and it stays at the end as the thread grows
    unless you scrolled up; the docked panel's thread is a chat too. Activity
    and Jobs are unchanged. Files: `core/src/activity.rs` (`tool_item`),
-   `session/view.rs` (`CHAT_BASE`, `render_chat_prompt/thinking/tool`, the
-   `subagent_run` click), `session/agents.rs` (the tab, `follow_chat`,
-   `stick_chat`, `helper_prompt`, `render_thread`'s chat mode),
+   `tools.rs`, `session/view.rs` (`CHAT_BASE`, `render_chat_rows`,
+   `run_line`, `row_frame`, the `subagent_run` click), `session/agents.rs` (the tab, `follow_chat`,
+   `stick_chat`, `helper_prompt`, `render_thread_chat`, `thread_text`),
    `session/agents_dock.rs`.
 
 Upstream's lists get the hooks at their end (the action chain in

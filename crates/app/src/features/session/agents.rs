@@ -1763,13 +1763,121 @@ impl SessionView {
             .retain(|&(_, block), _| block != THREAD_BLOCK);
     }
 
+    /// The answer text at thread position `ix`, read like the transcript's
+    /// ([`Self::markdown_view`]) in a state kept while the thread updates.
+    fn thread_text(
+        &self,
+        ix: usize,
+        text: &str,
+        env: &DiagramEnv,
+        jobs: &mut Vec<crate::features::files::MermaidJob>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = (ix, 0);
+        let (shown, drawn) = shown_markdown(&self.diagrams, env, text, jobs);
+        let state = {
+            let mut cache = self.agents_panel.thread_markdown.borrow_mut();
+            ensure_markdown_block(&mut cache.blocks, key, (&shown, drawn), cx);
+            sync_markdown_block(&mut cache.blocks, key, (&shown, drawn), cx);
+            cache.blocks[&key].0.clone()
+        };
+        div()
+            .text_size(rems(14. / 16.))
+            .text_color(ui::fg())
+            .child(self.markdown_view(
+                &state,
+                text,
+                ("thread-mermaid-install", key.0),
+                (key.0, THREAD_BLOCK),
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// zanagsu: a helper's thread as a session's chat (the window's Chat
+    /// tab, the docked panel), read only: the prompt it got (`prompt`, if
+    /// known) as your bubble, then its items as the transcript's own rows
+    /// ([`Self::render_chat_rows`]: answers as Markdown, thoughts folded,
+    /// runs of finished steps folded to one summary line), kept at its end.
+    fn render_thread_chat(
+        &self,
+        id: &str,
+        thread: &Thread,
+        truncated: bool,
+        prompt: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let first = thread.dropped as usize;
+        if self.agents_panel.thread_markdown.borrow().id != id {
+            self.reset_thread_markdown(id);
+        }
+        let window = first..first + thread.items.len();
+        self.agents_panel
+            .thread_markdown
+            .borrow_mut()
+            .blocks
+            .retain(|(ix, _), _| window.contains(ix));
+        let sig = first
+            + thread.items.len()
+            + thread.items.last().map_or(0, |item| match item {
+                ThreadItem::Text { text }
+                | ThreadItem::Thinking { text }
+                | ThreadItem::Note { text } => text.len(),
+                ThreadItem::Tool { output, running, .. } => {
+                    output.as_ref().map_or(0, String::len) + usize::from(*running)
+                }
+                ThreadItem::Other => 0,
+            });
+        self.agents_panel.stick_chat(sig);
+        // Item 0 is the prompt (an item that shows nothing while unknown),
+        // so the thread's items keep their indices, and folds, as it comes.
+        let mut items = Vec::with_capacity(thread.items.len() + 1);
+        items.push(match prompt {
+            Some(prompt) => gentle_core::transcript::Item::User {
+                text: prompt.to_string(),
+                images: Vec::new(),
+            },
+            None => gentle_core::activity::transcript_item(&ThreadItem::Other),
+        });
+        items.extend(thread.items.iter().map(gentle_core::activity::transcript_item));
+        let env = DiagramEnv::read(cx);
+        let mut jobs = Vec::new();
+        let rows = self.render_chat_rows(
+            &items,
+            super::view::CHAT_BASE + first,
+            true,
+            &mut |i, text, cx| self.thread_text(first + i - 1, text, &env, &mut jobs, cx),
+            cx,
+        );
+        self.draw_diagrams(jobs, cx);
+        let earlier = (thread.dropped > 0 || truncated).then(|| {
+            let text = if thread.dropped > 0 {
+                format!("… {} earlier items dropped", thread.dropped)
+            } else {
+                "… earlier items not shown".to_string()
+            };
+            h_flex()
+                .justify_center()
+                .pt_2()
+                .text_xs()
+                .text_color(ui::faint())
+                .child(text)
+        });
+        v_flex()
+            .debug_selector(|| "agent-thread".into())
+            .w_full()
+            .pb_6()
+            .children(earlier)
+            .children(rows)
+            .into_any_element()
+    }
+
     /// A helper's thread, from the widget or `get_subagent_thread`.
     /// `truncated`: the store holds older items than the window carries.
     /// Its answers read like the transcript's ([`Self::markdown_view`]), each
     /// in a state kept while the thread updates.
-    /// zanagsu: `chat` (the prompt it got, if known) draws it as a chat:
-    /// the prompt as your bubble, thoughts folded and tools as the
-    /// transcript's step cards, kept scrolled to its end.
+    /// zanagsu: `chat` (the prompt it got, if known) draws it as a chat
+    /// ([`Self::render_thread_chat`]).
     fn render_thread(
         &self,
         id: &str,
@@ -1778,6 +1886,9 @@ impl SessionView {
         chat: Option<Option<&str>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(prompt) = chat {
+            return self.render_thread_chat(id, thread, truncated, prompt, cx);
+        }
         let id = id.to_string();
         let first = thread.dropped as usize;
         if self.agents_panel.thread_markdown.borrow().id != id {
@@ -1795,23 +1906,6 @@ impl SessionView {
             .debug_selector(|| "agent-thread".into())
             .gap_2()
             .px_1();
-        if let Some(prompt) = chat {
-            let sig = first
-                + thread.items.len()
-                + thread.items.last().map_or(0, |item| match item {
-                    ThreadItem::Text { text }
-                    | ThreadItem::Thinking { text }
-                    | ThreadItem::Note { text } => text.len(),
-                    ThreadItem::Tool { output, running, .. } => {
-                        output.as_ref().map_or(0, String::len) + usize::from(*running)
-                    }
-                    ThreadItem::Other => 0,
-                });
-            self.agents_panel.stick_chat(sig);
-            column = column
-                .gap_3()
-                .when_some(prompt, |d, prompt| d.child(self.render_chat_prompt(prompt, cx)));
-        }
         if thread.dropped > 0 || truncated {
             let text = if thread.dropped > 0 {
                 format!("… {} earlier items dropped", thread.dropped)
@@ -1824,37 +1918,10 @@ impl SessionView {
             column =
                 column.child(match item {
                     ThreadItem::Text { text } => {
-                        let key = (first + ix, 0);
-                        let (shown, drawn) = shown_markdown(&self.diagrams, &env, text, &mut jobs);
-                        let state = {
-                            let mut cache = self.agents_panel.thread_markdown.borrow_mut();
-                            ensure_markdown_block(&mut cache.blocks, key, (&shown, drawn), cx);
-                            sync_markdown_block(&mut cache.blocks, key, (&shown, drawn), cx);
-                            cache.blocks[&key].0.clone()
-                        };
-                        div()
-                            .text_size(rems(14. / 16.))
-                            .text_color(ui::fg())
-                            .child(self.markdown_view(
-                                &state,
-                                text,
-                                ("thread-mermaid-install", key.0),
-                                (key.0, THREAD_BLOCK),
-                                cx,
-                            ))
-                            .into_any_element()
-                    }
-                    ThreadItem::Thinking { text } if chat.is_some() => {
-                        self.render_chat_thinking(first + ix, text, cx)
+                        self.thread_text(first + ix, text, &env, &mut jobs, cx)
                     }
                     ThreadItem::Thinking { text } => {
                         thought_text(text.trim().to_string().into()).into_any_element()
-                    }
-                    ThreadItem::Tool { .. } if chat.is_some() => {
-                        match gentle_core::activity::tool_item(item) {
-                            Some(item) => self.render_chat_tool(first + ix, &item, cx),
-                            None => div().into_any_element(),
-                        }
                     }
                     ThreadItem::Note { text } => div()
                         .text_xs()

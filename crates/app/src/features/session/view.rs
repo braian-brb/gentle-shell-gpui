@@ -72,10 +72,10 @@ const THINKING: usize = 2;
 const STEP: usize = 3;
 
 /// zanagsu: the first item index of the Agents window's Chat thread (its
-/// prompt takes the one before): far past any transcript's items.
+/// prompt, then its items): far past any transcript's items.
 pub(super) const CHAT_BASE: usize = 1 << 40;
 /// The smallest fold key a Chat thread item takes.
-pub(super) const CHAT_KEYS: usize = (CHAT_BASE - 1) << 16;
+pub(super) const CHAT_KEYS: usize = CHAT_BASE << 16;
 
 fn fold_key(ix: usize, sub: usize, slot: usize) -> usize {
     (ix << 16) | (sub << 2) | slot
@@ -1483,47 +1483,6 @@ impl SessionView {
             })
     }
 
-    // zanagsu: the Agents window's Chat tab draws a helper's thread with
-    // the transcript's own pieces. Its items take indices from `CHAT_BASE`
-    // up, so their fold keys never meet a transcript item's (whose list,
-    // row caches and live spans know no such index).
-
-    /// The prompt a helper got, as the bubble of a message you sent.
-    pub(super) fn render_chat_prompt(&self, text: &str, cx: &mut Context<Self>) -> AnyElement {
-        let ix = CHAT_BASE - 1;
-        let shown = BubbleText::new(text);
-        let key = fold_key(ix, 0, OUTPUT);
-        let open = self.expanded.contains(&key);
-        let toggle = self.bubble_toggle(&shown, key, open, cx);
-        user_bubble(ix, &shown, Vec::new(), open, toggle, None, &self.bubble_images, None)
-            .into_any_element()
-    }
-
-    /// A helper's thought at thread position `ix`, folded to "Thought".
-    pub(super) fn render_chat_thinking(
-        &self,
-        ix: usize,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.render_thinking(CHAT_BASE + ix, 0, text, false, cx)
-            .into_any_element()
-    }
-
-    /// A helper's tool step at thread position `ix` as the session's step
-    /// card (its quiet line, a click unfolds it).
-    pub(super) fn render_chat_tool(
-        &self,
-        ix: usize,
-        item: &Item,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        match card_spec(item) {
-            Some(spec) => self.render_card(CHAT_BASE + ix, item, &spec, None, cx),
-            None => div().into_any_element(),
-        }
-    }
-
     /// An extension command's `notify` output as one card: the command as
     /// typed, then each notice in order, warnings and errors tinted.
     fn render_command_output(
@@ -2220,8 +2179,16 @@ impl SessionView {
     /// `start`, a quiet step line itself: per kind of step its icon (toned
     /// like the steps') and a count in words, then the run's total time
     /// and a chevron (up when `open`). A click folds or unfolds the run.
-    fn run_line(&self, start: usize, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let items = &self.transcript.items;
+    /// zanagsu: `items` and `base` (the index of `items[0]`) let the
+    /// Agents window's Chat draw its runs with this same line.
+    fn run_line(
+        &self,
+        items: &[Item],
+        base: usize,
+        start: usize,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let run = steps::step_run(items, start).unwrap_or(start..start + 1);
         let took: Duration = (run.clone())
             .filter_map(|ix| match &items[ix] {
@@ -2229,7 +2196,7 @@ impl SessionView {
                     status,
                     duration_ms,
                     ..
-                } => self.tool_duration(ix, *status, *duration_ms),
+                } => self.tool_duration(base + ix, *status, *duration_ms),
                 _ => None,
             })
             .sum();
@@ -2248,7 +2215,7 @@ impl SessionView {
                     .into_any_element()])
             });
         h_flex()
-            .id(("run", start))
+            .id(("run", base + start))
             .w_full()
             .px_3()
             .py_2()
@@ -2257,7 +2224,13 @@ impl SessionView {
             .cursor_pointer()
             .rounded_lg()
             .hover(|s| s.bg(ui::surface_hover()))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(start, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if base == 0 {
+                    this.toggle_group(start, cx)
+                } else {
+                    this.toggle(group_key(base + start), cx)
+                }
+            }))
             .child(
                 h_flex()
                     .flex_1()
@@ -2330,12 +2303,14 @@ impl SessionView {
                     return div().into_any_element();
                 }
                 let element = match group {
-                    Some(GroupRow::Summary) => self.run_line(i, false, cx).into_any_element(),
+                    Some(GroupRow::Summary) => self
+                        .run_line(&self.transcript.items, 0, i, false, cx)
+                        .into_any_element(),
                     // Unfolded: the summary line above the first step.
                     Some(GroupRow::Open) => v_flex()
                         .w_full()
                         .when(!self.step_collapsed(i, item), |d| d.gap(rems(8. / 16.)))
-                        .child(self.run_line(i, true, cx))
+                        .child(self.run_line(&self.transcript.items, 0, i, true, cx))
                         .child(self.render_item(i, item, narrow, cx))
                         .into_any_element(),
                     _ => self.render_item(i, item, narrow, cx),
@@ -2395,37 +2370,154 @@ impl SessionView {
             if follows_step(&self.transcript.items, i));
         let card_gap = match row {
             Row::Item(i) if tight => {
-                let items = &self.transcript.items;
-                let open = |ix: usize| !self.step_collapsed(ix, &items[ix]);
-                // A run's summary line is a quiet line: the row starts with
-                // it, and a folded run ends with it.
-                let group = |ix: usize| self.list.group(ix);
-                let card_top = group(i).is_none() && open(i);
-                let card_bottom = |ix: usize| {
-                    !matches!(group(ix), Some(GroupRow::Summary | GroupRow::Hidden)) && open(ix)
-                };
-                let previous = items[..i].iter().rposition(assistant_visible);
-                card_top || previous.is_some_and(card_bottom)
+                self.card_gap(&self.transcript.items, 0, i, |ix| self.list.group(ix))
             }
             _ => false,
         };
-        h_flex()
-            .w_full()
-            .justify_center()
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .max_w(rems(760. / 16.))
-                    .when(crate::features::app_profile::flat(), |d| d.max_w_full()) // zanagsu: flat frame
-                    .map(|d| if narrow { d.px_3() } else { d.px_6() })
-                    // The column's top padding before each row.
-                    .when(!tight, |d| d.pt(rems(24. / 16.)))
-                    .when(card_gap, |d| d.pt(rems(8. / 16.)))
-                    .child(content),
-            )
-            .into_any_element()
+        row_frame(narrow, tight, card_gap, content)
     }
+
+    /// Whether step row `i` of `items` (whose first item has index `base`),
+    /// right after another step row, keeps a small gap: an open step is a
+    /// card, and two cards never touch. A run's summary line is a quiet
+    /// line: the row starts with it, and a folded run ends with it.
+    fn card_gap(
+        &self,
+        items: &[Item],
+        base: usize,
+        i: usize,
+        group: impl Fn(usize) -> Option<GroupRow>,
+    ) -> bool {
+        let open = |ix: usize| !self.step_collapsed(base + ix, &items[ix]);
+        let card_top = group(i).is_none() && open(i);
+        let card_bottom = |ix: usize| {
+            !matches!(group(ix), Some(GroupRow::Summary | GroupRow::Hidden)) && open(ix)
+        };
+        let previous = items[..i].iter().rposition(assistant_visible);
+        card_top || previous.is_some_and(card_bottom)
+    }
+
+    /// zanagsu: `items` (a helper's thread, the Agents window's Chat tab)
+    /// as the transcript's rows, read only: the same bubble, answers, folded
+    /// thoughts, step cards and runs of finished steps folded to their
+    /// summary line ("Read 3 files · Ran 2 commands"), in the same centred
+    /// column. Item `i` takes index `base + i` (past any transcript item,
+    /// see [`CHAT_BASE`]) for its folds. `text` draws the answer text of
+    /// item `i` (its Markdown state lives with the thread).
+    pub(super) fn render_chat_rows(
+        &self,
+        items: &[Item],
+        base: usize,
+        narrow: bool,
+        text: &mut dyn FnMut(usize, &str, &mut Context<Self>) -> AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let group = |i: usize| {
+            let run = steps::step_run(items, i)?;
+            let open = self.expanded.contains(&group_key(base + run.start));
+            match (i == run.start, open) {
+                (true, false) => Some(GroupRow::Summary),
+                (true, true) => Some(GroupRow::Open),
+                (false, false) => Some(GroupRow::Hidden),
+                (false, true) => None,
+            }
+        };
+        let mut rows = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let ix = base + i;
+            let row = group(i);
+            if row == Some(GroupRow::Hidden) || !assistant_visible(item) {
+                continue;
+            }
+            let content = match row {
+                Some(GroupRow::Summary) => {
+                    self.run_line(items, base, i, false, cx).into_any_element()
+                }
+                Some(GroupRow::Open) => v_flex()
+                    .w_full()
+                    .when(!self.step_collapsed(ix, item), |d| d.gap(rems(8. / 16.)))
+                    .child(self.run_line(items, base, i, true, cx))
+                    .child(self.render_chat_item(ix, i, item, narrow, text, cx))
+                    .into_any_element(),
+                _ => self.render_chat_item(ix, i, item, narrow, text, cx),
+            };
+            let tight = follows_step(items, i);
+            let card_gap = tight && self.card_gap(items, base, i, group);
+            rows.push(row_frame(narrow, tight, card_gap, content));
+        }
+        rows
+    }
+
+    /// One item of [`Self::render_chat_rows`]: what you sent as your bubble
+    /// (no message actions: the chat is read only), an answer as its text
+    /// and folded thoughts, anything else as the transcript draws it.
+    fn render_chat_item(
+        &self,
+        ix: usize,
+        i: usize,
+        item: &Item,
+        narrow: bool,
+        text: &mut dyn FnMut(usize, &str, &mut Context<Self>) -> AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match item {
+            Item::User { text, .. } => {
+                let shown = BubbleText::new(text);
+                let key = fold_key(ix, 0, OUTPUT);
+                let open = self.expanded.contains(&key);
+                let toggle = self.bubble_toggle(&shown, key, open, cx);
+                user_bubble(ix, &shown, Vec::new(), open, toggle, None, &self.bubble_images, None)
+                    .into_any_element()
+            }
+            Item::Assistant { blocks, .. } => {
+                let mut column = v_flex().w_full().gap_3();
+                let mut after_thought = false;
+                for (block_ix, block) in blocks.iter().enumerate() {
+                    match block {
+                        Block::Text(body) if !body.trim().is_empty() => {
+                            column = column.child(
+                                div()
+                                    .when(std::mem::take(&mut after_thought), |d| {
+                                        d.pt(rems(8. / 16.))
+                                    })
+                                    .child(text(i, body, cx)),
+                            );
+                        }
+                        Block::Thinking(body) if !body.trim().is_empty() => {
+                            after_thought = true;
+                            column =
+                                column.child(self.render_thinking(ix, block_ix, body, false, cx));
+                        }
+                        _ => {}
+                    }
+                }
+                column.into_any_element()
+            }
+            _ => self.render_item(ix, item, narrow, cx),
+        }
+    }
+}
+
+/// A transcript row's frame: the centred reading column, with the top
+/// padding before each row (`tight`: none, it follows a step row; with
+/// `card_gap`, a small one).
+fn row_frame(narrow: bool, tight: bool, card_gap: bool, content: AnyElement) -> AnyElement {
+    h_flex()
+        .w_full()
+        .justify_center()
+        .child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .max_w(rems(760. / 16.))
+                .when(crate::features::app_profile::flat(), |d| d.max_w_full()) // zanagsu: flat frame
+                .map(|d| if narrow { d.px_3() } else { d.px_6() })
+                // The column's top padding before each row.
+                .when(!tight, |d| d.pt(rems(24. / 16.)))
+                .when(card_gap, |d| d.pt(rems(8. / 16.)))
+                .child(content),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
