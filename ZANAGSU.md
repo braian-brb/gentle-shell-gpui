@@ -243,7 +243,15 @@ instead (`app_profile::PATCHED_BUILD`).
    a `queue-operation` (`enqueue`/`remove`/`dequeue`) is a prompt waiting
    behind the turn, published as Pi's `queue_update` so the session's activity
    line says `N queued` — the prompt's own `user` record arrives when Claude
-   Code really sends it, and nothing is drawn twice. A prompt the desktop
+   Code really sends it, and nothing is drawn twice. Claude Code writes a
+   block to its transcript only once the block is whole (a long answer lands
+   10 s or more after the pane drew it), so while the pane works the bridge
+   reads the pane's screen each tick (`PaneHost::screen`, `zterm read
+   --visible`, ~1 ms) and the last item above the spinner — an answer `● …`
+   or a tool line `▎ …` — goes out as a live text block (`live_item`,
+   `Stream::live`); its record takes that block's place in the same message,
+   and an item the transcript already holds (`settled_head`, the screen's
+   last item when the transcript last grew) is never shown live. A prompt the desktop
    sends while the pane works is typed anyway (Claude Code queues typed input)
    and answered `queued`, never refused.
 

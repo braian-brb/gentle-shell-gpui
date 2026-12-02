@@ -92,6 +92,10 @@ pub struct Follow {
     /// not written whole yet.
     transcript_tail: Tail,
     stream: Stream,
+    /// zanagsu: the head line of the pane's last on-screen item when the
+    /// transcript last grew (or the turn opened): that item is already in the
+    /// chat, so only a newer one is shown live.
+    settled_head: Option<String>,
     /// The conversation as it was when the tab opened, for `get_messages`.
     messages: Vec<Value>,
     busy: bool,
@@ -173,6 +177,7 @@ impl Follow {
             transcript: None,
             transcript_tail: Tail::default(),
             stream: Stream::default(),
+            settled_head: None,
             messages: Vec::new(),
             busy: false,
             pending_model: None,
@@ -231,6 +236,7 @@ impl Follow {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             self.tail(&mut out)?;
+            self.live(&mut out)?;
             self.tick(&mut out)?;
             self.sync_tower();
             // zanagsu: the plan chip follows the usage while the pane is
@@ -797,6 +803,7 @@ impl Follow {
             Some("working") => {
                 if !self.busy {
                     self.busy = true;
+                    self.settle();
                     self.emit(&[json!({"type": "agent_start"})], out)?;
                 }
             }
@@ -883,8 +890,40 @@ impl Follow {
             for record in &records {
                 self.record(record, out)?;
             }
+            if !records.is_empty() {
+                self.settle();
+            }
         }
         self.tail_subagents(out)
+    }
+
+    /// zanagsu: what the pane's screen shows as its last item, remembered as
+    /// already in the chat (the transcript just grew, or the turn opened).
+    fn settle(&mut self) {
+        if let Some(screen) = self.host.screen(self.pane) {
+            self.settled_head = live_item(&screen).map(|(head, _)| head);
+        }
+    }
+
+    /// zanagsu: Claude Code writes a block to its transcript only once the
+    /// block is whole (a long answer lands seconds after the pane showed it).
+    /// While the pane works, the item it is drawing and the transcript has not
+    /// written yet goes out as a live block of the open message, replaced by
+    /// the real one when its record arrives.
+    fn live(&mut self, out: &mut impl Write) -> Result<()> {
+        if !self.busy || self.ask.is_some() || self.stopping.is_some() {
+            return Ok(());
+        }
+        let Some(screen) = self.host.screen(self.pane) else {
+            return Ok(());
+        };
+        let events = match live_item(&screen) {
+            Some((head, text)) if Some(&head) != self.settled_head.as_ref() => {
+                self.stream.live(&text)
+            }
+            _ => self.stream.unlive(),
+        };
+        self.emit(&events, out)
     }
 
     fn record(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
@@ -1895,12 +1934,21 @@ struct Stream {
     tools: HashMap<String, (String, Value)>,
     /// A slash command whose output has not arrived yet.
     command: Option<String>,
+    /// zanagsu: the content index of the live block (the pane's screen, not
+    /// written to the transcript yet) and its text.
+    live: Option<(usize, String)>,
+    /// The open message was started by a live block, not by a record.
+    live_opened: bool,
 }
 
 impl Stream {
     fn feed(&mut self, record: &Value) -> Vec<Value> {
         if record["isSidechain"] == true {
             return Vec::new();
+        }
+        let mut events = Vec::new();
+        if record["type"] != "assistant" {
+            events.extend(self.unlive());
         }
         // A slash command is two records, the call and what it printed: the
         // call waits for the next record so both go out as one `notice` row.
@@ -1910,7 +1958,6 @@ impl Stream {
             true => resume::command(record),
             false => None,
         };
-        let mut events = Vec::new();
         match command {
             Some(Command::Output(output)) => {
                 let call = self.command.take();
@@ -1992,6 +2039,14 @@ impl Stream {
             return Vec::new();
         }
         let mut events = Vec::new();
+        // zanagsu: a live block is replaced by this record's first block,
+        // landing at its index; a message the live block opened is this one.
+        let live = self.live.take();
+        if self.open && self.id.is_none() && self.live_opened {
+            self.id = Some(id.to_string());
+            self.usage = usage(&message["usage"]);
+            self.live_opened = false;
+        }
         // One API message arrives as one record per block, all under the same
         // id: the first opens the message, the rest add to it.
         if self.id.as_deref() != Some(id) {
@@ -2070,6 +2125,11 @@ impl Stream {
                 _ => {}
             }
         }
+        if let Some((index, _)) = live
+            && self.index <= index
+        {
+            events.push(self.update(index, "text_end", json!({"content": ""})));
+        }
         // zanagsu: a record is whole, so its text is final, but the app shows
         // a message's text only once it ends. The record after it (the next
         // tool call) may not come for a while — Claude Code writes it after
@@ -2079,6 +2139,53 @@ impl Stream {
             events.extend(self.close());
         }
         events
+    }
+
+    /// zanagsu: show `text` as the live block, opening a message for it when
+    /// none is open; the block keeps the index the next record will take.
+    fn live(&mut self, text: &str) -> Vec<Value> {
+        if self.live.as_ref().is_some_and(|(_, shown)| shown == text) {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        // A message the records opened (its tool calls drawn above their
+        // cards) ends here: the live block is a message below them.
+        if self.open && self.live.is_none() && !self.live_opened {
+            events.extend(self.close());
+        }
+        if !self.open {
+            self.open = true;
+            self.live_opened = true;
+            self.id = None;
+            self.blocks.clear();
+            self.index = 0;
+            events.push(json!({
+                "type": "message_start",
+                "message": {"role": "assistant", "content": [], "usage": self.usage},
+            }));
+        }
+        let index = match &self.live {
+            Some((index, _)) => *index,
+            None => {
+                events.push(self.update(self.index, "text_start", json!({})));
+                self.index
+            }
+        };
+        events.push(self.update(index, "text_end", json!({"content": text})));
+        self.live = Some((index, text.to_string()));
+        events
+    }
+
+    /// zanagsu: take the live block away (the screen moved on, or a record
+    /// that is not this message's arrived).
+    fn unlive(&mut self) -> Vec<Value> {
+        let Some((index, _)) = self.live.take() else {
+            return Vec::new();
+        };
+        if self.live_opened && self.id.is_none() && self.blocks.is_empty() {
+            return self.close();
+        }
+        vec![self.update(index, "text_end", json!({"content": ""}))]
     }
 
     fn next_index(&mut self) -> usize {
@@ -2115,8 +2222,10 @@ impl Stream {
         }
         self.open = false;
         self.id = None;
+        self.live = None;
+        let live_opened = std::mem::take(&mut self.live_opened);
         let content = std::mem::take(&mut self.blocks);
-        if content.is_empty() {
+        if content.is_empty() && !live_opened {
             return Vec::new();
         }
         vec![json!({
@@ -2129,6 +2238,61 @@ impl Stream {
             },
         })]
     }
+}
+
+/// zanagsu: the last item Claude Code draws above its spinner, as its head
+/// line and the text to show live: an answer (`● …`) or a tool line (`▎ …`).
+/// `None` when the screen shows neither (thinking, a dialog, the welcome).
+fn live_item(screen: &str) -> Option<(String, String)> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let spinner = |line: &str| {
+        let line = line.trim_start();
+        let mut chars = line.chars();
+        chars.next().is_some_and(|glyph| !glyph.is_alphanumeric() && glyph != '●' && glyph != '▎')
+            && line.contains("… (")
+    };
+    let rule = |line: &str| line.starts_with('─') || line.starts_with("› ") || line == "›";
+    let end = lines
+        .iter()
+        .position(|line| spinner(line))
+        .or_else(|| lines.iter().position(|line| rule(line)))?;
+    let start = (0..end).rev().find(|&at| {
+        let line = lines[at];
+        !line.is_empty() && !line.starts_with(' ')
+    });
+    // An answer longer than the screen: its `●` scrolled off the top, and
+    // every line left is its indented rest.
+    let Some(start) = start else {
+        // (The row above it, if any, is Claude Code's own header.)
+        let first = lines[..end]
+            .iter()
+            .position(|line| line.starts_with("  ") && !line.trim().is_empty())?;
+        if lines[first..end].iter().any(|line| {
+            !line.is_empty() && (!line.starts_with("  ") || line.trim_start().starts_with('▎'))
+        }) {
+            return None;
+        }
+        let rest: Vec<String> = lines[first..end]
+            .iter()
+            .map(|line| line.strip_prefix("  ").unwrap_or(line).trim_end().to_string())
+            .collect();
+        let text = rest.join("\n").trim_end().to_string();
+        return Some((lines[first].trim_end().to_string(), text));
+    };
+    let head = lines[start].trim_end();
+    if let Some(first) = head.strip_prefix("● ") {
+        let mut text = vec![first.to_string()];
+        for line in &lines[start + 1..end] {
+            text.push(line.strip_prefix("  ").unwrap_or(line).trim_end().to_string());
+        }
+        let text = text.join("\n").trim_end().to_string();
+        return (!text.is_empty()).then(|| (head.to_string(), text));
+    }
+    if let Some(tool) = head.strip_prefix('▎') {
+        let tool = tool.trim();
+        return (!tool.is_empty()).then(|| (head.to_string(), format!("`▸ {tool}`")));
+    }
+    None
 }
 
 /// A tool result's blocks in Pi's shape.
@@ -2197,6 +2361,8 @@ mod tests {
         state: Option<&'static str>,
         events: Vec<String>,
         calls: Arc<Mutex<Vec<String>>>,
+        /// zanagsu: what the pane's screen shows.
+        screen: Arc<Mutex<String>>,
     }
 
     impl FakeHost {
@@ -2266,6 +2432,9 @@ mod tests {
         }
         fn attach_command(&self, pane: u64) -> Vec<String> {
             vec!["attach".to_string(), pane.to_string()]
+        }
+        fn screen(&self, _pane: u64) -> Option<String> {
+            Some(self.screen.lock().unwrap().clone())
         }
     }
 
@@ -2462,6 +2631,86 @@ mod tests {
         assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
         assert_eq!(of_type(&events, "tool_execution_start").len(), 1);
         assert_eq!(follow.last_text, "Miro los videos.");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn what_the_pane_draws_shows_live_until_its_record_replaces_it() {
+        let path = copy("follow-live-screen.jsonl");
+        let host = FakeHost::watch(&path);
+        let screen = host.screen.clone();
+        let show = |item: &str| {
+            *screen.lock().unwrap() = format!(
+                "▎ mirá los videos\n\n{item}\n\n✻ Germinating… (3s · ↓ 10 tokens)\n\n  ● main\n─ ✿ working… ─\n› \n"
+            )
+        };
+        let (mut follow, _) = follow(host);
+        show("");
+        follow.busy = true;
+        follow.settle();
+        let mut out = Vec::new();
+        follow.live(&mut out).unwrap();
+        assert!(events_from(&out).is_empty(), "the prompt is not live");
+
+        // The answer as it is drawn: one message, its block replaced.
+        show("● Miro los");
+        follow.live(&mut out).unwrap();
+        show("● Miro los videos\n  uno por uno.");
+        follow.live(&mut out).unwrap();
+        follow.live(&mut out).unwrap();
+        let events = events_from(&out);
+        assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
+        let texts: Vec<_> = events
+            .iter()
+            .filter(|event| event["assistantMessageEvent"]["type"] == "text_end")
+            .map(|event| event["assistantMessageEvent"]["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["Miro los", "Miro los videos\nuno por uno."]);
+
+        // Its record lands in the same message, once, and the screen's item
+        // is then the chat's.
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m6", "content": [{"type": "text", "text": "Miro los videos uno por uno."}]}})).unwrap();
+        file.flush().unwrap();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        follow.live(&mut out).unwrap();
+        let events = events_from(&out);
+        assert!(of_type(&events, "message_start").is_empty(), "{events:?}");
+        let ends = of_type(&events, "message_end");
+        assert_eq!(ends.len(), 1, "{events:?}");
+        assert_eq!(ends[0]["message"]["content"], json!([{"type": "text", "text": "Miro los videos uno por uno."}]));
+        assert_eq!(events.last().unwrap()["type"], "message_end");
+
+        // A tool drawn before its record: live, then the call in its place.
+        show("● Miro los videos\n  uno por uno.\n\n▎ Bash ls");
+        let mut out = Vec::new();
+        follow.live(&mut out).unwrap();
+        writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m7", "content": [{"type": "tool_use", "id": "t7", "name": "Bash", "input": {"command": "ls"}}]}})).unwrap();
+        file.flush().unwrap();
+        follow.tail(&mut out).unwrap();
+        follow.live(&mut out).unwrap();
+        let events = events_from(&out);
+        assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
+        assert_eq!(of_type(&events, "tool_execution_start").len(), 1);
+        let updates: Vec<_> = events
+            .iter()
+            .filter_map(|event| event["assistantMessageEvent"]["type"].as_str())
+            .collect();
+        assert_eq!(updates, ["text_start", "text_end", "toolcall_start", "toolcall_delta", "toolcall_end"]);
+
+        // The screen moving on to something that is not an item (thinking)
+        // takes nothing away; a record that is not this message closes it.
+        writeln!(file, "{}", json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t7", "content": "a"}]}})).unwrap();
+        file.flush().unwrap();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        show("● Listo.");
+        follow.live(&mut out).unwrap();
+        follow.close_turn(&mut out, false).unwrap();
+        let events = events_from(&out);
+        let ends = of_type(&events, "message_end");
+        assert_eq!(ends.last().unwrap()["message"]["content"], json!([]), "{events:?}");
         let _ = std::fs::remove_file(path);
     }
 
