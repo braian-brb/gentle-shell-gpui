@@ -71,6 +71,12 @@ const THINKING: usize = 2;
 /// The whole step: a finished tool (or helper) row folds to its quiet line.
 const STEP: usize = 3;
 
+/// zanagsu: the first item index of the Agents window's Chat thread (its
+/// prompt takes the one before): far past any transcript's items.
+pub(super) const CHAT_BASE: usize = 1 << 40;
+/// The smallest fold key a Chat thread item takes.
+pub(super) const CHAT_KEYS: usize = (CHAT_BASE - 1) << 16;
+
 fn fold_key(ix: usize, sub: usize, slot: usize) -> usize {
     (ix << 16) | (sub << 2) | slot
 }
@@ -1477,6 +1483,47 @@ impl SessionView {
             })
     }
 
+    // zanagsu: the Agents window's Chat tab draws a helper's thread with
+    // the transcript's own pieces. Its items take indices from `CHAT_BASE`
+    // up, so their fold keys never meet a transcript item's (whose list,
+    // row caches and live spans know no such index).
+
+    /// The prompt a helper got, as the bubble of a message you sent.
+    pub(super) fn render_chat_prompt(&self, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let ix = CHAT_BASE - 1;
+        let shown = BubbleText::new(text);
+        let key = fold_key(ix, 0, OUTPUT);
+        let open = self.expanded.contains(&key);
+        let toggle = self.bubble_toggle(&shown, key, open, cx);
+        user_bubble(ix, &shown, Vec::new(), open, toggle, None, &self.bubble_images, None)
+            .into_any_element()
+    }
+
+    /// A helper's thought at thread position `ix`, folded to "Thought".
+    pub(super) fn render_chat_thinking(
+        &self,
+        ix: usize,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_thinking(CHAT_BASE + ix, 0, text, false, cx)
+            .into_any_element()
+    }
+
+    /// A helper's tool step at thread position `ix` as the session's step
+    /// card (its quiet line, a click unfolds it).
+    pub(super) fn render_chat_tool(
+        &self,
+        ix: usize,
+        item: &Item,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match card_spec(item) {
+            Some(spec) => self.render_card(CHAT_BASE + ix, item, &spec, None, cx),
+            None => div().into_any_element(),
+        }
+    }
+
     /// An extension command's `notify` output as one card: the command as
     /// typed, then each notice in order, warnings and errors tinted.
     fn render_command_output(
@@ -1693,6 +1740,11 @@ impl SessionView {
                 .hover(|s| s.bg(ui::surface_hover()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let helper = this.helper_for_run(&agent, prompt.as_deref());
+                    // zanagsu: a helper opens on its Chat.
+                    if helper.is_some() {
+                        this.agents_panel.tab = super::agents::AgentsTab::Chat;
+                        this.agents_panel.follow_chat();
+                    }
                     this.open_agents(helper, cx);
                 }))
                 .into_any_element();

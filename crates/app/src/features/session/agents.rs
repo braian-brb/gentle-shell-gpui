@@ -40,6 +40,8 @@ const THREAD_BLOCK: usize = usize::MAX;
 pub enum AgentsTab {
     #[default]
     Agents,
+    /// zanagsu: the selected helper's thread as a chat.
+    Chat,
     Activity,
     Jobs,
 }
@@ -238,6 +240,43 @@ pub struct AgentsPanel {
     pub expanded_tools: std::collections::HashSet<(String, usize)>,
     /// The Markdown of the thread on screen (drawn from `&self`).
     pub(super) thread_markdown: RefCell<ThreadMarkdown>,
+    /// zanagsu: the scroll of the thread drawn as a chat (the window's
+    /// Chat tab or the docked panel's), kept at its end while `chat_stick`.
+    pub(super) chat_scroll: ScrollHandle,
+    pub(super) chat_stick: Cell<bool>,
+    /// What the chat held and how far it scrolled when last drawn.
+    pub(super) chat_seen: Cell<(usize, Pixels)>,
+}
+
+impl AgentsPanel {
+    /// zanagsu: the chat on screen starts (again) at its last message.
+    pub(super) fn follow_chat(&self) {
+        self.chat_stick.set(true);
+        self.chat_seen.set((usize::MAX, px(0.)));
+        self.chat_scroll.scroll_to_bottom();
+    }
+
+    /// Keep the chat at its end as it grows, like the transcript: unless
+    /// the person scrolled up (the offset moved off the end while neither
+    /// the thread, `sig`, nor its height changed); back at the end, it
+    /// follows again.
+    fn stick_chat(&self, sig: usize) {
+        let handle = &self.chat_scroll;
+        let max = handle.max_offset().y;
+        let at_end = handle.offset().y <= -max + px(4.);
+        let (last_sig, last_max) = self.chat_seen.get();
+        if self.chat_stick.get() {
+            if !at_end && sig == last_sig && max == last_max {
+                self.chat_stick.set(false);
+            }
+        } else if at_end {
+            self.chat_stick.set(true);
+        }
+        if self.chat_stick.get() {
+            handle.scroll_to_bottom();
+        }
+        self.chat_seen.set((sig, max));
+    }
 }
 
 /// The rendered Markdown of the thread the Activity tab shows: one state
@@ -540,6 +579,8 @@ impl SessionView {
             self.reset_thread_markdown("");
             self.expanded_code
                 .retain(|&(_, block, _)| block != THREAD_BLOCK);
+            // zanagsu: the last chat's folds go with it.
+            self.expanded.retain(|&key| key < super::view::CHAT_KEYS);
         }
         match wanted {
             Some(id) => self.desktop.output_mut().watch_thread(&id),
@@ -893,7 +934,8 @@ impl SessionView {
     /// Whether the Agents window shows a helper's activity: it then owns
     /// the one thread on screen, and the docked panel shows none.
     pub(super) fn agents_window_on_activity(&self) -> bool {
-        self.agents_panel.open && self.agents_panel.tab == AgentsTab::Activity
+        self.agents_panel.open
+            && matches!(self.agents_panel.tab, AgentsTab::Activity | AgentsTab::Chat)
     }
 
     /// The helper whose activity the docked panel shows, while it still
@@ -936,7 +978,9 @@ impl SessionView {
         if self.agents_dock.open {
             self.show_dock_activity(Some(id), cx);
         } else {
-            self.agents_panel.tab = AgentsTab::Activity;
+            // zanagsu: a helper opens on its Chat, at the last message.
+            self.agents_panel.tab = AgentsTab::Chat;
+            self.agents_panel.follow_chat();
             self.open_agents(Some(id), cx);
         }
     }
@@ -944,8 +988,31 @@ impl SessionView {
     /// The docked panel shows helper `id`'s activity, or the list for none.
     pub(super) fn show_dock_activity(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.agents_dock.activity = id;
+        self.agents_panel.follow_chat();
         self.sync_subagent_thread(cx);
         cx.notify();
+    }
+
+    /// zanagsu: the prompt helper `helper` got: the widget's, else the
+    /// arguments of the transcript's tool call that started it (Claude
+    /// Code's subagent id is its `Agent` call's id).
+    fn helper_prompt(&self, helper: Helper) -> Option<String> {
+        if let Helper::Legacy(task) | Helper::Structured(_, Some(task)) = helper
+            && let Some(prompt) = task.summary.prompt.as_deref().filter(|p| !p.trim().is_empty())
+        {
+            return Some(prompt.to_string());
+        }
+        let id = helper.id();
+        self.transcript.items.iter().rev().find_map(|item| match item {
+            gentle_core::transcript::Item::Tool { call_id, args, .. } if call_id == id => {
+                ["prompt", "task", "description"]
+                    .iter()
+                    .find_map(|key| args[*key].as_str())
+                    .filter(|p| !p.trim().is_empty())
+                    .map(str::to_string)
+            }
+            _ => None,
+        })
     }
 
     /// The docked panel's header: how many helpers work, ended and spent.
@@ -1110,6 +1177,9 @@ impl SessionView {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.agents_panel.tab = tab;
+                    if tab == AgentsTab::Chat {
+                        this.agents_panel.follow_chat();
+                    }
                     this.sync_subagent_thread(cx);
                     cx.notify();
                 }))
@@ -1124,6 +1194,7 @@ impl SessionView {
             .border_1()
             .border_color(ui::border())
             .child(tab_button("agents-tab", "Agents", AgentsTab::Agents))
+            .child(tab_button("chat-tab", "Chat", AgentsTab::Chat))
             .child(tab_button("activity-tab", "Activity", AgentsTab::Activity))
             .child(tab_button("jobs-tab", "Jobs", AgentsTab::Jobs));
 
@@ -1138,8 +1209,12 @@ impl SessionView {
             AgentsTab::Agents => {
                 self.render_agents_table(&visible, selected_id.as_deref(), now, cx)
             }
+            AgentsTab::Chat => match selected {
+                Some(helper) => self.render_helper_activity(helper, true, cx),
+                None => no_subagents(),
+            },
             AgentsTab::Activity => match selected {
-                Some(helper) => self.render_helper_activity(helper, cx),
+                Some(helper) => self.render_helper_activity(helper, false, cx),
                 None => no_subagents(),
             },
             AgentsTab::Jobs if jobs.is_empty() => empty_state(
@@ -1174,6 +1249,9 @@ impl SessionView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .when(tab == AgentsTab::Chat, |d| {
+                        d.track_scroll(&self.agents_panel.chat_scroll)
+                    })
                     .child(left_body),
             );
 
@@ -1258,16 +1336,21 @@ impl SessionView {
                     Button::new("agents-transcript")
                         .primary()
                         .small()
-                        .icon(Icon::new(if tab == AgentsTab::Activity {
-                            IconName::ArrowLeft
-                        } else {
+                        .icon(Icon::new(if tab == AgentsTab::Agents {
                             IconName::MessageSquare
+                        } else {
+                            IconName::ArrowLeft
                         }))
-                        .label(if tab == AgentsTab::Activity { "Back to agents" } else { "Open transcript" })
+                        .label(if tab == AgentsTab::Agents { "Open transcript" } else { "Back to agents" })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.agents_panel.tab = match this.agents_panel.tab {
-                                AgentsTab::Agents => AgentsTab::Activity,
-                                AgentsTab::Activity | AgentsTab::Jobs => AgentsTab::Agents,
+                                AgentsTab::Agents => {
+                                    this.agents_panel.follow_chat();
+                                    AgentsTab::Chat
+                                }
+                                AgentsTab::Chat | AgentsTab::Activity | AgentsTab::Jobs => {
+                                    AgentsTab::Agents
+                                }
                             };
                             this.sync_subagent_thread(cx);
                             cx.notify();
@@ -1306,11 +1389,15 @@ impl SessionView {
     pub(super) fn render_helper_activity(
         &self,
         helper: Helper,
+        chat: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // zanagsu: as a chat, the prompt it got shows first.
+        let chat = chat.then(|| self.helper_prompt(helper));
+        let chat = chat.as_ref().map(Option::as_deref);
         match helper {
             Helper::Legacy(task) | Helper::Structured(_, Some(task)) => {
-                self.render_thread(&task.summary.id, &task.thread, false, cx)
+                self.render_thread(&task.summary.id, &task.thread, false, chat, cx)
             }
             Helper::Structured(agent, None) => {
                 match self.desktop.output().thread().filter(|t| t.id == agent.id) {
@@ -1324,7 +1411,7 @@ impl SessionView {
                         thread: Some(thread),
                         truncated,
                         ..
-                    }) => self.render_thread(&agent.id, thread, *truncated, cx),
+                    }) => self.render_thread(&agent.id, thread, *truncated, chat, cx),
                     Some(ThreadWatch {
                         failure: Some(failure),
                         ..
@@ -1396,11 +1483,11 @@ impl SessionView {
                 .cursor_pointer()
                 .when(is_selected, |d| d.bg(ui::raised()))
                 .when(!is_selected, |d| d.hover(|d| d.bg(ui::surface_hover())))
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.agents_panel.selected = Some(id.clone());
-                    if event.click_count() >= 2 {
-                        this.agents_panel.tab = AgentsTab::Activity;
-                    }
+                    // zanagsu: a click opens the helper on its Chat.
+                    this.agents_panel.tab = AgentsTab::Chat;
+                    this.agents_panel.follow_chat();
                     this.sync_subagent_thread(cx);
                     cx.notify();
                 }))
@@ -1680,11 +1767,15 @@ impl SessionView {
     /// `truncated`: the store holds older items than the window carries.
     /// Its answers read like the transcript's ([`Self::markdown_view`]), each
     /// in a state kept while the thread updates.
+    /// zanagsu: `chat` (the prompt it got, if known) draws it as a chat:
+    /// the prompt as your bubble, thoughts folded and tools as the
+    /// transcript's step cards, kept scrolled to its end.
     fn render_thread(
         &self,
         id: &str,
         thread: &Thread,
         truncated: bool,
+        chat: Option<Option<&str>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = id.to_string();
@@ -1704,6 +1795,23 @@ impl SessionView {
             .debug_selector(|| "agent-thread".into())
             .gap_2()
             .px_1();
+        if let Some(prompt) = chat {
+            let sig = first
+                + thread.items.len()
+                + thread.items.last().map_or(0, |item| match item {
+                    ThreadItem::Text { text }
+                    | ThreadItem::Thinking { text }
+                    | ThreadItem::Note { text } => text.len(),
+                    ThreadItem::Tool { output, running, .. } => {
+                        output.as_ref().map_or(0, String::len) + usize::from(*running)
+                    }
+                    ThreadItem::Other => 0,
+                });
+            self.agents_panel.stick_chat(sig);
+            column = column
+                .gap_3()
+                .when_some(prompt, |d, prompt| d.child(self.render_chat_prompt(prompt, cx)));
+        }
         if thread.dropped > 0 || truncated {
             let text = if thread.dropped > 0 {
                 format!("… {} earlier items dropped", thread.dropped)
@@ -1736,8 +1844,17 @@ impl SessionView {
                             ))
                             .into_any_element()
                     }
+                    ThreadItem::Thinking { text } if chat.is_some() => {
+                        self.render_chat_thinking(first + ix, text, cx)
+                    }
                     ThreadItem::Thinking { text } => {
                         thought_text(text.trim().to_string().into()).into_any_element()
+                    }
+                    ThreadItem::Tool { .. } if chat.is_some() => {
+                        match gentle_core::activity::tool_item(item) {
+                            Some(item) => self.render_chat_tool(first + ix, &item, cx),
+                            None => div().into_any_element(),
+                        }
                     }
                     ThreadItem::Note { text } => div()
                         .text_xs()
