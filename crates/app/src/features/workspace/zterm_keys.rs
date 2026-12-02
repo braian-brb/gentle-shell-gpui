@@ -47,6 +47,8 @@ actions!(
         SwapAgentTerminal,
         MoveSpaceUp,
         MoveSpaceDown,
+        RenameSpace,
+        RenameTab,
         NewSpace,
         CloseSpace,
         Tab1,
@@ -97,6 +99,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-shift-d", MoveSpaceDown, None),
         KeyBinding::new("alt-shift-e", MoveSpaceUp, None),
         KeyBinding::new("alt-c", NewSpace, None),
+        // zanagsu: zterm's «Renombrar espacio / pestaña» (its prefix+shift+n/r).
+        KeyBinding::new("alt-shift-n", RenameSpace, None),
+        KeyBinding::new("alt-shift-r", RenameTab, None),
         KeyBinding::new("ctrl-shift-n", NewSpace, None),
         KeyBinding::new("alt-w", CloseSpace, None),
         KeyBinding::new("alt-q", CloseSpace, None),
@@ -167,6 +172,12 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &MoveSpaceUp, window, cx| this.shift_workspace(-1, window, cx)),
         )
+        .on_action(cx.listener(|this, _: &RenameSpace, window, cx| {
+            this.zterm_start_rename(false, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &RenameTab, window, cx| {
+            this.zterm_start_rename(true, window, cx)
+        }))
         .on_action(cx.listener(|this, _: &NewSpace, window, cx| {
             // The sidebar shows zterm's spaces: the space is made there (a
             // desktop workspace would not show), in the focused shell's folder.
@@ -203,6 +214,8 @@ impl Workspace {
     /// in rail order (like a click on its chip, the marked one moves with
     /// it); else to the desktop's own workspace.
     fn goto_space(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // zanagsu: the person moves: what shows next goes to zterm too.
+        self.zterm_link.user_nav = true;
         if self.zterm_mirror() {
             return self.zterm_goto_space(index, window, cx);
         }
@@ -211,6 +224,8 @@ impl Workspace {
 
     /// The next / previous space, zterm's when the sidebar mirrors it.
     fn step_space(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        // zanagsu: the person moves: what shows next goes to zterm too.
+        self.zterm_link.user_nav = true;
         if self.zterm_mirror() {
             return self.zterm_step_space(step, window, cx);
         }
@@ -220,6 +235,8 @@ impl Workspace {
     /// Alt+D / Alt+E: the next / previous agent; with the sidebar mirroring
     /// zterm the rail has one chip per space, so the next / previous chip.
     fn alt_agent(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        // zanagsu: the person moves: what shows next goes to zterm too.
+        self.zterm_link.user_nav = true;
         if self.zterm_mirror() {
             return self.zterm_step_space(step, window, cx);
         }
@@ -240,6 +257,8 @@ impl Workspace {
 
     /// Tab `index` of the shown workspace, when it has one.
     fn goto_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // zanagsu: the person moves: what shows next goes to zterm too.
+        self.zterm_link.user_nav = true;
         if self.zterm_goto_tab(index, window, cx) {
             return;
         }
@@ -379,6 +398,8 @@ impl Workspace {
     /// `alt_a_agent` (zanagsu: Claude Code, Opus 5.5, medium effort); from an
     /// agent, a terminal in its folder, else any terminal, else a new one.
     fn swap_agent_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // zanagsu: the person moves: what shows next goes to zterm too.
+        self.zterm_link.user_nav = true;
         // Mirroring zterm: the agent or shell is found or made there, so
         // zterm shows it too (a desktop-only agent would not be in zterm).
         if self.zterm_mirror() {

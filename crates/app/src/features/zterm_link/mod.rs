@@ -135,14 +135,29 @@ pub struct Link {
     pub poll: Option<gpui_kit::Task<()>>,
     /// zanagsu: the last `GSG_LINK_DUMP` written (e2e-sync.sh).
     pub last_dump: Option<String>,
-    /// zanagsu: the panes this desktop asked the host to focus, and when:
-    /// their own `focus` events coming back are not followed (no bounce).
+    /// zanagsu: the panes this desktop asked the host to focus, oldest
+    /// first: the first echo (`ev focus`) of one clears it and the older
+    /// ones and is not followed back (no bounce); they expire after 5 s.
     asked: Vec<(u64, Instant)>,
-    /// zanagsu: a pane the host focused by itself, for the workspace to show.
-    pub host_focus: Option<u64>,
-    /// zanagsu: the pane on screen the host last heard about (or that came
-    /// from the host): a change is sent with `focus`.
-    pub shown_sent: Option<u64>,
+    /// zanagsu: a pane the host focused by itself, for the workspace to show,
+    /// and since when: kept until its row is listed (a tab just made), 3 s.
+    pub host_focus: Option<(u64, Instant)>,
+    /// zanagsu: the person moved here (a key, a click on the rail or the
+    /// strip): the next `open_zterm_pane` is theirs and goes to the host.
+    pub user_nav: bool,
+    /// zanagsu: the pane the person chose here, waiting to be on screen to
+    /// send its `focus` to the host.
+    pub want_focus: Option<(u64, Instant)>,
+    /// zanagsu: one worker sends focus and renames to the host in order;
+    /// of the focus requests waiting, only the latest goes.
+    ops: Option<std::sync::mpsc::Sender<Op>>,
+}
+
+/// zanagsu: what the host worker sends.
+enum Op {
+    Focus(u64),
+    RenameSpace(u64, String),
+    RenameTab(u64, String),
 }
 
 /// zanagsu: how often the panes are read again with no event from the host:
@@ -183,6 +198,24 @@ impl Link {
             }
         };
         self.host = Some(host.clone());
+        let (ops_tx, ops_rx) = std::sync::mpsc::channel::<Op>();
+        self.ops = Some(ops_tx);
+        let ops_host = host.clone();
+        std::thread::spawn(move || {
+            while let Ok(first) = ops_rx.recv() {
+                let mut batch = vec![first];
+                batch.extend(ops_rx.try_iter());
+                let last_focus = batch.iter().rposition(|op| matches!(op, Op::Focus(_)));
+                for (i, op) in batch.into_iter().enumerate() {
+                    let _ = match op {
+                        Op::Focus(pane) if Some(i) == last_focus => ops_host.focus(pane),
+                        Op::Focus(_) => Ok(()),
+                        Op::RenameSpace(space, name) => ops_host.rename_space(space, &name),
+                        Op::RenameTab(pane, name) => ops_host.rename_tab(pane, &name),
+                    };
+                }
+            }
+        });
         let (tx, rx) = std::sync::mpsc::channel();
         self.rx = Some(rx);
         let dirty = Arc::new(AtomicBool::new(true));
@@ -301,10 +334,14 @@ impl Link {
                     }
                 }
                 Ok(Msg::Focus(pane)) => {
-                    self.asked.retain(|(_, at)| at.elapsed() < Duration::from_secs(2));
-                    if !self.asked.iter().any(|(asked, _)| *asked == pane) {
-                        self.host_focus = Some(pane);
-                        changed = true;
+                    self.asked.retain(|(_, at)| at.elapsed() < Duration::from_secs(5));
+                    match self.asked.iter().position(|(asked, _)| *asked == pane) {
+                        // Our own request coming back: cleared, not followed.
+                        Some(i) => _ = self.asked.drain(..=i),
+                        None => {
+                            self.host_focus = Some((pane, Instant::now()));
+                            changed = true;
+                        }
                     }
                 }
                 Ok(Msg::Error) => {
@@ -510,49 +547,34 @@ impl Link {
     /// zanagsu: rename space `space` in the host, off the UI thread; the rows
     /// carry the new name now.
     pub fn rename_space(&mut self, space: u64, name: &str) {
+        let name = name.trim();
         for row in self.rows.iter_mut().filter(|row| row.space == space) {
             row.space_name = name.to_string();
         }
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        let name = name.to_string();
-        std::thread::spawn(move || {
-            let _ = host.rename_space(space, &name);
-        });
+        self.send(Op::RenameSpace(space, name.to_string()));
+    }
+
+    fn send(&self, op: Op) {
+        if let Some(ops) = &self.ops {
+            let _ = ops.send(op);
+        }
     }
 
     /// zanagsu: rename the tab pane `pane` is in, off the UI thread.
     pub fn rename_tab(&mut self, pane: u64, name: &str) {
+        let name = name.trim();
         if let Some(row) = self.rows.iter_mut().find(|row| row.id == pane) {
             row.label = name.to_string();
         }
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        let name = name.to_string();
-        std::thread::spawn(move || {
-            let _ = host.rename_tab(pane, &name);
-        });
+        self.send(Op::RenameTab(pane, name.to_string()));
     }
 
     /// zanagsu: the desktop shows pane `pane`: the host's window goes there
     /// too (`zterm focus`, which never takes the keyboard), off the UI thread.
     pub fn focus(&mut self, pane: u64) {
-        self.asked.retain(|(_, at)| at.elapsed() < Duration::from_secs(2));
+        self.asked.retain(|(_, at)| at.elapsed() < Duration::from_secs(5));
         self.asked.push((pane, Instant::now()));
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        std::thread::spawn(move || {
-            let _ = host.focus(pane);
-        });
-    }
-
-    /// zanagsu: the host focused `pane` and the desktop follows it: it is
-    /// the last one asked, so showing it does not ask the host back.
-    pub fn followed(&mut self, pane: u64) {
-        self.shown_sent = Some(pane);
+        self.send(Op::Focus(pane));
     }
 
     /// Close pane `pane` in the host, off the UI thread. zanagsu: its row

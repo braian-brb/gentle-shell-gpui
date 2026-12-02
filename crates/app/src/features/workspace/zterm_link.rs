@@ -14,6 +14,7 @@
 use super::*;
 use crate::features::app_profile;
 use crate::features::zterm_link::{self, chat_ready, pane_name};
+use super::menu::ZtermRename;
 use pane_host::PaneInfo;
 
 /// A pane's agent in its state's colour, like zterm's rail.
@@ -79,14 +80,15 @@ impl Workspace {
                     .timer(Duration::from_millis(50))
                     .await;
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
+                    this.zterm_link.user_nav = false;
                     if this.zterm_link.poll_once() {
                         this.zterm_open_awaited(window, cx);
                         this.zterm_unfollowed(window, cx);
                         this.zterm_autoopen(window, cx);
                         this.zterm_promote(window, cx);
-                        this.zterm_host_focus(window, cx);
                         cx.notify();
                     }
+                    this.zterm_host_focus(window, cx);
                     this.zterm_commands(window, cx);
                     this.zterm_send_shown();
                     this.zterm_dump();
@@ -177,15 +179,18 @@ impl Workspace {
             .map(|(number, _)| *number)
     }
 
-    /// zanagsu: the pane on screen changed here (a key, a click, the rail):
-    /// zterm's window shows the same pane, without taking the keyboard.
+    /// zanagsu: the pane the person chose here (a key, a click on the rail
+    /// or the strip) is on screen: zterm's window shows it too, without
+    /// taking the keyboard. Never for what changes by itself (startup, a
+    /// pane zterm closed, a focus that came from zterm).
     fn zterm_send_shown(&mut self) {
-        let shown = self.zterm_shown();
-        if shown == self.zterm_link.shown_sent {
+        let Some((pane, at)) = self.zterm_link.want_focus else {
             return;
-        }
-        self.zterm_link.shown_sent = shown;
-        if let Some(pane) = shown {
+        };
+        if at.elapsed() > Duration::from_secs(3) {
+            self.zterm_link.want_focus = None;
+        } else if self.zterm_shown() == Some(pane) {
+            self.zterm_link.want_focus = None;
             self.zterm_link.focus(pane);
         }
     }
@@ -193,17 +198,64 @@ impl Workspace {
     /// zanagsu: the host focused a pane by itself (its window, `zterm
     /// focus`): show it here too, unless it is on screen already.
     fn zterm_host_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pane) = self.zterm_link.host_focus.take() else {
+        let Some((pane, at)) = self.zterm_link.host_focus else {
             return;
         };
         if self.zterm_shown() == Some(pane) {
+            self.zterm_link.host_focus = None;
             return;
         }
+        // A tab zterm just made is listed a moment after its focus: wait.
         let Some(row) = self.zterm_link.rows().iter().find(|r| r.id == pane).cloned() else {
+            if at.elapsed() > Duration::from_secs(3) {
+                self.zterm_link.host_focus = None;
+            }
             return;
         };
-        self.zterm_link.followed(pane);
+        // Following never makes a terminal of its own (a pile of attached
+        // tabs, each one a size owner of the pane in zterm): a pane with no
+        // chat and no tab here waits for its agent (a `claude` starting) and
+        // then only marks its space on the rail.
+        if !chat_ready(&row) && !self.zterm_link.shows(row.id) {
+            if at.elapsed() < Duration::from_secs(3) {
+                return;
+            }
+            self.zterm_link.host_focus = None;
+            self.zterm_link.select_space(row.space);
+            self.zterm_link.open.insert(row.space);
+            cx.notify();
+            return;
+        }
+        self.zterm_link.host_focus = None;
+        self.zterm_link.user_nav = false;
         self.open_zterm_pane(&row, window, cx);
+        cx.notify();
+    }
+
+    /// zanagsu: Alt+Shift+N / Alt+Shift+R: the rename field for the space
+    /// the rail shows / the host's tab on screen, with its name.
+    pub(super) fn zterm_start_rename(&mut self, tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.zterm_mirror() {
+            return;
+        }
+        let Some(space) = self.zterm_link.current_space() else {
+            return;
+        };
+        let target = if tab {
+            let row = self
+                .zterm_shown()
+                .and_then(|pane| self.zterm_link.rows().iter().find(|r| r.id == pane))
+                .or_else(|| self.zterm_link.space_row(space))
+                .cloned();
+            row.map(|row| (ZtermRename::Tab(row.id), zterm_tab_name(&row)))
+        } else {
+            self.zterm_link
+                .space_row(space)
+                .map(|row| (ZtermRename::Space(space), row.space_name.clone()))
+        };
+        if let Some((target, name)) = target {
+            self.start_zterm_rename(target, name, window, cx);
+        }
     }
 
     /// zanagsu: rename the space the rail shows in the host.
@@ -276,6 +328,14 @@ impl Workspace {
             return strip.into_any_element();
         };
         let active = self.zterm_shown_tab(space);
+        // zanagsu: a rename of the host's space or tab draws its field here.
+        if self
+            .workspace_rename
+            .as_ref()
+            .is_some_and(|rename| rename.zterm.is_some())
+        {
+            strip = strip.child(div().w(rems(220. / 16.)).flex_none().child(self.workspace_rename_input(cx)));
+        }
         for tab in self.zterm_link.space_tabs(space, active) {
             strip = strip.child(self.zterm_top_tab(space, tab, cx));
         }
@@ -428,6 +488,16 @@ impl Workspace {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // zanagsu: right click renames the tab in the host (zterm's own
+            // «Renombrar pestaña»), with the field in the strip.
+            .on_mouse_down(MouseButton::Right, {
+                let pane = r.id;
+                let label = zterm_tab_name(&r);
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.start_zterm_rename(ZtermRename::Tab(pane), label.clone(), window, cx);
+                })
+            })
             .children(glyph.map(|glyph| {
                 div()
                     .flex_none()
@@ -468,7 +538,8 @@ impl Workspace {
                     })),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_zterm_pane(&r, window, cx);
+                this.zterm_link.user_nav = true;
+            this.open_zterm_pane(&r, window, cx);
             }))
             .into_any_element()
     }
@@ -671,6 +742,7 @@ impl Workspace {
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(row) = row.as_ref() {
+                    this.zterm_link.user_nav = true;
                     this.open_zterm_pane(row, window, cx);
                 }
             }))
@@ -749,6 +821,7 @@ impl Workspace {
                 })),
         )
         .on_click(cx.listener(move |this, _, window, cx| {
+            this.zterm_link.user_nav = true;
             this.open_zterm_pane(&r, window, cx);
         }))
         .into_any_element()
@@ -873,6 +946,7 @@ impl Workspace {
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
+                this.zterm_link.user_nav = true;
                 this.zterm_show_space(space, window, cx);
             }))
             .into_any_element()
@@ -1056,6 +1130,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.zterm_link.user_nav = true;
         if !self.zterm_mirror() {
             return false;
         }
@@ -1093,6 +1168,10 @@ impl Workspace {
     /// an agent tab following it, every other pane as the terminal attached to it.
     fn open_zterm_pane(&mut self, row: &PaneInfo, window: &mut Window, cx: &mut Context<Self>) {
         self.zterm_link.select_space(row.space);
+        // zanagsu: a pane the person chose here goes to the host once shown.
+        if std::mem::take(&mut self.zterm_link.user_nav) {
+            self.zterm_link.want_focus = Some((row.id, std::time::Instant::now()));
+        }
         let cwd = PathBuf::from(&row.cwd);
         let cwd = if cwd.is_dir() { cwd } else { self.root() };
         if chat_ready(row) {
@@ -1460,7 +1539,16 @@ pub(super) fn open_zterm_pane_of(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    this.zterm_link.user_nav = true;
     this.open_zterm_pane(row, window, cx)
+}
+
+/// zanagsu: what the tab rename field starts with: the tab's own name.
+fn zterm_tab_name(row: &PaneInfo) -> String {
+    match row.label.is_empty() {
+        true => pane_name(row).to_string(),
+        false => row.label.clone(),
+    }
 }
 
 /// A pane as the rail's chips draw it: its agent's kind and state.

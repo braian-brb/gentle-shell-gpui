@@ -148,6 +148,9 @@ alive() { z ls | jq -e --argjson p "$1" 'select(.pane == $p)' >/dev/null; }
 space_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .space'; }
 first_pane_of() { z ls | jq -s -r --arg n "$1" '[.[] | select(.space_name == $n)][0].pane'; }
 p1=$(first_pane_of w1); p2=$(first_pane_of dos); p3=$(first_pane_of tres)
+focused() { z ls | jq -r 'select(.focused) | .pane'; }
+# Nothing the person did here: the desktop must not move zterm's focus.
+[ -z "$(focused)" ] || fail "the desktop focused zterm pane $(focused) at startup"
 
 echo "== 1. zterm tab with an agent appears in the desktop: follow tab in <= ${LIMIT_MS} ms"
 : >"$tmp/state-on"
@@ -174,6 +177,9 @@ echo "   follow tab closed: ${ms} ms"
 [ "$(tabs_of 1)" = 1 ] || fail "zterm space 1 still has $(tabs_of 1) tabs after close"
 ms=$(rwait gone "$LIMIT_MS" dump_follow "$pa") || fail "the desktop rail still shows pane $pa ${ms} ms after zterm closed it"
 echo "   rail dropped pane $pa: ${ms} ms"
+sleep 0.5
+[ -z "$(focused)" ] || fail "after zterm closed $pa the desktop focused zterm pane $(focused) by itself"
+echo "   no focus sent at startup nor after zterm's close"
 
 echo "== 3. Alt+A in the current space (desktop): its agent opens in zterm <= 6 s"
 s2=$(space_of "$p1")
@@ -292,19 +298,21 @@ z tab rename "$p1" zt-tab >/dev/null || fail "zterm tab rename failed"
 ms=$(rwait zt-tab "$LIMIT_MS" dump_of "$p1" name) || fail "the desktop names $p1 $(dump_of "$p1" name) ${ms} ms after zterm renamed its tab"
 echo "   tab rename: ${ms} ms"
 
-echo "== 9. a rename in the desktop (GSG_LINK_CMD, the rename UI's path) is zterm's in <= ${LIMIT_MS} ms"
+echo "== 9. a rename in the desktop (Alt+Shift+N / Alt+Shift+R field; GSG_LINK_CMD) is zterm's in <= ${LIMIT_MS} ms"
 key -M alt u -m alt
 key -M alt 1 -m alt
 until_is "$p3" dump_shown || fail "Alt+U Alt+1 shows $(dump_shown), wanted $p3"
-echo "rename-space gs-space" >"$tmp/link.cmd"
+wtype -s 300 -M alt -M shift n -m shift -m alt -s 500 "gs-space" -s 300 -k Return
 ms=$(rwait gs-space "$LIMIT_MS" ls_of "$p3" space_name) || fail "zterm says space $(ls_of "$p3" space_name) for $p3 ${ms} ms after the desktop renamed it"
 echo "   space rename: ${ms} ms"
-echo "rename-tab gs-tab" >"$tmp/link.cmd"
+wtype -s 300 -M alt -M shift r -m shift -m alt -s 500 "gs-tab" -s 300 -k Return
 ms=$(rwait gs-tab "$LIMIT_MS" ls_of "$p3" label) || fail "zterm labels $p3 $(ls_of "$p3" label) ${ms} ms after the desktop renamed its tab"
 echo "   tab rename: ${ms} ms"
+echo "rename-tab --raro" >"$tmp/link.cmd"
+ms=$(rwait --raro "$LIMIT_MS" ls_of "$p3" label) || fail "a tab name starting with -- did not reach zterm (label $(ls_of "$p3" label))"
+echo "   tab rename to --raro (hook): ${ms} ms"
 
 echo "== 10. Alt+2 in the desktop focuses that pane in zterm in <= ${LIMIT_MS} ms"
-focused() { z ls | jq -r 'select(.focused) | .pane'; }
 key -M alt i -m alt
 want=$(z ls | jq -s -r '[.[] | select(.space == 2 and .tab == 2)][0].pane')
 t0=$(date +%s%N)
@@ -320,4 +328,11 @@ sleep 1
 [ "$(dump_shown)" = "$p1" ] || fail "focus bounced: the desktop shows $(dump_shown), wanted $p1"
 shot 10-focus
 
-echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once, rename both ways, focus both ways"
+echo "== 11. zterm makes a tab with --focus: the desktop shows it once listed, <= 2 s"
+out=$(z tab new --space 2 --cwd "$tmp/w1" --run 'claude --model claude-opus-5-5' --focus); pf=$(echo "$out" | jq -r .pane)
+ms=$(rwait "$pf" 2000 dump_shown) || fail "after zterm tab new --focus ($pf) the desktop shows $(dump_shown) (${ms} ms)"
+echo "   desktop shows the new focused tab: ${ms} ms"
+sleep 1
+[ "$(focused)" = "$pf" ] || fail "zterm focus moved to $(focused) after following $pf"
+
+echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once, rename both ways, focus both ways, no focus by itself, focus of a new tab"

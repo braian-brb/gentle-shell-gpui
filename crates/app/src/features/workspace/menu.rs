@@ -30,6 +30,17 @@ pub(super) struct WorkspaceRename {
     pub source: WorkspaceMenuSource,
     pub input: Entity<InputState>,
     pub _subscription: Subscription,
+    /// zanagsu: the field renames one of the host's spaces or tabs instead.
+    pub zterm: Option<ZtermRename>,
+}
+
+/// zanagsu: what a rename field of the zterm mirror renames.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ZtermRename {
+    /// The host's space number.
+    Space(u64),
+    /// The tab of this host pane.
+    Tab(u64),
 }
 
 impl Workspace {
@@ -416,6 +427,30 @@ impl Workspace {
         let Some(name) = self.spaces.get(index).map(|s| s.name.clone()) else {
             return;
         };
+        self.open_rename_field(index, source, name, None, window, cx);
+    }
+
+    /// zanagsu: the same inline field for one of the host's spaces or tabs,
+    /// starting with its current name; drawn in the mirror's top strip.
+    pub(super) fn start_zterm_rename(
+        &mut self,
+        target: ZtermRename,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_rename_field(usize::MAX, WorkspaceMenuSource::Chip, name, Some(target), window, cx);
+    }
+
+    fn open_rename_field(
+        &mut self,
+        index: usize,
+        source: WorkspaceMenuSource,
+        name: String,
+        zterm: Option<ZtermRename>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.finish_workspace_rename(false, window, cx);
         let len = name.len();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
@@ -438,6 +473,7 @@ impl Workspace {
             source,
             input,
             _subscription: subscription,
+            zterm,
         });
         cx.notify();
     }
@@ -468,8 +504,19 @@ impl Workspace {
         if focused {
             self.focus_active(window, cx);
         }
-        if commit && !name.is_empty() {
-            self.rename_workspace(rename.index, name, cx);
+        match rename.zterm {
+            // zanagsu: an empty tab name is the automatic one again.
+            Some(ZtermRename::Space(space)) if commit && !name.is_empty() => {
+                self.zterm_link.rename_space(space, &name);
+                self.zterm_link.refresh_now();
+            }
+            Some(ZtermRename::Tab(pane)) if commit => {
+                self.zterm_link.rename_tab(pane, &name);
+                self.zterm_link.refresh_now();
+            }
+            Some(_) => {}
+            None if commit && !name.is_empty() => self.rename_workspace(rename.index, name, cx),
+            None => {}
         }
     }
 
