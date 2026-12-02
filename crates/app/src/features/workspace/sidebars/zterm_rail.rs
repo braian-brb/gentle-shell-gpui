@@ -10,11 +10,12 @@ use super::*;
 
 /// Width of the rail: room for a chip and its bubble.
 const RAIL: f32 = 48.;
-/// A chip's side and corner radius.
-const CHIP: f32 = 28.;
-const CHIP_RADIUS: f32 = 8.;
+/// A chip's width, height and corner radius: flat, so more workspaces fit.
+const CHIP_W: f32 = 37.;
+const CHIP_H: f32 = 19.;
+const CHIP_RADIUS: f32 = 7.;
 /// Between chips, so the avatars of one clear the bubble of the next.
-const CHIP_GAP: f32 = 19.;
+const CHIP_GAP: f32 = 10.;
 /// An avatar's side, and how far each overlaps the one before.
 const AVATAR: f32 = 11.;
 const AVATAR_OVERLAP: f32 = 4.;
@@ -196,7 +197,7 @@ pub(in crate::features::workspace) fn rail_chip(
         h_flex()
             .absolute()
             .top(r(-9.))
-            .right(r(-9.))
+            .right(r(-5.))
             .h(r(13.))
             .px(r(3.))
             .gap(px(1.))
@@ -272,7 +273,8 @@ pub(in crate::features::workspace) fn rail_chip(
     div()
         .relative()
         .flex_none()
-        .size(r(CHIP))
+        .w(r(CHIP_W))
+        .h(r(CHIP_H))
         .rounded(r(CHIP_RADIUS))
         .flex()
         .items_center()
@@ -284,13 +286,14 @@ pub(in crate::features::workspace) fn rail_chip(
         // The orchestrator big in the middle, the number small in the
         // corner; an empty workspace keeps its number in the middle.
         .map(|d| match lead.map(|i| agents[i].who) {
-            Some(who) => d.child(kind_icon(who, who.color(), 14.)).child(
+            // Pushed right: the chip is wide and a two-digit number would touch it.
+            Some(who) => d.pl(r(6.)).child(kind_icon(who, who.color(), 12.)).child(
                 div()
                     .absolute()
-                    .top(r(3.))
+                    .top(r(2.))
                     .left(r(3.))
-                    .text_size(r(9.))
-                    .line_height(r(9.))
+                    .text_size(r(8.))
+                    .line_height(r(8.))
                     .font_weight(if current {
                         FontWeight::BOLD
                     } else {
@@ -411,7 +414,7 @@ impl Workspace {
             .relative()
             .flex_none()
             .w_full()
-            .h(r(CHIP))
+            .h(r(CHIP_H))
             .flex()
             .justify_center()
             .cursor_pointer()
