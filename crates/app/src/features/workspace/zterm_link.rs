@@ -1105,7 +1105,15 @@ impl Workspace {
 
     /// The space Alt+C asked for, once listed: shown, and its pane opened.
     fn zterm_open_awaited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((space, known)) = self.zterm_link.awaiting_tab.as_ref()
+        if self
+            .zterm_link
+            .awaiting_tab
+            .as_ref()
+            .is_some_and(|(_, _, at)| at.elapsed() > Duration::from_secs(15))
+        {
+            self.zterm_link.awaiting_tab = None;
+        }
+        if let Some((space, known, _)) = self.zterm_link.awaiting_tab.as_ref()
             && let Some(row) = self
                 .zterm_link
                 .rows()
@@ -1209,28 +1217,33 @@ impl Workspace {
     /// shown space in the shell's folder, else a new tab there running the
     /// profile's agent (Claude Code with `alt_a_model`/`alt_a_effort`); from
     /// an agent, a shell of the space in its folder, else any of its shells,
-    /// else a new one. `cwd`: the folder when the focused tab is not one of
-    /// zterm's panes.
+    /// else a new one. `kind` and `cwd`: the focused tab's, used when it is
+    /// not one of zterm's panes. `false` when zterm lists nothing yet (down,
+    /// or not read): Alt+A then does what it does without the mirror.
     pub(super) fn zterm_swap_agent_terminal(
         &mut self,
+        kind: Option<PaneKind>,
         cwd: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(space) = self.zterm_link.current_space() else {
-            return;
+            return false;
         };
         let focused = self.zterm_focused_row();
         let (want_agent, cwd) = match &focused {
             Some(row) => (row.agent.is_none(), PathBuf::from(&row.cwd)),
-            None => (true, cwd),
+            None => (kind != Some(PaneKind::Agent), cwd),
         };
         let dir = super::zterm_keys::same_dir(&cwd);
+        // Alt+A opens Claude Code: a Pi (gs) agent is not one to go to then.
+        let claude_only = app_profile::active().alt_a.agent().is_some();
         let rows: Vec<&PaneInfo> = self
             .zterm_link
             .rows()
             .iter()
             .filter(|row| row.space == space && row.agent.is_some() == want_agent)
+            .filter(|row| !(want_agent && claude_only && zterm_link::runs_pi(row)))
             .filter(|row| focused.as_ref().is_none_or(|f| f.id != row.id))
             .collect();
         let pick = rows
@@ -1240,16 +1253,17 @@ impl Workspace {
             .map(|row| (*row).clone());
         if let Some(row) = pick {
             self.open_zterm_pane(&row, window, cx);
-            return;
+            return true;
         }
         let run = want_agent.then(alt_a_command);
         let known = self.zterm_link.rows().iter().map(|row| row.id).collect();
-        self.zterm_link.awaiting_tab = Some((space, known));
+        self.zterm_link.awaiting_tab = Some((space, known, std::time::Instant::now()));
         let cwd = if cwd.is_dir() { cwd } else { self.root() };
         self.zterm_link
             .create_tab(Some(space), &cwd.display().to_string(), run.as_deref());
         self.zterm_link.refresh_now();
         cx.notify();
+        true
     }
 }
 

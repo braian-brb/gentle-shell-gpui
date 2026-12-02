@@ -115,8 +115,9 @@ pub struct Link {
     /// The first read with one more opens its pane here.
     pub awaiting_space: Option<std::collections::HashSet<u64>>,
     /// zanagsu: Alt+A asked the host for a tab in this space; the panes
-    /// there were then. The first read with a new pane in it opens it here.
-    pub awaiting_tab: Option<(u64, std::collections::HashSet<u64>)>,
+    /// there were then, and when it asked. The first read with a new pane in it
+    /// opens it here; after 15 s (the tab never came) it stops waiting.
+    pub awaiting_tab: Option<(u64, std::collections::HashSet<u64>, std::time::Instant)>,
     /// The first read already chose the space to open.
     seeded: bool,
     rx: Option<Receiver<Msg>>,

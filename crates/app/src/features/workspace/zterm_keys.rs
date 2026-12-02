@@ -373,13 +373,14 @@ impl Workspace {
         // Mirroring zterm: the agent or shell is found or made there, so
         // zterm shows it too (a desktop-only agent would not be in zterm).
         if self.zterm_mirror() {
-            let cwd = self
-                .focused_pane()
-                .and_then(|id| self.panes.get(&id))
+            let focused = self.focused_pane().and_then(|id| self.panes.get(&id));
+            let kind = focused.map(|pane| pane.item.kind);
+            let cwd = focused
                 .map(|pane| self.live_cwd(pane, cx))
                 .unwrap_or_else(|| self.root());
-            self.zterm_swap_agent_terminal(cwd, window, cx);
-            return;
+            if self.zterm_swap_agent_terminal(kind, cwd, window, cx) {
+                return;
+            }
         }
         let Some(space) = self.space() else {
             return;
