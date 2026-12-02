@@ -139,7 +139,15 @@ fn init_ui(cx: &mut App) -> Vec<String> {
 #[cfg(feature = "hot")]
 #[unsafe(no_mangle)]
 pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
-    crate::prepare_process();
+    // Once per process: each build has its own -C metadata, so its statics
+    // start fresh; the environment is the process's own.
+    if std::env::var_os("GENTLE_HOT_PREPARED").is_none() {
+        crate::prepare_process();
+        // SAFETY: on the main thread, before the workspace starts any thread.
+        unsafe { std::env::set_var("GENTLE_HOT_PREPARED", "1") };
+    }
+    // Per mount: only the new build's keys fire (old on_action stay registered).
+    cx.clear_key_bindings();
     let key_messages = init_ui(cx);
     integration::register(cx);
     let folder = std::env::var_os("GENTLE_HOT_FOLDER").map(PathBuf::from);
@@ -155,6 +163,13 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
         window.set_window_title(mark);
     }
     workspace.into()
+}
+
+/// zanagsu: the app's assets for the hot base's `application()`.
+#[cfg(feature = "hot")]
+#[unsafe(no_mangle)]
+pub fn gentle_hot_assets() -> Box<dyn AssetSource> {
+    Box::new(assets::AppAssets)
 }
 
 /// Runs the app until its last window closes. `requests` carries later

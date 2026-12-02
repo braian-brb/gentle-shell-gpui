@@ -40,19 +40,37 @@ fn load(libs: &mut Vec<libloading::Library>) -> Result<Mount, String> {
     Ok(mount)
 }
 
+struct Assets(Box<dyn AssetSource>);
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        self.0.load(path)
+    }
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        self.0.list(path)
+    }
+}
+
+/// The app's assets (icons) from the first build, which is never unloaded.
+fn assets(lib: &libloading::Library) -> Assets {
+    type F = fn() -> Box<dyn AssetSource>;
+    let f: F = *unsafe { lib.get::<F>(b"gentle_hot_assets\0") }.expect("gentle_hot_assets");
+    Assets(f())
+}
+
 fn main() {
     let mut libs = Vec::new();
     let mount = load(&mut libs).unwrap_or_else(|e| panic!("hot-app-base: first load: {e}"));
     eprintln!("hot-app-base: pid {} loaded build 1", std::process::id());
-    application().run(move |cx: &mut App| {
+    let assets = assets(&libs[0]);
+    application().with_assets(assets).run(move |cx: &mut App| {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
             app_id: Some("dev.gentle-shell.gpui.hot".into()),
             titlebar: Some(TitlebarOptions { title: Some("Gentle Shell (hot)".into()), ..Default::default() }),
             ..Default::default()
         };
-        let handle = cx.open_window(options, |_, cx| cx.new(|_| Placeholder)).unwrap();
-        let _ = handle.update(cx, |_, window, cx| mount(window, cx));
+        let handle: AnyWindowHandle = cx.open_window(options, |_, cx| cx.new(|_| Placeholder)).unwrap().into();
+        let _ = handle.update(cx, |_, window, cx| { mount(window, cx); });
         cx.activate(true);
         let path = app_path();
         cx.spawn(async move |cx| {

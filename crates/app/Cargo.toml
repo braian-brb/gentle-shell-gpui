@@ -19,6 +19,13 @@ hot = ["dep:hot-deps"]
 name = "gentle-shell-gpui"
 path = "src/main.rs"
 
+# zanagsu: the hot base (zanagsu/hot-app.sh); in this package so it and the
+# app dylib share one feature resolution, hence one libhot_deps.so hash.
+[[bin]]
+name = "hot-app-base"
+path = "src/bin-hot-app-base.rs"
+required-features = ["hot"]
+
 [dependencies]
 anyhow.workspace = true
 async-channel.workspace = true

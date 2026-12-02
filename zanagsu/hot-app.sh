@@ -16,9 +16,9 @@ out=$CARGO_TARGET_DIR/debug
 app() {
     # The [lib] is rlib only (the daily build never links a dylib): the dylib
     # comes from `cargo rustc --crate-type`.
-    (cd "$here" && cargo rustc -q --locked -p gentle-shell-gpui --lib --features hot --crate-type dylib)
-    # Same package set and features as the base build would not matter here:
-    # this graph already holds hot-deps, so its hash matches the base's.
+    # A fresh -C metadata per build: otherwise its types keep the old build's
+    # TypeIds and old observers read new globals with the old layout.
+    (cd "$here" && cargo rustc -q --locked -p gentle-shell-gpui --lib --features hot --crate-type dylib -- -C metadata=hot$(date +%s%N))
 }
 case "${1:-}" in
 app) app ;;
@@ -27,7 +27,9 @@ run)
     LD_LIBRARY_PATH="$out/deps:$out:$sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib" exec "$out/hot-app-base"
     ;;
 *)
-    (cd "$here" && cargo build -q --locked -p hot-deps -p gentle-shell-gpui --features gentle-shell-gpui/hot --bin hot-app-base)
+    # Same package and features as app(): any other selection resolves some dep
+    # differently and rebuilds libhot_deps.so under another hash.
+    (cd "$here" && cargo rustc -q --locked -p gentle-shell-gpui --features hot --bin hot-app-base)
     app
     ;;
 esac
