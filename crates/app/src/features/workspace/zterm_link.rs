@@ -963,7 +963,7 @@ impl Workspace {
         let cwd = PathBuf::from(&row.cwd);
         let cwd = if cwd.is_dir() { cwd } else { self.root() };
         if chat_ready(row) {
-            self.zterm_follow(row, cwd, window, cx);
+            self.zterm_follow(row, cwd, true, window, cx);
             return;
         }
         self.zterm_attach(row.id, cwd, window, cx);
@@ -1002,7 +1002,7 @@ impl Workspace {
                 .get(&terminal)
                 .map(|pane| pane.cwd.clone())
                 .unwrap_or_else(|| self.root());
-            self.zterm_follow(&row, cwd, window, cx);
+            self.zterm_follow(&row, cwd, true, window, cx);
             self.zterm_link.terminals.remove(&row.id);
             if self.panes.contains_key(&terminal) {
                 self.close_pane_now(terminal, window, cx);
@@ -1024,6 +1024,7 @@ impl Workspace {
         &mut self,
         row: &PaneInfo,
         cwd: PathBuf,
+        activate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
