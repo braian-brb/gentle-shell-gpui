@@ -1327,6 +1327,8 @@ fn full_agent() -> DesktopAgent {
             cache: Some(5000),
             reasoning: Some(4000),
         },
+        started_at: None,
+        ended_at: None,
     }
 }
 

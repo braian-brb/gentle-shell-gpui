@@ -135,7 +135,8 @@ impl<'a> Helper<'a> {
     /// What it spent, where the structured channel carries it.
     pub(super) fn cost(&self) -> Option<f64> {
         match self {
-            Self::Structured(agent, _) => Some(agent.usage.cost),
+            // zanagsu: a server without prices sends 0: no cost, not $0.
+            Self::Structured(agent, _) => Some(agent.usage.cost).filter(|cost| *cost > 0.0),
             Self::Legacy(_) => None,
         }
     }
@@ -197,7 +198,17 @@ impl<'a> Helper<'a> {
     }
 
     pub(super) fn elapsed_ms(&self, now: u64) -> Option<u64> {
-        self.live()?.summary.elapsed_ms(now)
+        if let Some(live) = self.live() {
+            return live.summary.elapsed_ms(now);
+        }
+        // zanagsu: the structured entry's own start and end, when it has them.
+        match self {
+            Self::Structured(agent, _) => {
+                let started = agent.started_at?;
+                Some(agent.ended_at.unwrap_or(now).saturating_sub(started))
+            }
+            Self::Legacy(_) => None,
+        }
     }
 
     fn turns(&self) -> Option<u64> {
@@ -627,7 +638,7 @@ impl SessionView {
                     let (model, cost, tokens) = match helper {
                         Helper::Structured(agent, _) => (
                             agent.model.clone(),
-                            Some(agent.usage.cost),
+                            helper.cost(),
                             Some(agent.usage.total),
                         ),
                         Helper::Legacy(_) => (None, None, None),
@@ -1642,7 +1653,9 @@ impl SessionView {
                                 "Model",
                                 agent.model.clone().unwrap_or_else(|| "unavailable".into()),
                             ))
-                            .child(stat("Cost", format_cost(agent.usage.cost))),
+                            .when_some(helper.cost(), |d, cost| {
+                                d.child(stat("Cost", format_cost(cost)))
+                            }),
                     )
                     .when(helper.live().is_some() || agent.turns.is_some(), |d| {
                         d.child(
@@ -2078,6 +2091,8 @@ mod tests {
             tool_calls: None,
             active_tool: None,
             usage,
+            started_at: None,
+            ended_at: None,
         }
     }
 

@@ -162,7 +162,13 @@ impl Follow {
         loop {
             match receiver.recv_timeout(POLL) {
                 Ok(Incoming::Command(command)) => self.command(&command, &mut out)?,
-                Ok(Incoming::State(event)) => self.on_event(&event, &mut out)?,
+                Ok(Incoming::State(event)) => {
+                    if pane_gone(&*self.host, self.pane, &event) {
+                        withdraw_ask(&mut self.ask, &mut out)?;
+                        break;
+                    }
+                    self.on_event(&event, &mut out)?
+                }
                 Ok(Incoming::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
@@ -237,7 +243,8 @@ impl Follow {
             return Ok(());
         };
         let Some(info) = panes.into_iter().find(|info| info.id == self.pane) else {
-            return Ok(());
+            // zanagsu: the pane is gone already: nothing to follow.
+            std::process::exit(0);
         };
         let working = matches!(info.state.as_deref(), Some("working" | "ask"));
         self.follow_transcript(info.transcript, info.session_id);
@@ -503,6 +510,12 @@ impl Follow {
         }
         let info = &event.info;
         self.follow_transcript(info.transcript.clone(), info.session_id.clone());
+        // zanagsu: the pane left its ask without the app answering it (it was
+        // answered in the terminal): the app's dialog goes too.
+        if matches!(event.state(), Some("working" | "done" | "idle")) {
+            withdraw_ask(&mut self.ask, out)?;
+            self.last_ask = None;
+        }
         match event.state() {
             Some("working") => {
                 if !self.busy {
@@ -979,6 +992,8 @@ impl Follow {
                 "options": permissions::OPTIONS,
             }),
         };
+        // A different ask replaced the one shown: that dialog is stale.
+        withdraw_ask(&mut self.ask, out)?;
         self.last_ask = Some(ask.clone());
         self.ask = Some((id, ask));
         self.write(out, &dialog)
@@ -1091,6 +1106,28 @@ fn settings_model() -> Option<String> {
         .iter()
         .find(|entry| entry.id.starts_with(&family) && entry.id.ends_with("[1m]") == long)
         .map(|entry| entry.id.clone())
+}
+
+/// zanagsu: whether `event` says pane `pane` is gone: its `close`, or a
+/// (re)opened event stream (`ready`) whose session no longer lists it.
+pub(crate) fn pane_gone(host: &dyn PaneHost, pane: u64, event: &PaneEvent) -> bool {
+    match event.ev.as_str() {
+        "close" => event.pane == pane,
+        "ready" => host
+            .list()
+            .is_ok_and(|panes| !panes.iter().any(|info| info.id == pane)),
+        _ => false,
+    }
+}
+
+/// zanagsu: withdraw the dialog of an ask the app did not answer. Pi has no
+/// record for it; the app reads `extension_ui_cancel` as "drop dialog `id`".
+pub(crate) fn withdraw_ask(ask: &mut Option<(String, Ask)>, out: &mut impl Write) -> Result<()> {
+    if let Some((id, _)) = ask.take() {
+        writeln!(out, "{}", json!({"type": "extension_ui_cancel", "id": id}))?;
+        out.flush()?;
+    }
+    Ok(())
 }
 
 /// The plan ask's two answers: zterm answers a plan by number, never by

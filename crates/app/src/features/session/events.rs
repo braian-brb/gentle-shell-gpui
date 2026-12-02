@@ -69,11 +69,29 @@ impl SessionView {
                 self.desktop.reset();
                 self.permission.reset(self.desktop.session());
                 self.set_model_default(None, cx);
+                // zanagsu: a bridge following a zterm pane exits cleanly when
+                // that pane closes; the tab that showed it goes with it.
+                if code == Some(0) && self.follow.is_some() {
+                    cx.emit(SessionEvent::CloseRequested);
+                }
             }
         }
     }
 
     fn handle_event(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        // zanagsu: a dialog answered elsewhere (a followed zterm pane answered
+        // in the terminal) is withdrawn by its id; Pi itself never sends this.
+        if event["type"] == "extension_ui_cancel" {
+            if let Some(id) = event["id"].as_str() {
+                let front = self.extension.dialogs.front().map(|d| d.id == id);
+                self.extension.dialogs.retain(|d| d.id != id);
+                if front == Some(true) {
+                    self.prepare_dialog(window, cx);
+                }
+                self.sync_chrome(cx);
+            }
+            return;
+        }
         let answering = self.transcript.streaming_item();
         let effects = self.transcript.apply(event);
         if let Some(ix) = answering

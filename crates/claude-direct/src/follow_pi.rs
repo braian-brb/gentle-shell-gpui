@@ -106,7 +106,13 @@ impl FollowPi {
         loop {
             match receiver.recv_timeout(POLL) {
                 Ok(Incoming::Command(command)) => self.command(&command, &mut out)?,
-                Ok(Incoming::State(event)) => self.on_event(&event, &mut out)?,
+                Ok(Incoming::State(event)) => {
+                    if super::follow::pane_gone(&*self.host, self.pane, &event) {
+                        super::follow::withdraw_ask(&mut self.ask, &mut out)?;
+                        break;
+                    }
+                    self.on_event(&event, &mut out)?
+                }
                 Ok(Incoming::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
@@ -119,8 +125,10 @@ impl FollowPi {
         let Ok(panes) = self.host.list() else {
             return;
         };
-        if let Some(info) = panes.into_iter().find(|info| info.id == self.pane) {
-            self.follow_transcript(info.transcript, info.session_id);
+        match panes.into_iter().find(|info| info.id == self.pane) {
+            Some(info) => self.follow_transcript(info.transcript, info.session_id),
+            // zanagsu: the pane is gone already: nothing to follow.
+            None => std::process::exit(0),
         }
     }
 
@@ -318,7 +326,9 @@ impl FollowPi {
         match event.state() {
             Some("working") => {
                 // Pi goes back to working after each answer: a second, identical
-                // dialog in the same turn is a new ask, not a repeat.
+                // dialog in the same turn is a new ask, not a repeat. An ask
+                // still open was answered in the terminal: its dialog goes.
+                super::follow::withdraw_ask(&mut self.ask, out)?;
                 self.last_ask = None;
                 self.open_turn(out)?;
             }
@@ -329,7 +339,7 @@ impl FollowPi {
                 }
             }
             Some("done" | "idle") => {
-                self.ask = None;
+                super::follow::withdraw_ask(&mut self.ask, out)?;
                 self.last_ask = None;
                 self.close_turn(out, false)?;
             }
@@ -454,6 +464,7 @@ impl FollowPi {
                 "options": options_of(&ask),
             }),
         };
+        super::follow::withdraw_ask(&mut self.ask, out)?;
         self.last_ask = Some(ask.clone());
         self.ask = Some((id, ask));
         self.write(out, &dialog)

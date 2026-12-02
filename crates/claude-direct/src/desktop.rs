@@ -97,6 +97,13 @@ struct Agent {
     tool_calls: u64,
     active_tool: Option<String>,
     total_tokens: u64,
+    /// zanagsu: the first and last timestamps of its transcript (Unix ms).
+    first_at: Option<u64>,
+    last_at: Option<u64>,
+    /// zanagsu: each assistant message's usage (input, output, cache read) by
+    /// message id: Claude Code writes one record per content block, each
+    /// carrying the message's usage, so the last one of an id counts.
+    usage: HashMap<String, (u64, u64, u64)>,
 }
 
 impl Agent {
@@ -110,7 +117,20 @@ impl Agent {
     }
 
     fn value(&self) -> Value {
-        json!({
+        let mut usage = json!({"total": self.total_tokens, "cost": 0.0});
+        if !self.usage.is_empty() {
+            let (input, output, cache) = self.usage.values().fold((0, 0, 0), |sum, u| {
+                (sum.0 + u.0, sum.1 + u.1, sum.2 + u.2)
+            });
+            usage = json!({
+                "total": input + output + cache,
+                "cost": 0.0,
+                "input": input,
+                "output": output,
+                "cache": cache,
+            });
+        }
+        let mut value = json!({
             "id": self.id,
             "agent": self.agent,
             "status": self.status,
@@ -119,9 +139,67 @@ impl Agent {
             "turns": self.turns,
             "toolCalls": self.tool_calls,
             "activeTool": self.active_tool,
-            "usage": {"total": self.total_tokens, "cost": 0.0},
-        })
+            "usage": usage,
+        });
+        if let Some(first) = self.first_at {
+            value["startedAt"] = json!(first);
+            // A running one's time runs to now, on the app's clock.
+            if self.status != "running" {
+                value["endedAt"] = json!(self.last_at.unwrap_or(first));
+            }
+        }
+        value
     }
+
+    /// zanagsu: one record of its own transcript: its time span and, for an
+    /// assistant message, its usage. `true` when either moved.
+    fn track(&mut self, record: &Value) -> bool {
+        let mut changed = false;
+        if let Some(at) = record["timestamp"].as_str().and_then(iso_ms) {
+            if self.first_at.is_none_or(|first| at < first) {
+                self.first_at = Some(at);
+                changed = true;
+            }
+            if self.last_at.is_none_or(|last| at > last) {
+                self.last_at = Some(at);
+                changed = true;
+            }
+        }
+        let message = &record["message"];
+        if record["type"] == "assistant"
+            && let Some(id) = message["id"].as_str()
+            && message["usage"].is_object()
+        {
+            let field = |name: &str| message["usage"][name].as_u64().unwrap_or(0);
+            let usage = (
+                field("input_tokens") + field("cache_creation_input_tokens"),
+                field("output_tokens"),
+                field("cache_read_input_tokens"),
+            );
+            changed |= self.usage.insert(id.to_string(), usage) != Some(usage);
+        }
+        changed
+    }
+}
+
+/// zanagsu: an RFC 3339 UTC timestamp (`2026-12-01T10:20:30.123Z`) as Unix ms.
+fn iso_ms(text: &str) -> Option<u64> {
+    let (date, time) = text.split_once('T')?;
+    let mut date = date.split('-').map(|part| part.parse::<i64>().ok());
+    let (y, m, d) = (date.next()??, date.next()??, date.next()??);
+    let time = time.trim_end_matches('Z');
+    let mut parts = time.splitn(3, ':');
+    let (h, min) = (parts.next()?.parse::<i64>().ok()?, parts.next()?.parse::<i64>().ok()?);
+    let secs: f64 = parts.next()?.parse().ok()?;
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let ms = (days * 86_400 + h * 3600 + min * 60) * 1000 + (secs * 1000.0).round() as i64;
+    u64::try_from(ms).ok()
 }
 
 struct Job {
@@ -170,7 +248,14 @@ pub struct Desktop {
 impl Desktop {
     /// Take one Claude Code record. `true` when the app's lists changed.
     pub fn observe(&mut self, record: &Value) -> bool {
-        match record["type"].as_str() {
+        // zanagsu: a subagent's own transcript record (`agent_id` is the task
+        // it is filed under) also moves its time span and usage.
+        let tracked = record["agent_id"]
+            .as_str()
+            .and_then(|task| self.task_of_tool.get(task).cloned())
+            .and_then(|id| self.agents.get_mut(&id))
+            .is_some_and(|agent| agent.track(record));
+        tracked | match record["type"].as_str() {
             Some("system") => self.system(record),
             Some("assistant") => self.assistant(record),
             Some("user") => self.result(record),
@@ -221,6 +306,9 @@ impl Desktop {
                             tool_calls: 0,
                             active_tool: None,
                             total_tokens: 0,
+                            first_at: None,
+                            last_at: None,
+                            usage: HashMap::new(),
                         };
                         if let Some(task) = record["task_id"].as_str() {
                             self.task_of_tool.insert(task.to_string(), id.clone());
@@ -489,12 +577,11 @@ impl Desktop {
         json!({"agents": self.ordered_agents()})
     }
 
+    /// zanagsu: the running ones first, each group in start order.
     fn ordered_agents(&self) -> Vec<Value> {
-        self.order
-            .iter()
-            .filter_map(|id| self.agents.get(id))
-            .map(Agent::value)
-            .collect()
+        let mut agents: Vec<&Agent> = self.order.iter().filter_map(|id| self.agents.get(id)).collect();
+        agents.sort_by_key(|agent| agent.status != "running");
+        agents.into_iter().map(Agent::value).collect()
     }
 
     /// Every background job, in the order Claude Code started them.

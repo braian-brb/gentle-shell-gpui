@@ -1841,6 +1841,10 @@ pub struct DesktopAgent {
     pub tool_calls: Option<u64>,
     pub active_tool: Option<String>,
     pub usage: DesktopAgentUsage,
+    /// zanagsu: when it started and ended (Unix ms), for a server that knows
+    /// (the zterm bridge reads them off the subagent's transcript).
+    pub started_at: Option<u64>,
+    pub ended_at: Option<u64>,
 }
 
 impl DesktopAgent {
@@ -1864,6 +1868,8 @@ impl DesktopAgent {
             tool_calls: optional_u64_field(data, "toolCalls")?,
             active_tool: text_field(data, "activeTool")?,
             usage: DesktopAgentUsage::from_data(field_object(data, "usage")?)?,
+            started_at: optional_u64_field(data, "startedAt")?,
+            ended_at: optional_u64_field(data, "endedAt")?,
         })
     }
 }
