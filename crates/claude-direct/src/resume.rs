@@ -261,6 +261,19 @@ fn one_line(text: &str) -> String {
 }
 
 pub(crate) fn user_message(record: &Value, messages: &mut Vec<Value>) {
+    // zanagsu: a record another part of Claude Code wrote (`origin.kind` is
+    // `task-notification`, `peer`, …) is not the person typing. Opening a
+    // tab reads the history through here, so it is the same small `notice`
+    // row the live stream draws, never a bubble of tags.
+    if record["origin"]["kind"]
+        .as_str()
+        .is_some_and(|kind| kind != "human")
+    {
+        if let Some(line) = crate::follow::system_line(&record["message"]["content"]) {
+            messages.push(json!({"role": "notice", "content": line}));
+        }
+        return;
+    }
     match command(record) {
         Some(Command::Call(line)) => return messages.push(command_notice(&line)),
         Some(Command::Output(output)) => {
@@ -379,6 +392,24 @@ fn usage(usage: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// zanagsu: a job's end read from the history is the notice row the live
+    /// stream draws, not a user bubble of `<task-notification>` tags.
+    #[test]
+    fn a_task_notification_in_the_history_is_a_notice() {
+        let messages = messages_in([json!({
+            "type": "user",
+            "origin": {"kind": "task-notification"},
+            "message": {"role": "user", "content": "<task-notification>\n<task-id>j-1</task-id>\n<status>completed</status>\n<summary>Background command \"npm test\" completed (exit code 0)</summary>\n</task-notification>"},
+        })]);
+        assert_eq!(
+            messages,
+            vec![json!({
+                "role": "notice",
+                "content": "Background command \"npm test\" completed (exit code 0)",
+            })]
+        );
+    }
 
     /// A transcript written by the real `claude` 2.1.333: one prompt, an
     /// assistant tool call, and the tool's answer.

@@ -1644,7 +1644,7 @@ fn usage(usage: &Value) -> Value {
 /// there: `Background command "npm test" completed (exit code 0)`), else its
 /// first line of prose. `None` when the text is only markup, so nothing is
 /// shown rather than a line of tags.
-fn system_line(content: &Value) -> Option<String> {
+pub(crate) fn system_line(content: &Value) -> Option<String> {
     let text = text_of(content);
     let summary = text
         .split("<summary>")
