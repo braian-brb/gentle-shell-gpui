@@ -52,6 +52,11 @@ pub struct FollowPi {
     /// The conversation as it was when the tab opened, for `get_messages`.
     messages: Vec<Value>,
     model: Value,
+    /// The session's thinking level, when it recorded one.
+    thinking: Option<String>,
+    /// The model and level the app was last told, so a change (a `/model`,
+    /// a `/thinking`, another session) goes out once.
+    shown: (Value, Option<String>),
     busy: bool,
     /// The ask the pane waits on, with the dialog id the app answers.
     ask: Option<(String, Ask)>,
@@ -70,6 +75,8 @@ impl FollowPi {
             tail: Tail::default(),
             messages: Vec::new(),
             model: Value::Null,
+            thinking: None,
+            shown: (Value::Null, None),
             busy: false,
             ask: None,
             last_ask: None,
@@ -88,6 +95,7 @@ impl FollowPi {
             sender,
         );
         self.seed_from_list();
+        self.shown = (self.model_object(), self.thinking.clone());
         let stdout = std::io::stdout();
         let mut out = stdout.lock();
         loop {
@@ -127,6 +135,7 @@ impl FollowPi {
         let entries = entries_of(&path);
         self.messages = branch_messages(&entries);
         self.model = last_model(&entries);
+        self.thinking = last_thinking(&entries);
         self.tail.skip(&path);
         self.transcript = Some(path);
     }
@@ -193,15 +202,40 @@ impl FollowPi {
                 let text = self.last_text.clone();
                 self.respond(out, id, kind, json!({"text": text}))
             }
-            // The pane's model, thinking and name are its Pi's own: the app's
-            // pickers stop at yes instead of pretending to change them.
-            "set_model" | "set_thinking_level" | "set_session_name" | "clear_queue" => {
-                let data = match kind {
-                    "set_model" => self.model.clone(),
-                    _ => Value::Null,
+            // The pane's model and thinking are its Pi's own: the choice is
+            // typed there (`/model provider/id`, `/thinking level`) and the
+            // tab shows what the session file then records, not the choice.
+            "set_model" => {
+                let requested = command["modelId"].as_str().unwrap_or_default();
+                if requested.is_empty() {
+                    return self.fail(out, id, kind, "set_model names no model");
+                }
+                let provider = crate::catalog::catalog()
+                    .find(requested)
+                    .map(|entry| entry.provider_id.clone())
+                    .or_else(|| command["provider"].as_str().map(str::to_lowercase))
+                    .filter(|provider| !provider.is_empty());
+                let reference = match provider {
+                    Some(provider) => format!("{provider}/{requested}"),
+                    None => requested.to_string(),
                 };
+                if let Err(error) = self.host.send(self.pane, &format!("/model {reference}"), true) {
+                    return self.fail(out, id, kind, &format!("{error:#}"));
+                }
+                let data = self.model_object();
                 self.respond(out, id, kind, data)
             }
+            "set_thinking_level" => {
+                let level = command["level"].as_str().unwrap_or_default();
+                if level.is_empty() {
+                    return self.fail(out, id, kind, "set_thinking_level names no level");
+                }
+                if let Err(error) = self.host.send(self.pane, &format!("/thinking {level}"), true) {
+                    return self.fail(out, id, kind, &format!("{error:#}"));
+                }
+                self.respond(out, id, kind, Value::Null)
+            }
+            "set_session_name" | "clear_queue" => self.respond(out, id, kind, Value::Null),
             "new_session" => self.fail(
                 out,
                 id,
@@ -315,8 +349,11 @@ impl FollowPi {
         // Unreadable is no growth: Pi may be rewriting it.
         let entries = self.tail.read(&path).unwrap_or_default();
         for entry in &entries {
-            if entry["type"] == "model_change" {
-                self.model = model_of(entry);
+            if let Some(model) = model_in(entry) {
+                self.model = model;
+            }
+            if entry["type"] == "thinking_level_change" {
+                self.thinking = entry["thinkingLevel"].as_str().map(str::to_string);
             }
             if entry["type"] != "message" || entry["message"]["role"] == "system" {
                 continue;
@@ -329,6 +366,34 @@ impl FollowPi {
             let events = live_events(&entry["message"]);
             self.emit(&events, out)?;
         }
+        self.publish_model(out)
+    }
+
+    /// The model as the app's picker takes it: thinking levels only when
+    /// the session recorded one (a fixed `off` would be made up).
+    fn model_object(&self) -> Value {
+        let mut model = self.model.clone();
+        if model.is_object() {
+            model["reasoning"] = json!(self.thinking.is_some());
+        }
+        model
+    }
+
+    /// Say a model or thinking level the app has not been told yet.
+    fn publish_model(&mut self, out: &mut impl Write) -> Result<()> {
+        let now = (self.model_object(), self.thinking.clone());
+        if now == self.shown {
+            return Ok(());
+        }
+        if now.0 != self.shown.0 && !now.0.is_null() {
+            self.write(out, &json!({"type": "model_changed", "model": now.0}))?;
+        }
+        if now.1 != self.shown.1
+            && let Some(level) = &now.1
+        {
+            self.write(out, &json!({"type": "thinking_level_changed", "level": level}))?;
+        }
+        self.shown = now;
         Ok(())
     }
 
@@ -400,8 +465,8 @@ impl FollowPi {
 
     fn state_object(&self) -> Value {
         json!({
-            "model": self.model,
-            "thinkingLevel": "off",
+            "model": self.model_object(),
+            "thinkingLevel": self.thinking.as_deref().unwrap_or("off"),
             "isStreaming": self.busy,
             "isCompacting": false,
             "steeringMode": "all",
@@ -474,13 +539,35 @@ fn model_of(entry: &Value) -> Value {
     model
 }
 
+/// The model an entry says the session runs: a `model_change`, or the
+/// provider and model of an assistant reply.
+fn model_in(entry: &Value) -> Option<Value> {
+    if entry["type"] == "model_change" {
+        return Some(model_of(entry));
+    }
+    let message = &entry["message"];
+    if entry["type"] != "message" || message["role"] != "assistant" {
+        return None;
+    }
+    let id = message["model"].as_str().filter(|id| !id.is_empty())?;
+    let mut model = models::model_object(id);
+    if let Some(provider) = message["provider"].as_str() {
+        model["provider"] = json!(provider);
+    }
+    Some(model)
+}
+
 fn last_model(entries: &[Value]) -> Value {
+    entries.iter().rev().find_map(model_in).unwrap_or(Value::Null)
+}
+
+fn last_thinking(entries: &[Value]) -> Option<String> {
     entries
         .iter()
         .rev()
-        .find(|entry| entry["type"] == "model_change")
-        .map(model_of)
-        .unwrap_or(Value::Null)
+        .find(|entry| entry["type"] == "thinking_level_change")
+        .and_then(|entry| entry["thinkingLevel"].as_str())
+        .map(str::to_string)
 }
 
 fn text_of(message: &Value) -> String {

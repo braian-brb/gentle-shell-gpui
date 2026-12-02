@@ -152,6 +152,32 @@ impl Catalog {
         }
     }
 
+    /// The entry a model's display name means, as Claude Code's `/model`
+    /// says it (`Opus 5.5`, `Opus 5.5 (1M context)`): compared without
+    /// `Claude`, `context`, spaces or punctuation, so `Claude Opus 5.5 (1M)`
+    /// matches.
+    pub fn by_name(&self, name: &str) -> Option<&Entry> {
+        fn key(name: &str) -> String {
+            name.to_lowercase()
+                .replace("claude", "")
+                .replace("context", "")
+                .chars()
+                .filter(|c| c.is_alphanumeric() || *c == '.')
+                .collect()
+        }
+        let wanted = key(name);
+        (!wanted.is_empty())
+            .then(|| self.entries.iter().find(|entry| key(&entry.name) == wanted))
+            .flatten()
+    }
+
+    /// The entry a model id from a transcript means: Claude Code writes the
+    /// id without its `[1m]` suffix, so a bare id falls back to its base.
+    pub fn find_id(&self, model: &str) -> Option<&Entry> {
+        self.find(model)
+            .or_else(|| self.find(model.strip_suffix("[1m]").unwrap_or(model)))
+    }
+
     /// A model name as the app may send it (`id` or `provider/id`), turned
     /// into the id `claude` takes. Anything unknown is passed through without
     /// its provider prefix: a model this file does not list is still Claude

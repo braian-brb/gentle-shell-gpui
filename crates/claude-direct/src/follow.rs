@@ -72,6 +72,9 @@ pub struct Follow {
     host: Box<dyn PaneHost>,
     pane: u64,
     model: String,
+    /// The transcript named `model` (until then it is Claude Code's default
+    /// from its settings, or the bridge's own).
+    model_known: bool,
     /// The pane's Claude Code session id, when the host says it.
     claude_session: Option<String>,
     transcript: Option<PathBuf>,
@@ -119,7 +122,8 @@ impl Follow {
     fn new(options: Options, host: Box<dyn PaneHost>, pane: u64) -> Self {
         let requested = args::model(&options);
         Self {
-            model: crate::catalog::catalog().resolve(&requested),
+            model: settings_model().unwrap_or_else(|| crate::catalog::catalog().resolve(&requested)),
+            model_known: false,
             host,
             pane,
             claude_session: None,
@@ -350,16 +354,19 @@ impl Follow {
                 json!({"text": self.last_text}),
                 true,
             ),
-            // The pane's own model and thinking are Claude Code's: the app's
-            // pickers stop at saying yes instead of pretending to change them.
-            "set_model" => {
-                if let Some(model) = command["modelId"].as_str().filter(|id| !id.is_empty()) {
-                    self.model = model.to_string();
-                }
-                let object = models::model_object(&self.model);
-                self.respond(out, id, "set_model", object, true)
-            }
-            "set_thinking_level" | "set_session_name" | "clear_queue" => self.respond(
+            // The pane's model is Claude Code's: the choice is typed there as
+            // `/model`, and the tab keeps showing the model the transcript
+            // says until it says another.
+            "set_model" => self.set_model(command, id, out),
+            // Its effort is not in the transcript either: the tab offers no
+            // thinking level (the model object says `reasoning: false`).
+            "set_thinking_level" => self.fail_error(
+                out,
+                id,
+                "set_thinking_level",
+                "This tab follows a zterm pane: set Claude Code's effort in the terminal.",
+            ),
+            "set_session_name" | "clear_queue" => self.respond(
                 out,
                 id,
                 command["type"].as_str().unwrap_or_default(),
@@ -387,6 +394,59 @@ impl Follow {
                 &format!("{other} is not supported by a followed pane"),
             ),
         }
+    }
+
+    /// `/model <id>` typed in the pane (queued by Claude Code when a turn is
+    /// running). The answer is the model the pane runs now: the new one is
+    /// only shown once the transcript confirms it (`model_changed`).
+    fn set_model(&mut self, command: &Value, id: Value, out: &mut impl Write) -> Result<()> {
+        let requested = command["modelId"].as_str().unwrap_or_default();
+        if requested.is_empty() {
+            return self.fail_error(out, id, "set_model", "set_model names no model");
+        }
+        let entry = crate::catalog::catalog().entry(requested);
+        // A model behind another endpoint needs Claude Code started with its
+        // environment; `/model` in a running pane cannot switch to it.
+        if entry.base_url.is_some() {
+            return self.fail_error(
+                out,
+                id,
+                "set_model",
+                &format!(
+                    "{} runs on another backend: the followed pane's Claude Code cannot switch to it with /model.",
+                    entry.name
+                ),
+            );
+        }
+        if let Err(error) = self.host.send(self.pane, &format!("/model {}", entry.id), true) {
+            return self.fail_error(out, id, "set_model", &format!("{error:#}"));
+        }
+        self.respond(out, id, "set_model", self.model_object(), true)
+    }
+
+    /// The pane's model as the app's picker knows it. `reasoning: false`:
+    /// Claude Code's effort is not in the transcript, so the tab draws no
+    /// thinking level rather than a made-up one.
+    fn model_object(&self) -> Value {
+        let mut object = models::model_object(&self.model);
+        object["reasoning"] = json!(false);
+        object
+    }
+
+    /// A record that names the pane's model (a reply, or `/model`'s own
+    /// answer) moves the tab's chip when it is another one.
+    fn note_model(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        let current = self.model_known.then_some(self.model.as_str());
+        let Some(model) = pane_model(record, current) else {
+            return Ok(());
+        };
+        self.model_known = true;
+        if model == self.model {
+            return Ok(());
+        }
+        self.model = model;
+        let event = json!({"type": "model_changed", "model": self.model_object()});
+        self.write(out, &event)
     }
 
     fn prompt(&mut self, command: &Value, id: Value, out: &mut impl Write) -> Result<()> {
@@ -500,6 +560,7 @@ impl Follow {
         if let Some(history) = self.history.take() {
             self.tail_subagents(out)?;
             for record in &history {
+                self.note_model(record, out)?;
                 self.observe(record);
             }
             self.publish_lists(out)?;
@@ -515,6 +576,7 @@ impl Follow {
     }
 
     fn record(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        self.note_model(record, out)?;
         // A prompt waiting behind the turn is not the chat: it is the app's
         // `N queued` label until Claude Code sends it for real.
         if record["type"] == "queue-operation" {
@@ -955,7 +1017,7 @@ impl Follow {
 
     fn state_object(&self) -> Value {
         json!({
-            "model": models::model_object(&self.model),
+            "model": self.model_object(),
             "thinkingLevel": "off",
             "isStreaming": self.busy,
             "isCompacting": false,
@@ -968,6 +1030,67 @@ impl Follow {
             "pendingMessageCount": 0,
         })
     }
+}
+
+/// The model a session record says the pane runs, against `current`, as the
+/// id the catalog lists: a reply's `message.model`, or `/model`'s answer
+/// (`Set model to \`Opus 5.5\``). A reply never carries `[1m]`, so one on the
+/// same base model as `current` keeps it.
+fn pane_model(record: &Value, current: Option<&str>) -> Option<String> {
+    if record["isSidechain"] == true {
+        return None;
+    }
+    let catalog = crate::catalog::catalog();
+    match record["type"].as_str()? {
+        "assistant" => {
+            let model = record["message"]["model"].as_str()?;
+            // `<synthetic>` is Claude Code's own error reply, no model's.
+            if model.is_empty() || model.starts_with('<') {
+                return None;
+            }
+            let base = |id: &str| id.strip_suffix("[1m]").unwrap_or(id).to_string();
+            if let Some(current) = current
+                && base(model) == base(current)
+            {
+                return Some(current.to_string());
+            }
+            Some(catalog.find_id(model).map_or_else(|| model.to_string(), |entry| entry.id.clone()))
+        }
+        "user" => {
+            let text = record["message"]["content"].as_str()?;
+            let named = text.split("Set model to `").nth(1)?.split('`').next()?;
+            catalog.by_name(named).map(|entry| entry.id.clone())
+        }
+        _ => None,
+    }
+}
+
+/// The model Claude Code starts with, from its user settings (`model`: an id
+/// or an alias such as `opus`), as the id the catalog lists: what a pane
+/// whose transcript has no reply yet runs.
+fn settings_model() -> Option<String> {
+    let dir = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
+    };
+    let text = std::fs::read_to_string(dir.join("settings.json")).ok()?;
+    let settings: Value = serde_json::from_str(&text).ok()?;
+    let model = settings["model"].as_str()?;
+    let catalog = crate::catalog::catalog();
+    if let Some(entry) = catalog.find_id(model) {
+        return Some(entry.id.clone());
+    }
+    // An alias (`opus`, `opus[1m]`): the first Claude model of that family.
+    let (alias, long) = match model.strip_suffix("[1m]") {
+        Some(alias) => (alias, true),
+        None => (model, false),
+    };
+    let family = format!("claude-{}-", alias.to_lowercase());
+    catalog
+        .entries
+        .iter()
+        .find(|entry| entry.id.starts_with(&family) && entry.id.ends_with("[1m]") == long)
+        .map(|entry| entry.id.clone())
 }
 
 /// The plan ask's two answers: zterm answers a plan by number, never by

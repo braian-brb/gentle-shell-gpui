@@ -1015,8 +1015,10 @@ impl SessionView {
     pub(super) fn set_model(&mut self, model: ModelInfo, cx: &mut Context<Self>) {
         let command = json!({"type": "set_model", "provider": model.provider, "modelId": model.id});
         self.request(command, cx, move |this, result, cx| {
-            if this.report(result).is_some() {
-                this.models.current = Some(model);
+            if let Some(data) = this.report(result) {
+                // The model the backend answers with: a followed pane only
+                // switches once its transcript says so (`model_changed`).
+                this.models.current = ModelInfo::parse(&data).or(Some(model));
                 this.refresh_stats(cx);
                 this.refresh_thinking_levels(cx);
                 this.request(json!({"type": "get_state"}), cx, |this, result, _| {

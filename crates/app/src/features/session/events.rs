@@ -11,7 +11,7 @@ use pi_rpc::{Incoming, UiAnswer, UiMethod, UiRequest};
 use serde_json::Value;
 
 use super::state::desktop;
-use super::state::{BackendStatus, Dialog, TurnActivity};
+use super::state::{BackendStatus, Dialog, ModelInfo, TurnActivity};
 use super::{SessionEvent, SessionView, view};
 use crate::features::browser::CanvasNotice;
 use crate::features::genui::{DiagramEvent, Surface, TemplatesEvent, TemplatesView};
@@ -113,6 +113,13 @@ impl SessionView {
             }
             Some("session_info_changed") => {
                 self.session_name = event["name"].as_str().map(str::to_string);
+            }
+            // A backend whose model changes on its own (a followed pane's
+            // `/model`) says so; the chip follows.
+            Some("model_changed") => {
+                if let Some(model) = ModelInfo::parse(&event["model"]) {
+                    self.models.current = Some(model);
+                }
             }
             Some("thinking_level_changed") => {
                 self.models.thinking = event["level"].as_str().unwrap_or("off").to_string();

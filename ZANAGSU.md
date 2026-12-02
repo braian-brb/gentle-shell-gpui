@@ -232,6 +232,24 @@ instead (`app_profile::PATCHED_BUILD`).
    `›` line), and the Desktop channel is Claude-only. A Pi pane with no
    transcript (an older zterm-status) opens the terminal as before.
 
+   The model chip is the pane's: follow mode reads it from the transcript
+   (Claude Code: the last reply's `message.model`, matched to the catalog id
+   — a reply never says `[1m]`, so the same base model keeps it — or
+   `/model`'s own `Set model to \`Opus 5.5\`` answer, matched by name; until
+   then Claude Code's `settings.json` `model`, aliases like `opus` included.
+   Pi: the last `model_change` or assistant reply's provider/model) and says
+   a change with a `model_changed` event, which the app's `events.rs` applies
+   to `models.current`. Picking a model types `/model <id>` (Pi: `/model
+   provider/id`) into the pane; `set_model` answers with the model the pane
+   still runs and the app takes the answer (`rpc.rs::set_model`), so the chip
+   moves only once the transcript confirms it. A model behind another
+   endpoint (`base_url`) is refused: a running Claude Code cannot switch
+   backend. Claude Code's effort is not in its transcript, so a Claude follow
+   tab reports `reasoning: false` (no thinking chip) and refuses
+   `set_thinking_level`; Pi reports its `thinking_level_change` level
+   (`thinking_level_changed` on a change) and `set_thinking_level` types
+   `/thinking <level>`.
+
    The same follow tab serves `gentle-shell.desktop-rpc/v1` from those
    transcripts, so the agents dock, the jobs chip and the counters follow the
    pane as they follow a tab of their own: `get_commands` lists
