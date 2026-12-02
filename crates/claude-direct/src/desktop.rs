@@ -103,6 +103,8 @@ struct Agent {
     /// zanagsu: the first and last timestamps of its transcript (Unix ms).
     first_at: Option<u64>,
     last_at: Option<u64>,
+    /// zanagsu: when its closing record says it ended (Unix ms), else when that record was read.
+    ended_at: Option<u64>,
     /// zanagsu: each assistant message's usage (input, output, cache read) by
     /// message id: Claude Code writes one record per content block, each
     /// carrying the message's usage, so the last one of an id counts.
@@ -172,7 +174,7 @@ impl Agent {
             value["startedAt"] = json!(first);
             // A running one's time runs to now, on the app's clock.
             if self.status != "running" {
-                value["endedAt"] = json!(self.last_at.unwrap_or(first));
+                value["endedAt"] = json!(self.ended_at.or(self.last_at).unwrap_or(first));
             }
         }
         value
@@ -339,6 +341,7 @@ impl Desktop {
                             total_tokens: 0,
                             first_at: None,
                             last_at: None,
+                            ended_at: None,
                             usage: HashMap::new(),
                         };
                         if let Some(task) = record["task_id"].as_str() {
@@ -439,6 +442,7 @@ impl Desktop {
         if let Some(agent) = self.agents.get_mut(&agent_id) {
             agent.status = status.to_string();
             agent.active_tool = None;
+            agent.ended_at = ended_at;
             return true;
         }
         if let Some(job) = self.jobs.get_mut(id) {
