@@ -144,6 +144,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> PaneId {
         let session = cx.new(|cx| SessionView::new(cwd.clone(), prompt, window, cx, start_now));
+        // zanagsu: the agent Alt+A asked for, before the backend starts.
+        if let Some(agent) = self.next_agent.take() {
+            session.update(cx, |s, _| s.set_claude_direct(agent));
+        }
         if let Some(path) = resume.clone() {
             session.update(cx, |s, cx| s.resume_when_ready(path, cx));
         }

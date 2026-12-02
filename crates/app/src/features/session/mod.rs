@@ -191,6 +191,9 @@ pub struct SessionView {
     /// zanagsu: set before the backend starts to make this tab follow a zterm
     /// pane with the Claude bridge instead of running Pi.
     follow: Option<ZtermFollow>,
+    /// zanagsu: set before the backend starts to run Claude Code through its
+    /// bridge in this tab instead of the profile's agent (Alt+A).
+    direct: Option<crate::features::app_profile::AltAgent>,
     /// zanagsu: the composer's draft and the followed pane's input box as one
     /// (patch 14), while the tab is on screen.
     draft: view::DraftShare,
@@ -468,6 +471,7 @@ impl SessionView {
             canvas: None,
             runs_on: None,
             follow: None,
+            direct: None, // zanagsu
             draft: view::DraftShare::default(),
             web_shown: false,
             composer,
@@ -609,6 +613,17 @@ impl SessionView {
     /// Code session); set before the backend starts.
     pub fn set_zterm_follow(&mut self, follow: ZtermFollow) {
         self.follow = Some(follow);
+    }
+
+    /// zanagsu: run Claude Code through its bridge in this tab, on `agent`'s
+    /// model and effort (Alt+A); before the backend starts.
+    pub fn set_claude_direct(&mut self, agent: crate::features::app_profile::AltAgent) {
+        self.direct = Some(agent);
+    }
+
+    /// zanagsu: this tab runs Claude Code through its bridge (Alt+A).
+    pub fn is_claude_direct(&self) -> bool {
+        self.direct.is_some()
     }
 
     /// The zterm pane this tab follows, if it follows one.

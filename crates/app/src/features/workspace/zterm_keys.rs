@@ -9,7 +9,7 @@
 //! | Alt+U I O J K L M , . | workspace 1..9 |
 //! | Alt+D / Alt+E | next / previous agent in the rail, across workspaces |
 //! | Alt+Shift+D / Alt+Shift+E | move the workspace down / up |
-//! | Alt+A | the other kind fills the tab (terminal ↔ agent), the other one hidden |
+//! | Alt+A | the other kind fills the tab (terminal ↔ agent), the other one hidden; only this workspace's panes, an agent in the shell's live folder (else a new one: `alt_a_agent`, zanagsu = Claude Code, Opus 5.5, medium) |
 //! | Alt+C, Ctrl+Shift+N | new workspace in the current folder, with a terminal |
 //! | Alt+W | delete the workspace (no prompt, like zterm) |
 //! | Alt+1..9 | tab 1..9 |
@@ -22,8 +22,11 @@
 //! | Ctrl+Shift+B | sidebar |
 //! | Ctrl+Shift+P | palette |
 
+use std::path::{Path, PathBuf};
+
 use super::*;
 use crate::features::app_profile;
+use crate::features::terminal::TerminalView;
 
 actions!(
     zanagsu,
@@ -180,7 +183,12 @@ impl Workspace {
     }
 
     /// Workspace `index` (upstream's sidebar shows them all, nothing to fold).
-    pub(super) fn follow_workspace(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn follow_workspace(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if index < self.spaces.len() {
             self.switch_workspace(index, window, cx);
         }
@@ -266,9 +274,7 @@ impl Workspace {
                     .then(|| leaves.iter().position(|p| p == focused))
                     .flatten()
             }
-            TabState::Unbuilt(saved) => {
-                (saved.layout.len() > 1).then_some(saved.focused)
-            }
+            TabState::Unbuilt(saved) => (saved.layout.len() > 1).then_some(saved.focused),
         });
         (s, Some(t), leaf)
     }
@@ -311,19 +317,27 @@ impl Workspace {
 
     /// Alt+A: from a terminal to an agent, from an agent to a terminal, and
     /// only that one fills the tab (zterm's fill, not a half split): the
-    /// other pane stays open and alive behind it. The other kind is looked
-    /// for in this tab, then in the workspace's other tabs; none: the pane
-    /// in front splits with a new one in its folder.
+    /// other pane stays open and alive behind it. Only this workspace counts
+    /// ([`alt_a_pick`]): from a terminal, an agent in the folder its shell is
+    /// in now (after `cd`/`z`), else a new one there, running the profile's
+    /// `alt_a_agent` (zanagsu: Claude Code, Opus 5.5, medium effort); from an
+    /// agent, a terminal in its folder, else any terminal, else a new one.
     fn swap_agent_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // What fills the tab now: the pane Alt+A filled it with, else the
-        // focused one. A pane closed since is no longer here.
-        let front = [self.zoom, self.focused_pane()]
-            .into_iter()
-            .flatten()
-            .find(|id| self.panes.contains_key(id));
+        let Some(space) = self.space() else {
+            return;
+        };
+        // What fills the tab now: the pane Alt+A filled it with while it is
+        // still in the shown tab (`zoom` is one for the window, it may be a
+        // pane of another workspace), else the focused one.
+        let shown = self.tab().and_then(|t| t.built_tree()).map(|t| t.leaves());
+        let front = self
+            .zoom
+            .filter(|id| shown.as_ref().is_some_and(|l| l.contains(id)))
+            .or_else(|| self.focused_pane())
+            .filter(|id| self.panes.contains_key(id));
         let Some((kind, cwd)) = front.and_then(|id| {
             let pane = self.panes.get(&id)?;
-            Some((pane.item.kind, self.pane_cwd(pane, cx)))
+            Some((pane.item.kind, self.live_cwd(pane, cx)))
         }) else {
             return;
         };
@@ -332,25 +346,120 @@ impl Workspace {
         } else {
             PaneKind::Agent
         };
-        let Some(space) = self.space() else {
-            return;
-        };
-        // This tab first, then the others in order.
+        // Alt+A opens Claude direct: a plain Pi agent (one restored after a
+        // restart, the layout keeps no agent type) is not one to go back to.
+        let direct_only = app_profile::active().alt_a.agent().is_some();
+        // This workspace's panes, this tab first, then the others in order.
         let order = std::iter::once(space.active)
             .chain((0..space.tabs.len()).filter(|t| *t != space.active));
-        let found = order
+        let candidates: Vec<(PaneId, PaneKind, PathBuf)> = order
             .filter_map(|t| match &space.tabs[t].state {
                 TabState::Built { tree, .. } => Some(tree.leaves()),
                 TabState::Unbuilt(_) => None,
             })
             .flatten()
-            .find(|id| self.panes.get(id).is_some_and(|p| p.item.kind == want));
-        match found {
+            .filter_map(|id| {
+                let pane = self.panes.get(&id)?;
+                if direct_only
+                    && pane.item.kind == PaneKind::Agent
+                    && !pane.session.as_ref().is_some_and(|s| s.read(cx).is_claude_direct())
+                {
+                    return None;
+                }
+                Some((id, pane.item.kind, same_dir(&self.live_cwd(pane, cx))))
+            })
+            .collect();
+        match alt_a_pick(want, &same_dir(&cwd), &candidates) {
             Some(pane) => self.reveal_pane(pane, window, cx),
-            None => self.tile(Some((want, cwd)), window, cx),
+            None => {
+                if want == PaneKind::Agent {
+                    self.next_agent = app_profile::active().alt_a.agent();
+                }
+                self.tile(Some((want, cwd)), window, cx);
+                // Consumed by the new agent; nothing else may inherit it.
+                self.next_agent = None;
+            }
         }
         // The one we went to, alone on screen.
         self.zoom = self.focused_pane();
         cx.notify();
+    }
+
+    /// The folder a pane works in now: a terminal's shell after its `cd`s
+    /// (from `/proc`), else the folder it opened in; an agent's own.
+    fn live_cwd(&self, pane: &Pane, cx: &App) -> PathBuf {
+        pane.item
+            .view
+            .clone()
+            .downcast::<TerminalView>()
+            .ok()
+            .and_then(|terminal| terminal.read(cx).live_cwd())
+            .unwrap_or_else(|| self.pane_cwd(pane, cx))
+    }
+}
+
+/// `dir` as `/proc` spells it (symlinks resolved), so a shell's folder and an
+/// agent's compare equal; as given when it can't be resolved.
+fn same_dir(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+/// Where Alt+A goes among one workspace's `panes` (id, kind, folder; the
+/// shown tab's first): to an agent only in `cwd`, to a terminal in `cwd`
+/// first and else the first terminal. `None`: open a new one.
+fn alt_a_pick<Id: Copy>(
+    want: PaneKind,
+    cwd: &Path,
+    panes: &[(Id, PaneKind, PathBuf)],
+) -> Option<Id> {
+    let of_kind = || panes.iter().filter(|(_, kind, _)| *kind == want);
+    of_kind()
+        .find(|(_, _, dir)| dir == cwd)
+        .or_else(|| {
+            (want == PaneKind::Terminal)
+                .then(|| of_kind().next())
+                .flatten()
+        })
+        .map(|(id, ..)| *id)
+}
+
+#[cfg(test)]
+mod alt_a_tests {
+    use super::{PaneKind, alt_a_pick};
+    use std::path::{Path, PathBuf};
+
+    fn panes() -> Vec<(u32, PaneKind, PathBuf)> {
+        vec![
+            (1, PaneKind::Terminal, "/home/u".into()),
+            (2, PaneKind::Agent, "/home/u".into()),
+            (3, PaneKind::Terminal, "/home/u/zanagsu".into()),
+            (4, PaneKind::Agent, "/home/u/dots".into()),
+        ]
+    }
+
+    #[test]
+    fn from_a_terminal_only_an_agent_in_its_folder() {
+        let panes = panes();
+        let pick = |dir: &str| alt_a_pick(PaneKind::Agent, Path::new(dir), &panes);
+        assert_eq!(pick("/home/u/dots"), Some(4));
+        assert_eq!(pick("/home/u"), Some(2));
+        // `z zanagsu`: no agent there yet, a new one opens.
+        assert_eq!(pick("/home/u/zanagsu"), None);
+    }
+
+    #[test]
+    fn from_an_agent_a_terminal_in_its_folder_else_the_first() {
+        let panes = panes();
+        let pick = |dir: &str| alt_a_pick(PaneKind::Terminal, Path::new(dir), &panes);
+        assert_eq!(pick("/home/u/zanagsu"), Some(3));
+        assert_eq!(pick("/home/u/dots"), Some(1));
+        let agents: Vec<_> = panes
+            .into_iter()
+            .filter(|p| p.1 == PaneKind::Agent)
+            .collect();
+        assert_eq!(
+            alt_a_pick(PaneKind::Terminal, Path::new("/x"), &agents),
+            None
+        );
     }
 }
