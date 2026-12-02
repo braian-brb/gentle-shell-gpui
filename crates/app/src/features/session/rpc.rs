@@ -945,7 +945,19 @@ impl SessionView {
         }
         if let Ok(stats) = result {
             self.usage.cost = stats["cost"].as_f64().unwrap_or(0.0);
-            let percent = stats["contextUsage"]["percent"].as_f64();
+            let context = &stats["contextUsage"];
+            let percent = context["percent"].as_f64();
+            // zanagsu: the used tokens and window the answer itself carries (a
+            // backend without a session feed asks for them this way); a
+            // compaction's estimate still stands until it is better or gone.
+            if !self.usage.context_estimated {
+                if let Some(tokens) = context["tokens"].as_u64() {
+                    self.usage.context_tokens = Some(tokens);
+                }
+                if let Some(window) = context["contextWindow"].as_u64().filter(|w| *w > 0) {
+                    self.usage.context_window = Some(window);
+                }
+            }
             if revision == self.usage.context_revision
                 && (!self.usage.context_estimated || percent.is_some())
             {
@@ -970,6 +982,26 @@ impl SessionView {
                 active,
                 cx,
             );
+        }
+    }
+
+    /// zanagsu: one assistant message's usage as the context used: input plus
+    /// the cache moved on both sides, over the current window. Only until the
+    /// session feed reports the range itself, and never over a compaction's
+    /// fresher estimate (the stats read that follows takes over).
+    pub(super) fn apply_message_context(&mut self, usage: &Value, _cx: &mut Context<Self>) {
+        if self.desktop.sections().context().is_some() || self.usage.context_estimated {
+            return;
+        }
+        let tokens = usage["input"].as_u64().unwrap_or(0)
+            + usage["cacheRead"].as_u64().unwrap_or(0)
+            + usage["cacheWrite"].as_u64().unwrap_or(0);
+        if tokens == 0 {
+            return;
+        }
+        self.usage.context_tokens = Some(tokens);
+        if let Some(window) = self.usage.context_window.filter(|w| *w > 0) {
+            self.usage.context_percent = Some(tokens as f64 * 100.0 / window as f64);
         }
     }
 

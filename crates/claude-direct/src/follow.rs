@@ -94,6 +94,14 @@ pub struct Follow {
     last_ask: Option<Ask>,
     ask_seq: u64,
     last_text: String,
+    /// zanagsu: the token use the last assistant message reported (Pi's
+    /// shape), for the context ring: what the conversation costs the window.
+    usage_last: Value,
+    /// zanagsu: the session's summed token use (input, output, cache read,
+    /// cache write), for the stats rows, summed once per message id.
+    sums: (u64, u64, u64, u64),
+    /// zanagsu: the assistant messages whose usage the sums already include.
+    summed: HashSet<String>,
     /// What the app asks about subagents and background jobs: Claude Code's
     /// own, read from the same transcripts.
     desktop: Desktop,
@@ -122,7 +130,8 @@ impl Follow {
     fn new(options: Options, host: Box<dyn PaneHost>, pane: u64) -> Self {
         let requested = args::model(&options);
         Self {
-            model: settings_model().unwrap_or_else(|| crate::catalog::catalog().resolve(&requested)),
+            model: settings_model()
+                .unwrap_or_else(|| crate::catalog::catalog().resolve(&requested)),
             model_known: false,
             host,
             pane,
@@ -137,6 +146,9 @@ impl Follow {
             last_ask: None,
             ask_seq: 0,
             last_text: String::new(),
+            usage_last: Value::Null,
+            sums: (0, 0, 0, 0),
+            summed: HashSet::new(),
             desktop: Desktop::default(),
             widget: 0,
             published: String::new(),
@@ -153,7 +165,12 @@ impl Follow {
         let (sender, receiver) = mpsc::channel();
         self.sender = sender.clone();
         Self::spawn_stdin_reader(sender.clone());
-        Self::spawn_event_reader(self.host.kind(), self.host.session().to_string(), self.pane, sender);
+        Self::spawn_event_reader(
+            self.host.kind(),
+            self.host.session().to_string(),
+            self.pane,
+            sender,
+        );
         // The pane's transcript right away, so the tab opens with its history
         // — and working, when the pane already is.
         let stdout = std::io::stdout();
@@ -342,8 +359,8 @@ impl Follow {
                 json!({"levels": models::THINKING_LEVELS}),
                 true,
             ),
-            // Counters belong to the pane's own session; the tab shows none
-            // rather than numbers it does not have.
+            // zanagsu: the tokens the transcript itself reported, against the
+            // real model's window: the context ring's numbers.
             "get_session_stats" => self.respond(
                 out,
                 id,
@@ -355,9 +372,21 @@ impl Follow {
                     "toolCalls": 0,
                     "toolResults": 0,
                     "totalMessages": self.messages.len(),
-                    "tokens": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
+                    "tokens": {
+                        "input": self.sums.0,
+                        "output": self.sums.1,
+                        "cacheRead": self.sums.2,
+                        "cacheWrite": self.sums.3,
+                        "total": self.sums.0 + self.sums.1 + self.sums.2 + self.sums.3,
+                    },
                     "cost": 0.0,
-                    "contextUsage": {"tokens": 0, "contextWindow": 200_000, "percent": null},
+                    "contextUsage": {
+                        "tokens": self.used_tokens(),
+                        "contextWindow": self.context_window(),
+                        "percent": (self.used_tokens() > 0).then(|| {
+                            self.used_tokens() as f64 * 100.0 / self.context_window() as f64
+                        }),
+                    },
                 }),
                 true,
             ),
@@ -432,7 +461,10 @@ impl Follow {
                 ),
             );
         }
-        if let Err(error) = self.host.send(self.pane, &format!("/model {}", entry.id), true) {
+        if let Err(error) = self
+            .host
+            .send(self.pane, &format!("/model {}", entry.id), true)
+        {
             return self.fail_error(out, id, "set_model", &format!("{error:#}"));
         }
         self.respond(out, id, "set_model", self.model_object(), true)
@@ -440,11 +472,63 @@ impl Follow {
 
     /// The pane's model as the app's picker knows it. `reasoning: false`:
     /// Claude Code's effort is not in the transcript, so the tab draws no
-    /// thinking level rather than a made-up one.
+    /// thinking level rather than a made-up one. zanagsu: the context window
+    /// this tab reports the model's (`[1m]` or a use above it: 1M).
     fn model_object(&self) -> Value {
         let mut object = models::model_object(&self.model);
         object["reasoning"] = json!(false);
+        object["contextWindow"] = json!(self.context_window());
         object
+    }
+
+    /// zanagsu: what an assistant message's usage said of token use, kept for
+    /// the context ring (the last one) and the stats rows (summed once per
+    /// message id: Claude Code writes one record per content block, each
+    /// carrying the message's usage).
+    /// zanagsu: what an assistant message's usage said of token use (Pi's
+    /// shape, as [`usage`] makes it), kept for the context ring (the last
+    /// one) and the stats rows (summed once per message id: Claude Code
+    /// writes one record per content block, each carrying the usage).
+    fn saw_usage(&mut self, used: &Value, id: Option<&str>) {
+        if let Some(id) = id
+            && !id.is_empty()
+            && !self.summed.insert(id.to_string())
+        {
+            return;
+        }
+        let input = used["input"].as_u64().unwrap_or(0);
+        let output = used["output"].as_u64().unwrap_or(0);
+        let cache_read = used["cacheRead"].as_u64().unwrap_or(0);
+        let cache_write = used["cacheWrite"].as_u64().unwrap_or(0);
+        self.usage_last = used.clone();
+        self.sums = (
+            self.sums.0 + input,
+            self.sums.1 + output,
+            self.sums.2 + cache_read,
+            self.sums.3 + cache_write,
+        );
+    }
+
+    /// zanagsu: the context used, as the last assistant message's usage says:
+    /// input plus the cache moved on both sides (Claude Code's semantics for
+    /// a full context window).
+    fn used_tokens(&self) -> u64 {
+        self.usage_last["input"].as_u64().unwrap_or(0)
+            + self.usage_last["cacheRead"].as_u64().unwrap_or(0)
+            + self.usage_last["cacheWrite"].as_u64().unwrap_or(0)
+    }
+
+    /// zanagsu: the real model's window. The transcript never carries `[1m]`,
+    /// so the records name the base id whatever the model is: the settings
+    /// model's suffix decides, or a use past the listed window.
+    fn context_window(&self) -> u64 {
+        let mut window = crate::catalog::catalog().entry(&self.model).context;
+        if window <= 200_000
+            && (self.model.ends_with("[1m]") || settings_model_1m() || self.used_tokens() > 200_000)
+        {
+            window = 1_000_000;
+        }
+        window
     }
 
     /// A record that names the pane's model (a reply, or `/model`'s own
@@ -555,6 +639,18 @@ impl Follow {
             return;
         }
         self.messages = resume::load_file(&path);
+        // zanagsu: the token use the opening history already says, so the tab
+        // starts with the context it has (the stats read below).
+        let history = self.messages.clone();
+        self.summed.clear();
+        for message in &history {
+            if message["role"] == "assistant" && message["usage"].is_object() {
+                self.saw_usage(
+                    &message["usage"],
+                    Some(message["id"].as_str().unwrap_or_default()),
+                );
+            }
+        }
         // The tab opens on this session's history and follows the records
         // written from here on; its subagents are read from their own files.
         self.transcript_tail = Tail::default();
@@ -626,6 +722,16 @@ impl Follow {
         }
         // The same records are what the app asks about in its Desktop channel:
         // the subagents it opened and the commands it sent to the background.
+        if record["type"] == "assistant"
+            && record["isSidechain"] != true
+            && record["message"]["usage"].is_object()
+        {
+            let used = usage(&record["message"]["usage"]);
+            self.saw_usage(
+                &used,
+                Some(record["message"]["id"].as_str().unwrap_or_default()),
+            );
+        }
         if self.observe(record) {
             self.publish_lists(out)?;
         }
@@ -1076,7 +1182,11 @@ fn pane_model(record: &Value, current: Option<&str>) -> Option<String> {
             {
                 return Some(current.to_string());
             }
-            Some(catalog.find_id(model).map_or_else(|| model.to_string(), |entry| entry.id.clone()))
+            Some(
+                catalog
+                    .find_id(model)
+                    .map_or_else(|| model.to_string(), |entry| entry.id.clone()),
+            )
         }
         "user" => {
             let text = record["message"]["content"].as_str()?;
@@ -1090,6 +1200,28 @@ fn pane_model(record: &Value, current: Option<&str>) -> Option<String> {
 /// The model Claude Code starts with, from its user settings (`model`: an id
 /// or an alias such as `opus`), as the id the catalog lists: what a pane
 /// whose transcript has no reply yet runs.
+/// zanagsu: whether the model Claude Code's settings name has `[1m]` — the
+/// suffix the transcript never carries (the records name the base id).
+fn settings_model_1m() -> bool {
+    let Some(settings) = settings_file() else {
+        return false;
+    };
+    settings["model"]
+        .as_str()
+        .is_some_and(|model| model.ends_with("[1m]"))
+}
+
+/// The settings file Claude Code owns (`~/.claude/settings.json` or its
+/// `CLAUDE_CONFIG_DIR`), when it is readable JSON.
+fn settings_file() -> Option<Value> {
+    let dir = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
+    };
+    let text = std::fs::read_to_string(dir.join("settings.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 fn settings_model() -> Option<String> {
     let dir = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
         Some(dir) => PathBuf::from(dir),
@@ -2365,8 +2497,14 @@ mod tests {
                 .map(|item| format!("{}:{}", item["id"].as_str().unwrap_or(""), item["status"]))
                 .collect()
         };
-        let agents = follow.desktop.answer(&json!({"method": "list_subagents"})).unwrap();
-        let jobs = follow.desktop.answer(&json!({"method": "list_jobs"})).unwrap();
+        let agents = follow
+            .desktop
+            .answer(&json!({"method": "list_subagents"}))
+            .unwrap();
+        let jobs = follow
+            .desktop
+            .answer(&json!({"method": "list_jobs"}))
+            .unwrap();
         (of(agents, "agents"), of(jobs, "jobs"))
     }
 
@@ -2395,7 +2533,10 @@ mod tests {
         // The job is done, the app is told, and nothing counts as queued.
         let note: Value = serde_json::from_str(&lines[5]).unwrap();
         let text = note["message"]["content"].as_str().unwrap().to_string();
-        let mut file = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
         for record in [
             json!({"type": "queue-operation", "operation": "enqueue", "content": text}),
             json!({"type": "attachment", "isSidechain": false, "attachment": {

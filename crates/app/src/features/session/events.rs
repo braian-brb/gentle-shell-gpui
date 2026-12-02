@@ -191,6 +191,12 @@ impl SessionView {
             Some("message_end") if event["message"]["role"] == "custom" => {
                 self.activity.custom_message_ended(event);
             }
+            // zanagsu: a backend without a session feed (a followed pane) is
+            // read out of the assistant messages: each message's usage is the
+            // context so far, the ring's number until the next one.
+            Some("message_end") if event["message"]["role"] == "assistant" => {
+                self.apply_message_context(&event["message"]["usage"], cx);
+            }
             _ => {}
         }
         if effects.settled {

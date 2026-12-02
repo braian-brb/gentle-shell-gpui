@@ -1716,11 +1716,16 @@ pub fn tail(text: &str, max: usize) -> (String, usize) {
     (lines[hidden..].join("\n"), hidden)
 }
 
+/// zanagsu: a span a person reads: `8s`, `45s`, `3m 12s`, `1h 05m`. Durations
+/// carry ms; a number left in whatever unit it came in is never shown.
 pub fn format_duration(ms: u64) -> String {
-    if ms < 60_000 {
-        format!("{:.1}s", ms as f64 / 1000.0)
+    let seconds = ms / 1000;
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        format!("{}m {}s", seconds / 60, seconds % 60)
     } else {
-        format!("{}m{}s", ms / 60_000, (ms % 60_000) / 1000)
+        format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60)
     }
 }
 
