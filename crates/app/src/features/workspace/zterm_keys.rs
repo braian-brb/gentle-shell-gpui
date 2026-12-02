@@ -8,7 +8,7 @@
 //! | --- | --- |
 //! | Alt+U I O J K L M , . | workspace 1..9 (zterm's space 1..9 in rail order when the sidebar mirrors zterm: the marked chip moves) |
 //! | Alt+D / Alt+E | next / previous agent in the rail, across workspaces (next / previous chip when mirroring zterm) |
-//! | Alt+Shift+D / Alt+Shift+E | move the workspace down / up |
+//! | Alt+Shift+D / Alt+Shift+E | move the workspace down / up (zterm's shown space when mirroring zterm) |
 //! | Alt+A | the other kind fills the tab (terminal ↔ agent), the other one hidden; only this workspace's panes, an agent in the shell's live folder (else a new one: `alt_a_agent`, zanagsu = Claude Code, Opus 5.5, medium) |
 //! | Alt+C, Ctrl+Shift+N | new workspace in the current folder, with a terminal |
 //! | Alt+W, Alt+Q, Alt+Shift+X | delete the workspace (no prompt, like zterm); mirroring zterm: close zterm's shown space and show the next one |
@@ -259,6 +259,15 @@ impl Workspace {
 
     /// Move the shown workspace one row down (`1`) or up (`-1`).
     fn shift_workspace(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        // The rail shows zterm's spaces: the shown one moves there.
+        if self.zterm_mirror() {
+            if let Some(space) = self.zterm_link.current_space() {
+                self.zterm_link.move_space(space, step as i64);
+                self.zterm_link.refresh_now();
+                cx.notify();
+            }
+            return;
+        }
         let to = self.current as isize + step;
         if to >= 0 && (to as usize) < self.spaces.len() {
             self.move_workspace(self.current, to as usize, window, cx);

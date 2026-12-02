@@ -41,6 +41,8 @@ enum Step {
     Record(Value),
     ChildGone,
     AbortExpired,
+    /// Nothing came in for a while: time to look at the plan usage again.
+    Idle,
     Closed,
 }
 
@@ -90,7 +92,7 @@ pub struct Bridge {
     /// The lists as last published, so only a real change is an event.
     published: String,
     /// zanagsu: the plan usage as last published (`rate_limit`).
-    usage_published: String,
+    usage: crate::usage::Watch,
     messages: Vec<Value>,
     last_text: String,
     session_name: Option<String>,
@@ -121,6 +123,7 @@ impl Bridge {
                 Step::Record(record) => bridge.record(&record, &mut out),
                 Step::ChildGone => bridge.child_gone(&mut out),
                 Step::AbortExpired => bridge.abort_expired(&mut out),
+                Step::Idle => bridge.publish_usage(false, &mut out),
                 Step::Closed => {
                     // A prompt already sent still gets its whole turn out.
                     bridge.closed = true;
@@ -186,7 +189,7 @@ impl Bridge {
             desktop: Desktop::default(),
             widget: 0,
             published: String::new(),
-            usage_published: String::new(),
+            usage: crate::usage::Watch::default(),
             messages: history,
             last_text: String::new(),
             session_name: None,
@@ -239,9 +242,10 @@ impl Bridge {
     /// outstanding.
     fn next(&mut self, receiver: &Receiver<Incoming>) -> Step {
         let incoming = if self.abort.is_none() {
-            match receiver.recv() {
+            match receiver.recv_timeout(crate::usage::WATCH) {
                 Ok(incoming) => incoming,
-                Err(_) => return Step::Closed,
+                Err(mpsc::RecvTimeoutError::Timeout) => return Step::Idle,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Step::Closed,
             }
         } else {
             match receiver.recv_timeout(ABORT_GRACE) {
@@ -377,7 +381,7 @@ impl Bridge {
         self.emit(&events, out)?;
         if record["type"] == "result" {
             self.answer_abort(out, true)?;
-            self.publish_usage(out)?;
+            self.publish_usage(true, out)?;
         }
         // A mode picked mid-turn drops the process only once the turn is out.
         if !self.busy && self.mode_dirty {
@@ -656,16 +660,14 @@ impl Bridge {
         self.write_widget(out, &event)
     }
 
-    /// zanagsu: a turn ended, so Claude Code (gsr-bar) has written the new
-    /// plan usage: tell the app when the numbers moved, so the composer's
-    /// plan chip follows each turn instead of waiting to be asked.
-    fn publish_usage(&mut self, out: &mut impl Write) -> Result<()> {
-        let snapshots = crate::usage::providers();
-        let signature = Value::Array(snapshots.clone()).to_string();
-        if snapshots.is_empty() || signature == self.usage_published {
+    /// zanagsu: tell the app when the plan usage moved, so the composer's
+    /// plan chip follows it instead of waiting to be asked: at a turn's end
+    /// (`now`: Claude Code's gsr-bar has just written it) and every few
+    /// seconds while idle, since other sessions spend the same plan.
+    fn publish_usage(&mut self, now: bool, out: &mut impl Write) -> Result<()> {
+        let Some(snapshots) = self.usage.changed(now) else {
             return Ok(());
-        }
-        self.usage_published = signature;
+        };
         let data = json!({"source": "response", "snapshots": snapshots});
         let event = self.desktop.event("rate_limit", data);
         self.write_widget(out, &event)

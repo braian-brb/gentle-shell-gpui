@@ -14,7 +14,7 @@
 //! Fable comes from zterm's answer. A window past its reset counts as 0%.
 
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -22,6 +22,42 @@ const FIVE_HOURS: u64 = 5 * 3600;
 const WEEK: u64 = 7 * 86_400;
 /// Older than this, a provider's numbers are reported as `stale`.
 const STALE_MS: u64 = 15 * 60 * 1000;
+
+/// How often an idle bridge looks at the files again: other sessions spend
+/// the same plan, so the numbers move while this tab does nothing.
+pub const WATCH: Duration = Duration::from_secs(5);
+
+/// What was last told to the app (`rate_limit`), so only a change is an event.
+#[derive(Default)]
+pub struct Watch {
+    looked: Option<Instant>,
+    published: String,
+}
+
+impl Watch {
+    /// The providers when their numbers moved since the last time; `now`
+    /// skips the wait between two looks (a turn just ended).
+    pub fn changed(&mut self, now: bool) -> Option<Vec<Value>> {
+        if !now && self.looked.is_some_and(|at| at.elapsed() < WATCH) {
+            return None;
+        }
+        self.looked = Some(Instant::now());
+        let snapshots = providers();
+        // A source rewritten with the same numbers is not news.
+        let mut bare = snapshots.clone();
+        for provider in &mut bare {
+            if let Some(fields) = provider.as_object_mut() {
+                fields.remove("fetchedAt");
+            }
+        }
+        let signature = Value::Array(bare).to_string();
+        if snapshots.is_empty() || signature == self.published {
+            return None;
+        }
+        self.published = signature;
+        Some(snapshots)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Window {

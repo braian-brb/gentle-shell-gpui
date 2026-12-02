@@ -559,6 +559,16 @@ fn live_exe(exe: PathBuf) -> PathBuf {
     }
 }
 
+/// zanagsu: `key` as the user's environment had it, before [`apply`] set it
+/// for the profile (for a relaunch that must not pin the profile's values).
+pub fn user_var(key: &str) -> Option<OsString> {
+    ACTIVE
+        .get()
+        .and_then(|a| a.previous.iter().find(|(k, _)| k == key))
+        .map_or_else(|| std::env::var_os(key), |(_, value)| value.clone())
+        .filter(|v| !v.is_empty())
+}
+
 /// The data folder an app opened in profile `name` would use.
 fn data_dir_of(name: &str) -> Option<PathBuf> {
     // A folder the user chose (not this profile) goes to the new app too.
