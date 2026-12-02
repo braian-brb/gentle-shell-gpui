@@ -11,6 +11,7 @@ mod catalog;
 mod desktop;
 mod follow;
 mod follow_pi;
+mod images; // zanagsu: a followed pane's prompt images
 mod map;
 mod models;
 mod permissions;
