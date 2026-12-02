@@ -85,14 +85,19 @@ rwait() {
 }
 shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
 procs() { pgrep -af "gsg-claude-direct|gentle-shell-gpui" | grep -F host-session || true; }
-follow_pids() { pgrep -f "gsg-claude-direct.*--follow-pane $1( |\$)" || true; }
+# 1 when a follow bridge for $1 runs here, 0 when not (so rwait checks it).
+follow_pids() { pgrep -f "gsg-claude-direct.*--follow-pane $1( |$)" >/dev/null && echo 1 || echo 0; }
 attached() { pgrep -f "pane-attach $1( |\$)" >/dev/null && echo yes || echo no; }
 agent_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .agent // "none"'; }
 key() { wtype -s 300 "$@"; sleep 0.4; }
 typed_in() {
-    wtype -s 300 "echo $1" -k Return; sleep 0.8
-    for p in $(z ls | jq -r .pane); do
-        z read "$p" 2>/dev/null | grep -q "^$1\$" && { echo "$p"; return; }
+    wtype -s 300 "echo $1" -k Return
+    n=0
+    while [ $n -lt 10 ]; do
+        for p in $(z ls | jq -r .pane); do
+            z read "$p" 2>/dev/null | grep -q "^$1$" && { echo "$p"; return; }
+        done
+        n=$((n + 1)); sleep 0.3
     done
     echo none
 }
@@ -134,8 +139,8 @@ p1=$(first_pane_of w1); p2=$(first_pane_of dos); p3=$(first_pane_of tres)
 
 echo "== 1. zterm tab with an agent appears in the desktop: follow tab in <= ${LIMIT_MS} ms"
 : >"$tmp/state-on"
-pa=$(z tab new --space 1 --cwd "$tmp/w1" --run 'claude --model claude-opus-5-5 --effort medium' >/dev/null | jq -r .pane)
-ms=$(rwait 1 follow_pids "$pa" "$LIMIT_MS") || fail "follow tab for zterm pane $pa took ${ms} ms (limit ${LIMIT_MS})"
+out=$(z tab new --space 1 --cwd "$tmp/w1" --run 'claude --model claude-opus-5-5 --effort medium'); pa=$(echo "$out" | jq -r .pane)
+ms=$(rwait 1 "$LIMIT_MS" follow_pids "$pa") || fail "follow tab for zterm pane $pa took ${ms} ms (limit ${LIMIT_MS})"
 echo "   follow tab for $pa: ${ms} ms"
 n=0
 until z read "$pa" 2>/dev/null | grep -q "FAKE-CLAUDE"; do
@@ -148,7 +153,7 @@ shot 1-zterm-tab-agent
 echo "== 2. zterm closes that agent tab: the follow tab is gone in <= ${LIMIT_MS} ms"
 t0=$(date +%s%N)
 z close "$pa" >/dev/null
-while [ -n "$(follow_pids "$pa")" ]; do
+while [ "$(follow_pids "$pa")" = 1 ]; do
     sleep 0.1; [ $(( ($(date +%s%N) - t0) / 1000000 )) -gt 5000 ] && fail "follow tab for $pa still alive 5 s after zterm close"
 done
 ms=$(( ($(date +%s%N) - t0) / 1000000 ))
@@ -157,9 +162,12 @@ echo "   follow tab closed: ${ms} ms"
 [ "$(tabs_of 1)" = 1 ] || fail "zterm space 1 still has $(tabs_of 1) tabs after close"
 
 echo "== 3. Alt+A in the current space (desktop): its agent opens in zterm <= 6 s"
-s2=$(space_of "$p2")
-at=$(z tab new --space "$s2" --cwd "$tmp/w2" --run 'sleep 600' >/dev/null | jq -r .pane)
+s2=$(space_of "$p1")
+out=$(z tab new --space "$s2" --cwd "$tmp/w1" --run 'sleep 600'); at=$(echo "$out" | jq -r .pane)
 until_is 2 tabs_of "$s2" || fail "setup: no second tab in space $s2"
+sleep 1.5
+key -k Escape
+sleep 0.5
 key -M alt u -m alt; sleep 1
 got=$(typed_in E2E-UNO)
 [ "$got" = "$p1" ] || fail "Alt+U typed in pane $got, wanted $p1"
@@ -176,8 +184,8 @@ until z read "$pa2" 2>/dev/null | grep -q "FAKE-CLAUDE --model claude-opus-5-5 -
     n=$((n + 1)); [ $n -gt 60 ] && fail "pane $pa2 does not run claude"
     sleep 0.1
 done
-[ "$(z ls | jq -r --argjson p "$pa2" 'select(.pane == $p) | .cwd')" = "$tmp/w2" ] || fail "agent pane $pa2 not in $tmp/w2"
-ms=$(rwait 1 follow_pids "$pa2" "$LIMIT_MS") || fail "follow tab for the Alt+A agent took ${ms} ms"
+[ "$(z ls | jq -r --argjson p "$pa2" 'select(.pane == $p) | .cwd')" = "$tmp/w1" ] || fail "agent pane $pa2 not in $tmp/w2"
+ms=$(rwait 1 "$LIMIT_MS" follow_pids "$pa2") || fail "follow tab for the Alt+A agent took ${ms} ms"
 echo "   follow tab for Alt+A agent: ${ms} ms"
 sleep 1.5
 shot 3-alt-a
