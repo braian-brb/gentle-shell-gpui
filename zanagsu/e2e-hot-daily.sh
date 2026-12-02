@@ -1,0 +1,163 @@
+#!/bin/sh
+# zanagsu: the DAILY hot desktop (target/dist exec'ing the installed base,
+# ZANAGSU.md patch 16) in a headless sway, on a throwaway copy of the repo
+# layout ($tmp/repo: zanagsu/hot-app.sh, target/dist, target/hot-daily/live)
+# with a throwaway HOME and data dir: the real target/hot-daily is never
+# written. Checks: second-launch requests (`workspace …`, gentle-open,
+# gentle-browser, gentle-device) reach the app and act, also after a reload;
+# the shims point at target/dist's binary; a terminal of the app has none of
+# the base's variables; closing the window ends the process. No keys sent.
+#
+#   sh zanagsu/e2e-hot-daily.sh      KEEP=1 keeps the tmp dir
+#
+# Needs target/dist/gentle-shell-gpui built from this tree. Run outside
+# Claude Code's sandbox (sway wants /dev/dri). Exits 0 on PASS.
+set -eu
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/hot-daily-e2e.XXXXXX")
+pids=""
+cleanup() {
+    for p in $pids; do kill "$p" 2>/dev/null || true; done
+    if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
+}
+trap cleanup EXIT
+fail() {
+    echo "FAIL: $*"
+    tail -n 30 "$tmp/base.log" 2>/dev/null | sed 's/^/base| /'
+    KEEP=1
+    exit 1
+}
+export HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib
+repo=$tmp/repo
+live=$repo/target/hot-daily/live
+dev=$here/target/hot/hot
+# The app goes into the copy as update.sh's install does: temp name + rename.
+install_app() {
+    cp "$dev/libgentle_shell_gpui.so" "$live/.app.new"
+    mv -f "$live/.app.new" "$live/libgentle_shell_gpui.so"
+}
+
+echo "== build (dev dir target/hot, mark: hot-daily d1)"
+GENTLE_HOT_MARK="hot-daily d1" sh "$here/zanagsu/hot-app.sh" || fail "build"
+[ -x "$here/target/dist/gentle-shell-gpui" ] || fail "no target/dist/gentle-shell-gpui"
+mkdir -p "$repo/zanagsu" "$repo/target/dist" "$live"
+cp "$here/zanagsu/hot-app.sh" "$repo/zanagsu/"
+cp "$here/target/dist/gentle-shell-gpui" "$repo/target/dist/"
+for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do cp "$dev/$f" "$live/$f"; done
+real_daily_before=$(ls -l --time-style=+%s.%N "$here/target/hot-daily/live" 2>/dev/null | md5sum)
+
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK LD_LIBRARY_PATH GSG_HOT_DIST GSG_HOT HOT_DAILY
+export XDG_RUNTIME_DIR="$tmp/run"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+printf 'output HEADLESS-1 resolution 1200x800\ndefault_border none\nxwayland disable\n' >"$tmp/sway.conf"
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 &
+pids="$pids $!"
+n=0
+while ! ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock >/dev/null 2>&1; do
+    n=$((n + 1)); [ $n -gt 50 ] && { tail "$tmp/sway.log"; fail "sway did not start"; }
+    sleep 0.1
+done
+WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
+export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
+win() { swaymsg -t get_tree | jq -c '[.. | objects | select(.pid? and .pid > 0)] | map({id, pid, name})'; }
+
+mkdir -p "$tmp/home" "$tmp/data" "$tmp/folder" "$tmp/other"
+# The terminal's "shell" (on a tty) writes its environment and waits.
+printf '#!/bin/sh\nif [ -t 0 ]; then env >"%s/term-env"; exec sleep 615; fi\nexec /bin/sh "$@"\n' "$tmp" >"$tmp/shenv"
+chmod +x "$tmp/shenv"
+state=$(jq -n --arg d "$tmp/folder" '{version: 1, current: 0, tabs_sidebar_width: 220, workspaces: [{name: "e2e", root: $d, active_tab: 0, tabs: [{layout: {leaf: {kind: "terminal", cwd: $d}}}]}]}')
+mkdir -p "$tmp/data/gentle-shell-gpui"
+echo "$state" >"$tmp/data/workspaces.json"
+echo "$state" >"$tmp/data/gentle-shell-gpui/workspaces.json"
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+export HOME="$tmp/home" SHELL="$tmp/shenv" XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
+    GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" GENTLE_SHELL_GPUI_WAYLAND=1
+dist=$repo/target/dist/gentle-shell-gpui
+"$dist" --profile zanagsu >"$tmp/base.log" 2>&1 &
+base=$!
+pids="$pids $base"
+n=0
+until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily d1" ]; do
+    n=$((n + 1)); [ $n -gt 1200 ] && fail "no window titled 'hot-daily d1' in 120 s: $(win)"
+    sleep 0.1
+done
+# Same pid all along: dist -> sh hot-app.sh run -> hot-app-base (execs).
+comm=$(cat "/proc/$base/comm")
+echo "window up, pid $base runs $comm ($(readlink "/proc/$base/exe"))"
+[ "$(readlink "/proc/$base/exe")" = "$live/hot-app-base" ] || fail "pid $base is not the installed base"
+
+toolbin=$(find "$tmp/data" -path '*toolchain/bin' -type d | head -n1)
+[ -n "$toolbin" ] || fail "no toolchain/bin in the data dir"
+echo "== shims ($toolbin)"
+for s in gentle-open gentle-browser gentle-device gentle-screen; do
+    grep -q "exec '$dist' " "$toolbin/$s" || fail "$s does not run target/dist: $(cat "$toolbin/$s")"
+done
+cat "$toolbin/gentle-open"
+for ext in gentle-browser.ts gentle-screen.ts; do
+    f=$(find "$tmp/data" -name "$ext" | head -n1)
+    grep -q "$dist" "$f" || fail "$ext does not name target/dist"
+done
+echo "PASS: shims and extensions name $dist"
+
+echo "== terminal environment"
+n=0
+until [ -s "$tmp/term-env" ]; do
+    n=$((n + 1)); [ $n -gt 300 ] && fail "the terminal never started"
+    sleep 0.1
+done
+if grep -E '^(LD_LIBRARY_PATH|GSG_HOT_DIST|HOT_PROFILE|HOT_DAILY|GSG_HOT|GENTLE_HOT_PREPARED)=' "$tmp/term-env"; then
+    fail "the terminal inherited the base's variables"
+fi
+echo "PASS: no LD_LIBRARY_PATH/GSG_HOT_DIST/HOT_PROFILE/HOT_DAILY/GSG_HOT in a terminal"
+
+requests() {
+    tag=$1
+    echo "-- requests ($tag)"
+    "$dist" workspace create "w-$tag" "$tmp/other" || fail "$tag: workspace create"
+    "$dist" workspace list --json >"$tmp/list-$tag.json" || fail "$tag: workspace list"
+    jq -e --arg n "w-$tag" '.. | objects | select(.name? == $n)' "$tmp/list-$tag.json" >/dev/null ||
+        fail "$tag: workspace w-$tag not listed: $(cat "$tmp/list-$tag.json")"
+    "$dist" workspace current --json | grep -q "w-$tag" || fail "$tag: create did not switch"
+    "$dist" workspace switch e2e || fail "$tag: switch back"
+    timeout 10 "$toolbin/gentle-open" "http://127.0.0.1:9/open-$tag" || fail "$tag: gentle-open"
+    timeout 30 "$toolbin/gentle-browser" tabs >"$tmp/tabs-$tag.json" || fail "$tag: gentle-browser tabs: $(cat "$tmp/tabs-$tag.json")"
+    grep -q "open-$tag" "$tmp/tabs-$tag.json" || fail "$tag: the opened page is not among the tabs: $(cat "$tmp/tabs-$tag.json")"
+    # `close` only needs the app to take the request (list waits for the
+    # device hub, off in a fresh profile).
+    timeout 20 "$toolbin/gentle-device" close e2e-none >"$tmp/dev-$tag.txt" 2>&1 || fail "$tag: gentle-device close: $(cat "$tmp/dev-$tag.txt")"
+    kill -0 "$base" || fail "$tag: the app died"
+    echo "PASS ($tag): workspace create/list/current/switch, gentle-open + gentle-browser tabs ($(head -c 160 "$tmp/tabs-$tag.json")), gentle-device close"
+}
+requests first
+
+for i in 2 3; do
+    echo "== reload (mark: hot-daily d$i)"
+    GENTLE_HOT_MARK="hot-daily d$i" sh "$here/zanagsu/hot-app.sh" app || fail "rebuild d$i"
+    install_app
+    n=0
+    until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily d$i" ]; do
+        n=$((n + 1)); [ $n -gt 1200 ] && fail "the title did not change to d$i: $(win)"
+        sleep 0.1
+    done
+    sleep 1
+    requests "reload$i"
+done
+! grep -n "panicked" "$tmp/base.log" || fail "panic in the log"
+
+echo "== close the window"
+# A terminal running a command makes closing ask first (may_close): end it.
+pkill -f "^sleep 615\$" || true
+sleep 1
+swaymsg -q "[pid=$base] kill"
+n=0
+while kill -0 "$base" 2>/dev/null; do
+    n=$((n + 1)); [ $n -gt 150 ] && fail "the process outlived its window by 15 s: $(win)"
+    sleep 0.1
+done
+echo "PASS: closing the window ended pid $base"
+[ "$(ls -l --time-style=+%s.%N "$here/target/hot-daily/live" 2>/dev/null | md5sum)" = "$real_daily_before" ] ||
+    fail "the real target/hot-daily/live changed during the e2e"
+grep 'hot-app-base:' "$tmp/base.log" | sed 's/^/base| /'
+echo "PASS: daily hot desktop e2e"

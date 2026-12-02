@@ -145,7 +145,7 @@ fn init_ui(cx: &mut App) -> Vec<String> {
 pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
     // Once per process: each build has its own -C metadata, so its statics
     // start fresh; the environment is the process's own.
-    let first = std::env::var_os("GENTLE_HOT_PREPARED").is_none();
+    let first = crate::hot_first_mount();
     crate::hot_main(first);
     if first {
         crate::prepare_process();
@@ -153,22 +153,63 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
     // Per mount: only the new build's keys fire (old on_action stay registered).
     cx.clear_key_bindings();
     let key_messages = init_ui(cx);
-    if first {
-        // SAFETY: on the main thread, once; nothing else reads it (GPUI threads
-        // already run, a known and accepted risk of the dev-only hot mode).
-        unsafe { std::env::set_var("GENTLE_HOT_PREPARED", "1") };
-    }
     // zanagsu: the old build just saved this layout; what it parked for a
     // pane not in it ends, the rest waits for its tab to be built.
     crate::features::workspace::retain_kept(&crate::features::workspaces::load());
     integration::register(cx);
-    let folder = std::env::var_os("GENTLE_HOT_FOLDER").map(PathBuf::from);
-    let workspace = cx.new(|cx| Workspace::new(folder, None, None, window, cx));
+    // The first launch's folder, --prompt and --open-url on the first mount;
+    // a reload restores the saved layout (GENTLE_HOT_FOLDER: the e2e's folder).
+    let hot_folder = std::env::var_os("GENTLE_HOT_FOLDER").map(PathBuf::from);
+    let (folder, prompt, url) = match crate::take_first_launch() {
+        Some((folder, prompt, url)) => (folder.or(hot_folder), prompt, url),
+        None => (hot_folder, None, None),
+    };
+    let workspace = cx.new(|cx| Workspace::new(folder, prompt, url, window, cx));
     integration::attach_sidebar(&workspace, window, cx);
     workspace.update(cx, |_, cx| {
         cx.defer_in(window, move |w, window, cx| w.report_keymap(&key_messages, window, cx))
     });
-    MOUNTED.with(|m| *m.borrow_mut() = Some(workspace.downgrade()));
+    // Closing the window quits: ask first when work would stop (replaces the
+    // old build's callback; the base quits once the last window closed).
+    let closing = workspace.downgrade();
+    window.on_window_should_close(cx, move |window, cx| {
+        closing
+            .update(cx, |w, cx| w.may_close(window, cx))
+            .unwrap_or(true)
+    });
+    // Ctrl+Q asks first too. Each build has its own `Quit` type (its own
+    // -C metadata) and binds its own keys, so an old build's handler never
+    // fires again.
+    let handle = window.window_handle();
+    let quitting = workspace.downgrade();
+    cx.on_action(move |_: &Quit, cx| {
+        let quitting = quitting.clone();
+        cx.defer(move |cx| {
+            let asked = handle.update(cx, |_, window, cx| {
+                quitting.update(cx, |w, cx| w.request_quit(window, cx))
+            });
+            if !matches!(asked, Ok(Ok(()))) {
+                cx.quit();
+            }
+        });
+    });
+    // Requests from later launches (gentle-open, `workspace …`, the browser
+    // tool): the first build's listener thread hands the raw connections to
+    // a channel parked in gentle-keep (std/async-channel types, the same in
+    // every build); this build decodes them with its own types. The task is
+    // dropped by `gentle_hot_unmount`; async-channel's recv is cancel-safe, so
+    // a connection waits in the channel for the next build.
+    let requests = crate::hot_requests();
+    let weak = workspace.downgrade();
+    let task = cx.spawn(async move |cx| {
+        let Some(requests) = requests else { return };
+        while let Ok(raw) = requests.recv().await {
+            if let Some(incoming) = instance::decode(raw) {
+                act(incoming, handle, &weak, cx);
+            }
+        }
+    });
+    MOUNTED.with(|m| *m.borrow_mut() = Some((workspace.downgrade(), task)));
     let view = workspace.clone();
     window.replace_root(cx, |window, cx| gpui_kit::base::Root::new(view, window, cx));
     // The e2e test (zanagsu/e2e-hot-app.sh) rebuilds with another mark.
@@ -182,7 +223,7 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
 // has its own statics, so the old build still finds its own).
 #[cfg(feature = "hot")]
 thread_local! {
-    static MOUNTED: std::cell::RefCell<Option<WeakEntity<Workspace>>> = const { std::cell::RefCell::new(None) };
+    static MOUNTED: std::cell::RefCell<Option<(WeakEntity<Workspace>, Task<()>)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// zanagsu: called by the hot base on the OLD build right before a reload
@@ -191,7 +232,12 @@ thread_local! {
 #[cfg(feature = "hot")]
 #[unsafe(no_mangle)]
 pub fn gentle_hot_unmount(cx: &mut App) {
-    if let Some(workspace) = MOUNTED.with(|m| m.borrow_mut().take()).and_then(|w| w.upgrade()) {
+    let Some((workspace, requests)) = MOUNTED.with(|m| m.borrow_mut().take()) else {
+        return;
+    };
+    // Stop taking requests: the next build's mount reads them.
+    drop(requests);
+    if let Some(workspace) = workspace.upgrade() {
         workspace.update(cx, |w, cx| w.save_now(cx));
     }
 }
@@ -201,6 +247,17 @@ pub fn gentle_hot_unmount(cx: &mut App) {
 #[cfg(feature = "hot")]
 #[unsafe(no_mangle)]
 pub static HOT_UI_BASE_ID: [u8; 16] = hot_deps::base_id();
+
+/// zanagsu: the windowing the hot base's daily desktop starts GPUI in (as
+/// `run`'s `platform::display::windowing`).
+#[cfg(feature = "hot")]
+#[unsafe(no_mangle)]
+pub fn gentle_hot_windowing() -> Option<WindowingRequest> {
+    #[cfg(target_os = "linux")]
+    return crate::platform::display::windowing();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
 
 /// zanagsu: the app's assets for the hot base's `application()`.
 #[cfg(feature = "hot")]
@@ -289,61 +346,73 @@ pub fn run(
         // Requests from later launches: bring this window forward and act on them.
         // Weak, so quitting releases the workspace (and stops its tabs' backends).
         let workspace = workspace.downgrade();
+        let handle: AnyWindowHandle = handle.into();
         cx.spawn(async move |cx| {
             while let Ok(incoming) = requests.recv().await {
-                let request = match incoming {
-                    instance::Incoming::Open(request) => request,
-                    instance::Incoming::Workspace { command, reply } => {
-                        let activate = matches!(
-                            &command,
-                            gentle_core::workspace_commands::Command::Create { .. }
-                                | gentle_core::workspace_commands::Command::Switch { .. }
-                        );
-                        let answered = handle.update(cx, |_, window, cx| {
-                            workspace.update(cx, |w, cx| w.workspace_command(command, window, cx))
-                        });
-                        let result = match answered {
-                            Ok(Ok(result)) => result,
-                            _ => Err("The window is closed".into()),
-                        };
-                        if activate && result.is_ok() {
-                            cx.update(|cx| cx.activate(true));
-                        }
-                        let _ = reply.send(result);
-                        continue;
-                    }
-                    // An agent driving a page doesn't pull the window forward.
-                    instance::Incoming::Browser { op, reply } => {
-                        let answered = handle.update(cx, |_, window, cx| {
-                            workspace.update(cx, |w, cx| {
-                                w.browser_request(op, reply.clone(), window, cx)
-                            })
-                        });
-                        if !matches!(answered, Ok(Ok(()))) {
-                            let _ = reply.send(gentle_core::browser::error(
-                                "closed",
-                                "the window is closed",
-                            ));
-                        }
-                        continue;
-                    }
-                };
-                // An agent's `gentle-device` doesn't pull the window forward.
-                let activate = request.device.is_none();
-                let _ = handle.update(cx, |_, window, cx| {
-                    if activate {
-                        window.activate_window();
-                    }
-                    let _ = workspace.update(cx, |w, cx| w.open_request(request, window, cx));
-                });
-                if activate {
-                    cx.update(|cx| cx.activate(true));
-                }
+                act(incoming, handle, &workspace, cx);
             }
         })
         .detach();
         cx.activate(true);
     });
+}
+
+/// One request from a later launch or a command: bring the window forward
+/// and act on it (`run`'s loop, and the hot mount's).
+fn act(
+    incoming: instance::Incoming,
+    handle: AnyWindowHandle,
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut AsyncApp,
+) {
+    let request = match incoming {
+        instance::Incoming::Open(request) => request,
+        instance::Incoming::Workspace { command, reply } => {
+            let activate = matches!(
+                &command,
+                gentle_core::workspace_commands::Command::Create { .. }
+                    | gentle_core::workspace_commands::Command::Switch { .. }
+            );
+            let answered = handle.update(cx, |_, window, cx| {
+                workspace.update(cx, |w, cx| w.workspace_command(command, window, cx))
+            });
+            let result = match answered {
+                Ok(Ok(result)) => result,
+                _ => Err("The window is closed".into()),
+            };
+            if activate && result.is_ok() {
+                cx.update(|cx| cx.activate(true));
+            }
+            let _ = reply.send(result);
+            return;
+        }
+        // An agent driving a page doesn't pull the window forward.
+        instance::Incoming::Browser { op, reply } => {
+            let answered = handle.update(cx, |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    w.browser_request(op, reply.clone(), window, cx)
+                })
+            });
+            if !matches!(answered, Ok(Ok(()))) {
+                let _ = reply.send(gentle_core::browser::error(
+                    "closed",
+                    "the window is closed",
+                ));
+            }
+            return;
+        }
+    };
+    // An agent's `gentle-device` doesn't pull the window forward.
+    let activate = request.device.is_none();
+    let _ = handle.update(cx, |_, window, cx| {
+        if activate {
+            window.activate_window();
+        }
+        let _ = workspace.update(cx, |w, cx| w.open_request(request, window, cx));
+    });
+    if activate {
+        cx.update(|cx| cx.activate(true));
+    }
 }
 
 /// The interface size one step from the current one, in every window.

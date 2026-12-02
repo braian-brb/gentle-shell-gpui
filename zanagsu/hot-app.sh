@@ -9,6 +9,13 @@
 #   sh zanagsu/hot-app.sh          build base + app
 #   sh zanagsu/hot-app.sh app      rebuild only the app (the reload)
 #   sh zanagsu/hot-app.sh run      run the base (after a build)
+#
+# HOT_DAILY=1 is the daily desktop's own build (zanagsu/update.sh): target
+# dir target/hot-daily, and `install` copies base + libs + app into
+# target/hot-daily/live, the only dir the daily desktop runs from and
+# watches (`run` with HOT_DAILY=1). Dev builds and the e2e (target/hot) never
+# touch it.
+#   HOT_DAILY=1 sh zanagsu/hot-app.sh install
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 # HOT_PROFILE=dev|hot (hot: optimized deps, see [profile.hot]).
@@ -22,7 +29,12 @@ crate_type=${HOT_CRATE_TYPE:-dylib}
 profile=${HOT_PROFILE:-dev} metadata=${HOT_METADATA:-new} linker=${HOT_LINKER:-cc}
 flags="-C prefer-dynamic"
 [ "$linker" = lld ] && flags="$flags -C link-arg=-fuse-ld=lld"
-export CARGO_TARGET_DIR="$here/target/hot" RUSTFLAGS="$flags"
+if [ "${HOT_DAILY:-}" = 1 ]; then
+    profile=hot crate_type=cdylib
+    export CARGO_TARGET_DIR="$here/target/hot-daily" RUSTFLAGS="$flags"
+else
+    export CARGO_TARGET_DIR="$here/target/hot" RUSTFLAGS="$flags"
+fi
 # HOT_METADATA=const builds against the patched gpui (zanagsu/hot-gpui.patch:
 # generations, App/Window::hot_reset). The root Cargo.toml/Cargo.lock never
 # learn it: the patch goes in by --config and the lock with the patched path
@@ -54,6 +66,9 @@ cargo_hot() {
     return $st
 }
 if [ "$profile" = dev ]; then out=$CARGO_TARGET_DIR/debug; else out=$CARGO_TARGET_DIR/$profile; fi
+# What runs: the build dir, or the daily install.
+live=$out
+[ "${HOT_DAILY:-}" = 1 ] && live=$CARGO_TARGET_DIR/live
 app() {
     # The [lib] is rlib only (the daily build never links a dylib): the dylib
     # comes from `cargo rustc --crate-type`.
@@ -65,21 +80,31 @@ app() {
 }
 case "${1:-}" in
 app) app ;;
+install)
+    # Each file under a temp name, then renamed: a running base keeps its
+    # mapped copies. The app last: it is the file the desktop watches.
+    [ "${HOT_DAILY:-}" = 1 ] || { echo "hot-app.sh: install is for HOT_DAILY=1" >&2; exit 2; }
+    mkdir -p "$live"
+    for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do
+        cp "$out/$f" "$live/.$f.new"
+        mv -f "$live/.$f.new" "$live/$f"
+    done
+    ;;
 run)
     # Arguments go to the base (the daily desktop passes --profile zanagsu).
     # The build leaves its sysroot beside the base (a launch from the
     # compositor may have no rustc on PATH).
     shift
-    sysroot=$(cat "$out/sysroot" 2>/dev/null || rustc --print sysroot 2>/dev/null || true)
-    LD_LIBRARY_PATH="$out/deps:$out:$sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib"
+    sysroot=$(cat "$live/sysroot" 2>/dev/null || rustc --print sysroot 2>/dev/null || true)
+    LD_LIBRARY_PATH="$live/deps:$live:$sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib"
     export LD_LIBRARY_PATH
     # The daily desktop (GSG_HOT_DIST = target/dist's binary) never stays
     # closed: a base that can't even start goes back to the normal binary.
-    if [ -n "${GSG_HOT_DIST:-}" ] && ! "$out/hot-app-base" --base-id >/dev/null 2>&1; then
-        d=$GSG_HOT_DIST; unset LD_LIBRARY_PATH GSG_HOT_DIST
+    if [ -n "${GSG_HOT_DIST:-}" ] && ! "$live/hot-app-base" --base-id >/dev/null 2>&1; then
+        d=$GSG_HOT_DIST; unset LD_LIBRARY_PATH GSG_HOT_DIST HOT_DAILY
         GSG_HOT=0 exec "$d" "$@"
     fi
-    exec "$out/hot-app-base" "$@"
+    exec "$live/hot-app-base" "$@"
     ;;
 *)
     # Same package and features as app(): any other selection resolves some dep

@@ -59,11 +59,13 @@ pub fn main() {
     // zanagsu: a launch from one of the app's own agents inherits the Engram
     // decision it made for that child; drop it before anything reads it.
     drop_inherited_engram_selection();
+    // zanagsu: the hot base's way back to this binary (`GSG_HOT=0`) is for
+    // this process only, never for what it starts.
+    let hot_off = std::env::var_os("GSG_HOT").is_some_and(|v| v == "0");
+    // SAFETY: first thing in `main`, before any other thread.
+    unsafe { std::env::remove_var("GSG_HOT") };
     // zanagsu: choose the app profile (data dir, agent, env) before anything reads them.
     features::app_profile::apply();
-    // zanagsu: the daily launch (profile zanagsu) becomes the hot base when one is built.
-    #[cfg(all(target_os = "linux", not(feature = "hot")))]
-    exec_hot_base();
     // An explicit folder (or `--cwd`, which `gsd` passes) selects or creates
     // the workspace rooted there; without one the last workspace is restored.
     let cli = cli::parse_cli();
@@ -88,6 +90,18 @@ pub fn main() {
     if url.is_some() && instance::send(&request) {
         return;
     }
+    // zanagsu: the daily launch (profile zanagsu) becomes the hot base when
+    // one is built; a second launch hands its request over first (before any
+    // window), as `claim` would.
+    #[cfg(all(target_os = "linux", not(feature = "hot")))]
+    if !hot_off {
+        if instance::forward_only(&request) {
+            return;
+        }
+        exec_hot_base();
+    }
+    #[cfg(not(all(target_os = "linux", not(feature = "hot"))))]
+    let _ = hot_off;
     let requests = match instance::claim(&request) {
         instance::Role::Forwarded => {
             if shared::diagnostics::requested_at_launch() {
@@ -106,15 +120,12 @@ pub fn main() {
 
 /// zanagsu: the daily desktop (`target/dist/gentle-shell-gpui` in profile
 /// zanagsu, also what the old close/open reload relaunches) runs in hot mode
-/// when `target/hot/hot` holds a base and an app (ZANAGSU.md, patch 16): it
+/// when `target/hot-daily/live` holds a base and an app (ZANAGSU.md, patch 16): it
 /// execs `zanagsu/hot-app.sh run` with `GSG_HOT_DIST` = this binary, which
 /// the base execs back with `GSG_HOT=0` when the hot app fails to load.
 #[cfg(all(target_os = "linux", not(feature = "hot")))]
 fn exec_hot_base() {
     use std::os::unix::process::CommandExt as _;
-    if std::env::var_os("GSG_HOT").is_some_and(|v| v == "0") {
-        return;
-    }
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let zanagsu = features::app_profile::active().name == "zanagsu";
     let Ok(exe) = std::env::current_exe() else {
@@ -130,7 +141,9 @@ fn exec_hot_base() {
         return;
     };
     let script = repo.join("zanagsu/hot-app.sh");
-    let out = target.join("hot/hot");
+    // update.sh installs the daily build there (never a dev build: those go
+    // to target/hot).
+    let out = target.join("hot-daily/live");
     if !(script.is_file()
         && out.join("hot-app-base").is_file()
         && out.join("libgentle_shell_gpui.so").is_file())
@@ -141,20 +154,21 @@ fn exec_hot_base() {
         .arg(&script)
         .arg("run")
         .args(&args)
-        .env("HOT_PROFILE", "hot")
+        .env("HOT_DAILY", "1")
         .env("GSG_HOT_DIST", &exe)
         .exec();
     eprintln!("gentle-shell-gpui: hot base not started ({err}); normal launch");
 }
 
-/// zanagsu: the hot mount's share of `main` (the base skips it): the app
-/// profile on every mount (each build has its own statics) and, in the daily
-/// hot desktop, the instance claim once per process (a second launch hands
-/// its request over and this process exits before showing anything).
+/// zanagsu: the hot mount's share of `main` (the base skips it): this
+/// build's statics learn the profile the process already applied, and on
+/// the first mount of the process the instance claim (a second launch hands
+/// its request over and this process exits before showing anything) and the
+/// launch's folder, --prompt and --open-url.
 #[cfg(feature = "hot")]
 pub(crate) fn hot_main(first: bool) {
-    features::app_profile::apply();
-    if !first || std::env::var_os("GSG_HOT_DIST").is_none() {
+    features::app_profile::adopt();
+    if !first {
         return;
     }
     let cli = cli::parse_cli();
@@ -164,12 +178,57 @@ pub(crate) fn hot_main(first: bool) {
         url: cli.url.clone(),
         device: None,
     };
-    match instance::claim(&request) {
-        instance::Role::Forwarded => std::process::exit(0),
-        // Later launches' requests are only acknowledged (not opened yet):
-        // keeping the receiver keeps the guard listening.
-        instance::Role::Primary(requests) => std::mem::forget(requests),
+    match instance::claim_raw(&request) {
+        instance::RawRole::Forwarded => std::process::exit(0),
+        // The listener thread (code of this first build, never unloaded)
+        // feeds this channel; every build's mount reads it.
+        instance::RawRole::Primary(requests) => gentle_keep::process::set(HOT_REQUESTS, requests),
     }
+    FIRST_LAUNCH.with(|f| *f.borrow_mut() = Some((request.folder, request.prompt, request.url)));
+}
+
+#[cfg(feature = "hot")]
+const HOT_REQUESTS: &str = "gsg-instance-requests";
+
+#[cfg(feature = "hot")]
+type FirstLaunch = (Option<std::path::PathBuf>, Option<String>, Option<String>);
+
+#[cfg(feature = "hot")]
+thread_local! {
+    static FIRST_LAUNCH: std::cell::RefCell<Option<FirstLaunch>> = const { std::cell::RefCell::new(None) };
+}
+
+/// zanagsu: the first launch's folder, prompt and URL, once (first mount).
+#[cfg(feature = "hot")]
+pub(crate) fn take_first_launch() -> Option<FirstLaunch> {
+    FIRST_LAUNCH.with(|f| f.borrow_mut().take())
+}
+
+/// zanagsu: the raw requests from later launches (`instance::claim_raw`).
+#[cfg(feature = "hot")]
+pub(crate) fn hot_requests() -> Option<async_channel::Receiver<instance::Raw>> {
+    gentle_keep::process::get(HOT_REQUESTS)
+}
+
+/// zanagsu: whether this process already ran its once-per-process setup
+/// (`gentle_hot_mount`); then marks it done.
+#[cfg(feature = "hot")]
+pub(crate) fn hot_first_mount() -> bool {
+    let first = gentle_keep::process::get::<bool>("gsg-hot-prepared").is_none();
+    gentle_keep::process::set("gsg-hot-prepared", true);
+    first
+}
+
+/// zanagsu: the binary the agents' commands and tools run: target/dist's
+/// in the daily hot desktop (the base passes it in gentle-keep, `hot-dist`;
+/// it serves `--device`, `--browser`, `--screen` and `--open-url` without
+/// exec'ing the base), this executable otherwise.
+pub(crate) fn app_exe() -> Option<std::path::PathBuf> {
+    #[cfg(feature = "hot")]
+    if let Some(dist) = gentle_keep::process::get::<std::path::PathBuf>("hot-dist") {
+        return Some(dist);
+    }
+    std::env::current_exe().ok()
 }
 
 /// zanagsu: process setup after the instance claim; the hot mount runs it too.

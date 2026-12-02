@@ -94,3 +94,29 @@ pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+
+/// zanagsu: process-wide values of the hot app that no layout owns (the
+/// instance channel, target/dist's binary, the once-per-process flags):
+/// `retain` and `clear` never end them. Stable types only, as above.
+pub mod process {
+    use std::any::Any;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    type Slots = Mutex<HashMap<String, Box<dyn Any + Send + Sync>>>;
+
+    fn slots() -> &'static Slots {
+        static SLOTS: OnceLock<Slots> = OnceLock::new();
+        SLOTS.get_or_init(Default::default)
+    }
+
+    /// Sets `key` (replacing what was there).
+    pub fn set<T: Any + Send + Sync>(key: &str, value: T) {
+        slots().lock().unwrap().insert(key.to_string(), Box::new(value));
+    }
+
+    /// A copy of `key`'s value, if it is a `T`.
+    pub fn get<T: Any + Send + Sync + Clone>(key: &str) -> Option<T> {
+        slots().lock().unwrap().get(key)?.downcast_ref::<T>().cloned()
+    }
+}
