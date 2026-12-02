@@ -264,7 +264,12 @@ impl FollowPi {
         // What the file grew before the state changed belongs to the turn.
         self.tail(out)?;
         match event.state() {
-            Some("working") => self.open_turn(out)?,
+            Some("working") => {
+                // Pi goes back to working after each answer: a second, identical
+                // dialog in the same turn is a new ask, not a repeat.
+                self.last_ask = None;
+                self.open_turn(out)?;
+            }
             Some("ask") => {
                 self.open_turn(out)?;
                 if let Some(ask) = event.ask.clone() {
@@ -369,11 +374,11 @@ impl FollowPi {
         } else if matches!(ask.kind.as_str(), "input" | "editor") {
             (None, Some(value.to_string()))
         } else {
-            let index = options_of(&ask)
-                .iter()
-                .position(|option| option == value)
-                .unwrap_or(0);
-            (Some((index + 1).to_string()), None)
+            // A value that is no option never picks the first one: no.
+            match options_of(&ask).iter().position(|option| option == value) {
+                Some(index) => (Some((index + 1).to_string()), None),
+                None => (Some("decline".to_string()), None),
+            }
         };
         if let Err(error) = self
             .host
