@@ -104,6 +104,17 @@ impl PaneHost for ZtermHost {
         if panes.is_empty() {
             return Err(anyhow!("no {KIND} session {}", self.session));
         }
+        // zanagsu: Claude Code says it is there (its SessionStart hook) seconds
+        // after it is on screen: until then its process in the pane says it,
+        // so the pane is a chat from the start.
+        if panes.iter().any(|pane| pane.agent.is_none()) {
+            let started = started_claudes(&self.session);
+            for pane in &mut panes {
+                if pane.agent.is_none() && started.contains(&pane.id) {
+                    pane.agent = Some("claude".to_string());
+                }
+            }
+        }
         // zanagsu: a Claude Code pane whose status hook has not named its
         // session yet (started before the hook sent `sid:`/`tp:`, or idle
         // since): Claude Code's own record of the process says it.
@@ -353,6 +364,76 @@ fn runs_in_pane(environ: &[u8], pane: &str, session: &str) -> bool {
         }
     }
     in_pane && own_session == session
+}
+
+/// zanagsu: the panes of `session` whose foreground process is an interactive
+/// Claude Code (`claude` without `-p`/`--print`: a script's one-shot run in a
+/// shell pane is not the pane's agent).
+fn started_claudes(session: &str) -> std::collections::HashSet<u64> {
+    let mut panes = std::collections::HashSet::new();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return panes;
+    };
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().filter(|name| name.parse::<u32>().is_ok()) else {
+            continue;
+        };
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        if !interactive_claude(&cmdline) {
+            continue;
+        }
+        let foreground = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .is_some_and(|stat| in_foreground(&stat));
+        if !foreground {
+            continue;
+        }
+        let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
+            continue;
+        };
+        let pane = environ.split(|byte| *byte == 0).find_map(|var| {
+            std::str::from_utf8(var)
+                .ok()?
+                .strip_prefix("ZTERM_PANE=")?
+                .parse::<u64>()
+                .ok()
+        });
+        if let Some(pane) = pane
+            && runs_in_pane(&environ, &pane.to_string(), session)
+        {
+            panes.insert(pane);
+        }
+    }
+    panes
+}
+
+/// A command line (`NUL`-separated) of `claude` run to talk to, not to print.
+fn interactive_claude(cmdline: &[u8]) -> bool {
+    let mut args = cmdline
+        .split(|byte| *byte == 0)
+        .map(String::from_utf8_lossy);
+    let Some(program) = args.next() else {
+        return false;
+    };
+    let base = |path: &str| path.rsplit('/').next().unwrap_or_default().to_string();
+    // An install that is a script runs as `node …/claude` (or a shell).
+    let named = base(&program) == "claude"
+        || (matches!(base(&program).as_str(), "node" | "bun" | "sh" | "bash" | "dash")
+            && args.next().is_some_and(|script| base(&script) == "claude"));
+    named && !args.any(|arg| arg == "-p" || arg == "--print")
+}
+
+/// Whether `/proc/<pid>/stat` says the process's group owns its terminal.
+fn in_foreground(stat: &str) -> bool {
+    // After `(comm)`: state ppid pgrp session tty_nr tpgid.
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    matches!((fields.get(2), fields.get(5)), (Some(pgrp), Some(tpgid)) if pgrp == tpgid)
 }
 
 /// zanagsu: `--model X` or `--model=X` in a process command line

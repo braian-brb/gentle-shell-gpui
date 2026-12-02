@@ -90,6 +90,13 @@ impl Workspace {
                 .session
                 .as_ref()
                 .and_then(|session| session.read(cx).named_title()),
+            keep: pane
+                .item
+                .view
+                .clone()
+                .downcast::<crate::features::terminal::TerminalView>()
+                .ok()
+                .and_then(|v| v.read(cx).keep_key().map(str::to_string)),
         })
     }
 
@@ -203,6 +210,7 @@ mod tests {
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
+            keep: None,
             kind,
             cwd: PathBuf::from(folder),
             path: None,

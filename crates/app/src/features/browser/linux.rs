@@ -62,7 +62,8 @@ pub(super) fn host(window: &Window) -> Result<Host, String> {
 }
 
 pub(super) struct NativeView {
-    webview: wry::WebView,
+    /// Dropped by hand, so its window's end can be sent right after.
+    webview: std::mem::ManuallyDrop<wry::WebView>,
     /// The profile's WebKit context (its data folder); kept while the view lives.
     _context: Option<wry::WebContext>,
     /// Where it was last placed, and whether it showed.
@@ -105,7 +106,7 @@ impl NativeView {
             format!("The browser could not start: {error}. It needs WebKitGTK 4.1.")
         })?;
         Ok(Self {
-            webview,
+            webview: std::mem::ManuallyDrop::new(webview),
             _context: context,
             placed: None,
         })
@@ -198,6 +199,22 @@ impl NativeView {
     pub(super) fn conceal(&mut self) {
         let _ = self.webview.set_visible(false);
         self.placed = None;
+    }
+}
+
+/// zanagsu: wry ends the page's X window on GDK's connection, where the
+/// request waits for GTK's loop to send it. The view going is often what
+/// stops that loop (the last view takes the pump with it: leaving a Tower
+/// tab, closing it), and then the page stayed painted over the window,
+/// dead: nothing drew it or read its clicks, and it covered what the app
+/// showed instead. Sent here.
+impl Drop for NativeView {
+    fn drop(&mut self) {
+        // SAFETY: dropped once, here; nothing reads it after.
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.webview) };
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.flush();
+        }
     }
 }
 

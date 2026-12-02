@@ -4,6 +4,8 @@
 mod app_profile; // zanagsu: Ctrl+C to a quiet terminal
 mod colors;
 mod keys;
+#[cfg(test)]
+mod keep_test; // zanagsu
 
 pub(crate) use keys::{CONTEXT as KEY_CONTEXT, SendKeystroke};
 
@@ -16,7 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
+use alacritty_terminal::event::{Event as TermEvent, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
@@ -58,15 +60,8 @@ pub enum TerminalEvent {
     CloseRequested,
 }
 
-/// Forwards PTY/terminal events from the I/O thread to the view.
-#[derive(Clone)]
-struct Listener(async_channel::Sender<TermEvent>);
-
-impl EventListener for Listener {
-    fn send_event(&self, event: TermEvent) {
-        let _ = self.0.try_send(event);
-    }
-}
+// zanagsu: the listener lives in the stable `gentle-keep` (hot reload).
+use gentle_keep::term::Listener;
 
 #[derive(Clone, Copy)]
 struct TermDims {
@@ -145,6 +140,10 @@ pub struct TerminalView {
     double_interrupt: DoubleInterrupt,
     /// Counts the close hints shown, so each one runs its own fade.
     close_hints: u64,
+    /// zanagsu: the persistent id this terminal parks under on a hot reload.
+    keep_key: Option<String>,
+    keep_events: async_channel::Receiver<TermEvent>,
+    pid: Option<u32>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -157,9 +156,25 @@ impl Focusable for TerminalView {
 
 impl Drop for TerminalView {
     fn drop(&mut self) {
+        // zanagsu: a hot reload parks the live terminal instead of ending it.
+        if gentle_keep::reloading()
+            && let (Some(key), Some(pty)) = (self.keep_key.as_deref(), self.pty.take())
+        {
+            let events = self.keep_events.clone();
+            gentle_keep::term::park(key, gentle_keep::term::Live {
+                term: self.term.clone(),
+                pty,
+                events,
+                pid: self.pid,
+                idle: self.shell_idle.take().map(ShellIdle::into_parts),
+            });
+            return;
+        }
         if let Some(pty) = &self.pty {
             let _ = pty.send(Msg::Shutdown);
         }
+        // zanagsu: end the event pump here, not on a wake from the PTY thread.
+        self.keep_events.close();
     }
 }
 
@@ -198,7 +213,7 @@ fn spawn_pty(
     size: WindowSize,
     // zanagsu: a program instead of the login shell (`zterm pane-attach`).
     command: Option<Vec<String>>,
-) -> anyhow::Result<(EventLoopSender, Option<ShellIdle>)> {
+) -> anyhow::Result<(EventLoopSender, Option<ShellIdle>, Option<u32>)> {
     // Where the project's agents run, the backend's login shell in the
     // project folder; there the folder is the backend's, so the PTY starts
     // from the user's home here.
@@ -255,10 +270,14 @@ fn spawn_pty(
     }
     let pty = tty::new(&options, size, 0)?;
     let shell_idle = local.and_then(|program| ShellIdle::new(&pty, &program));
+    #[cfg(unix)]
+    let pid = Some(pty.child().id());
+    #[cfg(not(unix))]
+    let pid = None;
     let event_loop = EventLoop::new(term, listener, pty, true, false)?;
     let sender = event_loop.channel();
     event_loop.spawn();
-    Ok((sender, shell_idle))
+    Ok((sender, shell_idle, pid))
 }
 
 fn mono_font() -> Font {
@@ -305,6 +324,105 @@ impl TerminalView {
             &dims,
             listener.clone(),
         )));
+        let cell = Self::measure_cell(font_size(window), window);
+        let geometry = Geometry {
+            origin: Point::default(),
+            cell,
+            dims,
+        };
+        let (pty, shell_idle, error, pid) =
+            match spawn_pty(&cwd, term.clone(), listener, geometry.window_size(), command) {
+                Ok((sender, shell_idle, pid)) => (Some(sender), shell_idle, None, pid),
+                Err(err) => (
+                    None,
+                    None,
+                    Some(SharedString::from(format!(
+                        "Could not start the shell: {err}"
+                    ))),
+                    None,
+                ),
+            };
+        Self::assemble(term, pty, shell_idle, error, rx, pid, dims, cwd, window, cx)
+    }
+
+    /// zanagsu: a terminal with a persistent id: takes back the live one a hot
+    /// reload parked under `key`, or starts one that will park there.
+    pub fn kept(
+        key: String,
+        cwd: PathBuf,
+        command: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = match gentle_keep::term::take(&key) {
+            Some(live) => {
+                let dims = {
+                    let term = live.term.lock();
+                    TermDims {
+                        columns: term.columns(),
+                        lines: term.screen_lines(),
+                    }
+                };
+                // The idle probe is an app type: made again from its parts.
+                Self::assemble(
+                    live.term,
+                    Some(live.pty),
+                    live.idle.and_then(ShellIdle::from_parts),
+                    None,
+                    live.events,
+                    live.pid,
+                    dims,
+                    cwd,
+                    window,
+                    cx,
+                )
+            }
+            None => Self::with_command(cwd, command, window, cx),
+        };
+        this.keep_key = Some(key);
+        this
+    }
+
+    /// zanagsu: the key a hot reload parks this terminal under.
+    pub fn keep_key(&self) -> Option<&str> {
+        self.keep_key.as_deref()
+    }
+
+    /// zanagsu: the child's pid, when known.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// zanagsu: the screen's visible text, one line per row.
+    pub fn screen_text(&self) -> String {
+        let term = self.term.lock();
+        let grid = term.grid();
+        (0..term.screen_lines())
+            .map(|row| {
+                let line = &grid[Line(row as i32)];
+                (0..term.columns())
+                    .map(|col| line[Column(col)].c)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        term: Arc<FairMutex<Term<Listener>>>,
+        pty: Option<EventLoopSender>,
+        shell_idle: Option<ShellIdle>,
+        error: Option<SharedString>,
+        rx: async_channel::Receiver<TermEvent>,
+        pid: Option<u32>,
+        dims: TermDims,
+        cwd: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let font_size = font_size(window);
         let cell = Self::measure_cell(font_size, window);
         let geometry = Geometry {
@@ -312,18 +430,7 @@ impl TerminalView {
             cell,
             dims,
         };
-        let (pty, shell_idle, error) =
-            match spawn_pty(&cwd, term.clone(), listener, geometry.window_size(), command) {
-                Ok((sender, shell_idle)) => (Some(sender), shell_idle, None),
-                Err(err) => (
-                    None,
-                    None,
-                    Some(SharedString::from(format!(
-                        "Could not start the shell: {err}"
-                    ))),
-                ),
-            };
-
+        let keep_events = rx.clone();
         cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
                 let mut batch = vec![event];
@@ -359,6 +466,9 @@ impl TerminalView {
             shell_idle,
             double_interrupt: DoubleInterrupt::default(),
             close_hints: 0,
+            keep_key: None,
+            keep_events,
+            pid,
         }
     }
 

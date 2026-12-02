@@ -36,7 +36,7 @@ cat >"$tmp/bin/claude" <<EOF
 #!/bin/sh
 echo "FAKE-CLAUDE \$*"
 [ -e "$tmp/state-on" ] && ZTERM_AGENT_PID=\$\$ "$HOME/.local/bin/zterm-agent-state" claude idle </dev/null
-exec sleep 600
+sleep 600
 EOF
 chmod +x "$tmp/bin/claude"
 export PATH="$tmp/bin:$PATH"
@@ -212,4 +212,20 @@ until_is no attached "$pc" || fail "pane $pc runs claude (idle, no prompt yet) a
 sleep 1
 shot 7-claude-in-shell
 
-echo "OK: Alt+U, Alt+W, Alt+2, Alt+Shift+W, Alt+Q, Alt+A, Alt+A in a new space and claude typed in a shell act on zterm and keep focus on its pane"
+echo "== 8. the same before Claude Code's hook has said anything: its process is enough"
+known=$(z ls | jq -r .pane)
+key -M alt c -m alt
+until_is 4 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 4"
+pq=$(z ls | jq -r .pane | grep -vxF "$known" | head -n1)
+until_is yes attached "$pq" || fail "the new space's shell (pane $pq) is not shown as a terminal"
+sleep 1.5
+rm -f "$tmp/state-on"
+wtype -s 300 "claude" -k Return
+t0=$(date +%s%N)
+until_is no attached "$pq" || fail "pane $pq runs claude (no hook yet) and the desktop still shows its terminal, not the chat"
+echo "   chat $(( ($(date +%s%N) - t0) / 1000000 )) ms after Enter"
+[ "$(agent_of "$pq")" = none ] || fail "step 8 is not testing the no-hook path: zterm lists pane $pq as $(agent_of "$pq")"
+sleep 1
+shot 8-claude-no-hook
+
+echo "OK: Alt+U, Alt+W, Alt+2, Alt+Shift+W, Alt+Q, Alt+A, Alt+A in a new space and claude typed in a shell (with and without its hook) act on zterm and keep focus on its pane"

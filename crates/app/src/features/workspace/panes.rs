@@ -680,6 +680,7 @@ impl Workspace {
             PaneKind::Terminal => {
                 PaneFactories::get(cx).terminal.as_ref()?;
                 let cwd = opened_in(cx, window);
+                gentle_keep::term::set_next_key(saved.keep.clone());
                 self.new_factory_pane_at(PaneKind::Terminal, cwd, &root, window, cx)?
             }
             PaneKind::File => {
@@ -1588,6 +1589,7 @@ mod tests {
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
+                    keep: None,
                     kind: PaneKind::Terminal,
                     cwd: root.clone(),
                     path: None,
@@ -1769,6 +1771,7 @@ mod tests {
         let conversation = root.join("conversation.jsonl");
         std::fs::write(&conversation, "").unwrap();
         let saved = SavedPane {
+            keep: None,
             kind: PaneKind::Agent,
             cwd: root.join("shop.worktrees").join("restore-me"),
             path: None,

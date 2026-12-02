@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/keep",
     "crates/pi-rpc",
     "crates/pane-host",
     "crates/app",

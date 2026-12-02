@@ -1231,6 +1231,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         // A folder that's gone, so neither agent starts a backend.
         let saved = SavedPane {
+            keep: None,
             kind: PaneKind::Agent,
             cwd: root.join("gone"),
             path: None,
