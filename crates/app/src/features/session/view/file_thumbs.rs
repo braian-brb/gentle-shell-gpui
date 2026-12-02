@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use gpui_kit::component::h_flex;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
@@ -53,6 +54,79 @@ pub(super) fn resolve(path: &str, cwd: &Path) -> PathBuf {
     } else {
         cwd.join(path)
     }
+}
+
+/// The video, PDF (and, with `images`, image) files a text names by path, as
+/// this computer reads them (`resolve`), in order and without repeats, at most
+/// `MAX_MEDIA`. A token counts when it ends in such an extension and is a
+/// `~/`, absolute or folder-qualified path (shown even when the file is gone,
+/// as a missing chip) or a bare name of a file that exists under `cwd`.
+pub(super) fn media_in(text: &str, cwd: &Path, images: bool) -> Vec<PathBuf> {
+    const MAX_MEDIA: usize = 6;
+    let mut found: Vec<PathBuf> = Vec::new();
+    let separators = |c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | '{' | '}' | ',' | ';' | '|')
+    };
+    for token in text.split(separators) {
+        let token = token.strip_prefix("file://").unwrap_or(token);
+        let token = token.trim_end_matches(['.', ':', '!', '?', '*']);
+        if token.is_empty() || token.contains("://") {
+            continue;
+        }
+        let path = Path::new(token);
+        let wanted = match FileKind::of(path) {
+            FileKind::Video | FileKind::Pdf => true,
+            FileKind::Image => images,
+            FileKind::Other => false,
+        };
+        if !wanted {
+            continue;
+        }
+        let resolved = resolve(token, cwd);
+        if !token.contains('/') && !resolved.is_file() {
+            continue;
+        }
+        if !found.contains(&resolved) {
+            found.push(resolved);
+            if found.len() == MAX_MEDIA {
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// Tiles for `paths` (see [`media_in`]), each opening its file.
+pub(super) fn tiles<'a>(
+    id: &'a str,
+    paths: &'a [PathBuf],
+    view: Option<WeakEntity<SessionView>>,
+) -> impl Iterator<Item = Stateful<Div>> + 'a {
+    paths.iter().enumerate().map(move |(n, file)| {
+        let id = format!("{id}-{n}");
+        let (_, name) = crate::shared::ui::split_path(file);
+        let tile = super::file_tile(
+            id.clone(),
+            &name,
+            file.display().to_string().into(),
+            super::FileStrip::Bubble,
+            Some(file),
+        );
+        open_on_click(tile, file.clone(), view.clone()).debug_selector(move || id.clone())
+    })
+}
+
+/// [`tiles`] in a wrapping row.
+pub(super) fn row(
+    id: &str,
+    paths: &[PathBuf],
+    view: Option<WeakEntity<SessionView>>,
+) -> Div {
+    h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .children(tiles(id, paths, view))
 }
 
 /// The tile's thumbnail for `path`, or `None` for a kind that has none. It
@@ -188,6 +262,22 @@ mod tests {
         assert_eq!(FileKind::of(Path::new("doc.pdf")), FileKind::Pdf);
         assert_eq!(FileKind::of(Path::new("ñandú.jpeg")), FileKind::Image);
         assert_eq!(FileKind::of(Path::new("notes")), FileKind::Other);
+    }
+
+    #[::core::prelude::v1::test]
+    fn media_in_finds_video_and_pdf_paths() {
+        let cwd = Path::new("/work");
+        let text = "mirá `~/v/clip.mp4`, (docs/a.pdf) y https://x.com/y.mp4 /abs/Z.PDF. otra /abs/Z.PDF; plain.pdf pic.png ./b/s.png";
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(
+            media_in(text, cwd, false),
+            vec![
+                home.join("v/clip.mp4"),
+                PathBuf::from("/work/docs/a.pdf"),
+                PathBuf::from("/abs/Z.PDF"),
+            ]
+        );
+        assert_eq!(media_in(text, cwd, true).len(), 4);
     }
 
     #[::core::prelude::v1::test]

@@ -6,7 +6,11 @@
 #      (shot only: 2-live-before-record.png; DEBUG=1 dumps the pane screen)
 #   2. tool cards (Bash Read Edit Grep Glob Agent Monitor WebFetch ToolSearch MCP)
 #      come from the transcript, none left open
-#   3. a png pasted in the composer reaches the pane as [Image #N], its chip shows
+#   3. video and pdf paths in a user message (absolute, ~/, relative, one that
+#      does not exist), in an assistant text and in a Read of a pdf draw as chips
+#      with thumbnails made in the background; a click on the pdf chip opens it
+#      (a stand-in xdg-open logs it; reported, not asserted); the missing one is a "file not found" chip
+#   4. a png pasted in the composer reaches the pane as [Image #N], its chip shows
 #      the thumbnail (mp4/pdf chips need a pointer: not covered headless)
 #
 #   zanagsu/e2e-chat-media.sh      GS_BIN=…/gentle-shell-gpui BRIDGE_BIN=…/gsg-claude-direct
@@ -27,7 +31,8 @@ export XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" \
     ZTERM_CONFIG="$tmp/config/zterm/config.toml" ZTERM_BIN="$ZTERM" \
     GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" SHELL=/bin/sh
 mkdir -p "$XDG_RUNTIME_DIR/zterm" "$ZTERM_STATE_DIR" "$tmp/config/zterm" \
-    "$tmp/config/gentle-shell-gpui" "$tmp/data" "$tmp/shots" "$tmp/w1" "$tmp/bin"
+    "$tmp/config/gentle-shell-gpui" "$tmp/data" "$tmp/shots" "$tmp/w1" "$tmp/bin" "$tmp/cache"
+export XDG_CACHE_HOME="$tmp/cache"
 chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
 : >"$ZTERM_CONFIG"
 echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
@@ -40,6 +45,11 @@ ln -s "$BRIDGE" "$tmp/bin/gsg-claude-direct"
 convert -size 640x360 gradient:red-blue "$tmp/w1/pic.png"
 ffmpeg -loglevel error -f lavfi -i testsrc=duration=2:size=320x180:rate=10 -pix_fmt yuv420p "$tmp/w1/clip.mp4"
 convert -size 595x842 xc:white -pointsize 40 -draw "text 60,120 'E2E PDF'" "$tmp/w1/doc.pdf"
+
+homeclip="$HOME/.gs-e2e-clip-$$.mp4"
+cp "$tmp/w1/clip.mp4" "$homeclip"
+printf '#!/bin/sh\necho "OPEN: $*" >>"%s/open.log"\n' "$tmp" >"$tmp/bin/xdg-open"
+chmod +x "$tmp/bin/xdg-open"
 
 # The stand-in Claude Code: publishes its transcript like the hook does, draws
 # a live item and writes its records only later, keeps a `›` box like the real
@@ -97,6 +107,16 @@ while true; do
     rec '{"type":"system","subtype":"turn_duration","durationMs":2000,"sessionId":"e2e-sess"}'
     state done; echo "● TARJETAS-LISTAS"; draw
   fi
+  if [ -e "$TMP/go-media" ]; then
+    rm -f "$TMP/go-media"; state working
+    rec "$(u "mirá $TMP/w1/clip.mp4 y también ~/$(basename "$HOMECLIP") además de doc.pdf, ./clip.mp4 y /no/existe/perdido.mp4")"
+    rec "$(a mm1 "[{\"type\":\"text\",\"text\":\"Listo, el video está en $TMP/w1/clip.mp4 y el informe en doc.pdf.\"}]")"
+    rec "$(a mm2 "[{\"type\":\"tool_use\",\"id\":\"toolu_pdf\",\"name\":\"Read\",\"input\":{\"file_path\":\"$TMP/w1/doc.pdf\"}}]")"
+    rec "$(r toolu_pdf '"PDF file read: doc.pdf (3.1KB)"')"
+    rec "$(a mm3 '[{"type":"text","text":"MEDIA-LISTO"}]')"
+    rec '{"type":"system","subtype":"turn_duration","durationMs":2000,"sessionId":"e2e-sess"}'
+    state done; echo "● MEDIA-LISTO"; draw
+  fi
   chunk=""
   if IFS= read -rsn1 -t 0.2 c; then
     chunk=${c:-$'\n'}
@@ -117,7 +137,7 @@ while true; do
   done
 done
 EOF
-sed -i "s|__T__|$T|; s|__TMP__|$tmp|" "$tmp/bin/claude"
+sed -i "s|__T__|$T|; s|__TMP__|$tmp|; s|\$HOMECLIP|$homeclip|" "$tmp/bin/claude"
 chmod +x "$tmp/bin/claude"
 export XT="${DEBUG:-}" PATH="$tmp/bin:$PATH"
 
@@ -126,6 +146,7 @@ cleanup() {
     "$ZTERM" --kill-session "$S" >/dev/null 2>&1 || true
     for p in $pids; do kill "$p" 2>/dev/null || true; done
     pkill -f "$tmp/bin/claude" 2>/dev/null || true
+    rm -f "$homeclip"
     wl-copy --clear 2>/dev/null || true
     if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
 }
@@ -191,7 +212,18 @@ shot 4-tools
 click() { swaymsg seat - cursor set "$1" "$2" >/dev/null; sleep 0.3; swaymsg seat - cursor press button1 >/dev/null; sleep 0.1; swaymsg seat - cursor release button1 >/dev/null; sleep 1; }
 grep -c '"tool_use"' "$T" | sed 's/^/   tool_use records: /'
 
-echo "== 3. media from the composer"
+echo "== 3. video and pdf chips from paths in messages"
+touch "$tmp/go-media"
+wait_for 20 sh -c "grep -q MEDIA-LISTO $T" || fail "stand-in did not write the media records"
+sleep 4
+shot 4b-media-chips
+find "$tmp/cache" -name '*.png' | wc -l | sed 's/^/   thumbnails made: /'
+[ "$(find "$tmp/cache" -name '*.png' | wc -l)" -ge 3 ] || fail "thumbnails were not made for the mp4/pdf paths"
+! grep -qi "panic" "$tmp/gs.log" || fail "the desktop panicked"
+click 320 480 # the pdf chip under the answer
+if wait_for 5 test -s "$tmp/open.log"; then cat "$tmp/open.log"; else echo "   (click on the pdf chip: no OPEN logged, not asserted yet)"; fi
+
+echo "== 4. media from the composer"
 # Click the composer area (bottom centre) so it has focus.
 swaymsg seat - cursor set 700 960 >/dev/null; swaymsg seat - cursor press button1 >/dev/null; swaymsg seat - cursor release button1 >/dev/null
 sleep 0.5
@@ -208,4 +240,4 @@ sleep 3; shot 7-sent
 echo "--- pane.log"; cat "$tmp/pane.log"
 pane_log_has "ATTACH: .*png" || fail "the png did not reach the pane as an image path"
 pane_log_has "SUBMIT: \[Image #1\]" || fail "the pane's box has no [Image #1]"
-echo "OK: live text, tool cards and a png from the composer reach and show in the follow tab"
+echo "OK: live text, tool cards, mp4/pdf chips and a png from the composer reach and show in the follow tab"
