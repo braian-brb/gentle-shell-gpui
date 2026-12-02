@@ -42,7 +42,7 @@ fn a_terminal_is_parked_on_reload_and_taken_back(cx: &mut TestAppContext) {
 
     // A reload: the view goes away while the base says so.
     gentle_keep::set_reloading(true);
-    drop(view);
+    cx.update(|_, _| drop(view));
     cx.run_until_parked();
     gentle_keep::set_reloading(false);
     std::thread::sleep(Duration::from_millis(300));
@@ -57,7 +57,7 @@ fn a_terminal_is_parked_on_reload_and_taken_back(cx: &mut TestAppContext) {
     println!("kept pid {pid}, screen first line: {:?}", screen.lines().next());
 
     // A real close still ends it.
-    drop(view);
+    cx.update(|_, _| drop(view));
     cx.run_until_parked();
     wait("child ended on a real close", || !alive(pid));
 }

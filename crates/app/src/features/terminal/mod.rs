@@ -172,6 +172,8 @@ impl Drop for TerminalView {
         if let Some(pty) = &self.pty {
             let _ = pty.send(Msg::Shutdown);
         }
+        // zanagsu: end the event pump here, not on a wake from the PTY thread.
+        self.keep_events.close();
     }
 }
 
