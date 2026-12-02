@@ -45,8 +45,8 @@ mod ctrl_c_tests {
     use gpui_kit::base::input::Copy;
     use gpui_kit::component::input::{Textarea, TextareaState};
     use gpui_kit::{
-        AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-        ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
+        AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+        Render, Styled as _, TestAppContext, Window, div,
     };
 
     struct Composer {

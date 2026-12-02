@@ -213,24 +213,24 @@ fn spawn_pty(
             None,
         ),
         None => match crate::features::backend::terminal(cwd) {
-        Some(argv) => (
-            tty::Shell::new(argv[0].clone(), argv[1..].to_vec()),
-            dirs::home_dir().unwrap_or_else(std::env::temp_dir),
-            None,
-        ),
-        None => {
-            let (program, args) = login_shell();
-            let working_directory = if cwd.is_dir() {
-                cwd.to_path_buf()
-            } else {
-                dirs::home_dir().unwrap_or_else(|| cwd.to_path_buf())
-            };
-            (
-                tty::Shell::new(program.clone(), args),
-                working_directory,
-                Some(program),
-            )
-        }
+            Some(argv) => (
+                tty::Shell::new(argv[0].clone(), argv[1..].to_vec()),
+                dirs::home_dir().unwrap_or_else(std::env::temp_dir),
+                None,
+            ),
+            None => {
+                let (program, args) = login_shell();
+                let working_directory = if cwd.is_dir() {
+                    cwd.to_path_buf()
+                } else {
+                    dirs::home_dir().unwrap_or_else(|| cwd.to_path_buf())
+                };
+                (
+                    tty::Shell::new(program.clone(), args),
+                    working_directory,
+                    Some(program),
+                )
+            }
         },
     };
     let env = HashMap::from([
@@ -312,17 +312,22 @@ impl TerminalView {
             cell,
             dims,
         };
-        let (pty, shell_idle, error) =
-            match spawn_pty(&cwd, term.clone(), listener, geometry.window_size(), command) {
-                Ok((sender, shell_idle)) => (Some(sender), shell_idle, None),
-                Err(err) => (
-                    None,
-                    None,
-                    Some(SharedString::from(format!(
-                        "Could not start the shell: {err}"
-                    ))),
-                ),
-            };
+        let (pty, shell_idle, error) = match spawn_pty(
+            &cwd,
+            term.clone(),
+            listener,
+            geometry.window_size(),
+            command,
+        ) {
+            Ok((sender, shell_idle)) => (Some(sender), shell_idle, None),
+            Err(err) => (
+                None,
+                None,
+                Some(SharedString::from(format!(
+                    "Could not start the shell: {err}"
+                ))),
+            ),
+        };
 
         cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {

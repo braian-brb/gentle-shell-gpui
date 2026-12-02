@@ -56,12 +56,11 @@ pub(super) fn preview_on_click(
     view: Option<WeakEntity<SessionView>>,
     image: Option<Arc<Image>>,
 ) -> Stateful<Div> {
-    el.id(id)
-        .when_some(view.zip(image), |el, (view, image)| {
-            el.cursor_pointer().on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                view.update(cx, |this, cx| this.open_image(image.clone(), cx))
-                    .ok();
-            })
+    el.id(id).when_some(view.zip(image), |el, (view, image)| {
+        el.cursor_pointer().on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            view.update(cx, |this, cx| this.open_image(image.clone(), cx))
+                .ok();
         })
+    })
 }

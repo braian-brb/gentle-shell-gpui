@@ -250,7 +250,8 @@ impl SessionView {
         // The pane's box only replaces a composer this side has not changed
         // since the last time the two agreed: the person's own text is never
         // overwritten or wiped by a read.
-        let untouched = composer.is_empty() || self.draft.known.as_deref() == Some(composer.as_str());
+        let untouched =
+            composer.is_empty() || self.draft.known.as_deref() == Some(composer.as_str());
         self.draft.known = Some(text.clone());
         // A box holding a long paste shows its token, not its text.
         if untouched && composer != text && !text.starts_with(PASTE_TOKEN) {

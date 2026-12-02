@@ -1216,8 +1216,7 @@ impl SessionView {
                 let open = self.expanded.contains(&key);
                 let toggle = self.bubble_toggle(shown, key, open, cx);
                 let skill = self.skill_row(ix, shown, cx);
-                let bubble =
-                    user_bubble(
+                let bubble = user_bubble(
                     ix,
                     shown,
                     images,
@@ -1760,8 +1759,8 @@ impl SessionView {
                 |this, images| {
                     // A page screenshot, whole: its width, at most 360 px high.
                     let view = cx.entity().downgrade(); // zanagsu: image preview
-                    this.child(v_flex().px_3().pb_2().gap_2().children(images.iter().enumerate().map(
-                        |(n, image)| {
+                    this.child(v_flex().px_3().pb_2().gap_2().children(
+                        images.iter().enumerate().map(|(n, image)| {
                             match self.image_cache.get(image) {
                                 Some(image) => image_preview::preview_on_click(
                                     div(),
@@ -1769,23 +1768,23 @@ impl SessionView {
                                     Some(view.clone()),
                                     Some(image.clone()),
                                 )
-                                    .w_full()
-                                    .rounded_lg()
-                                    .overflow_hidden()
-                                    .border_1()
-                                    .border_color(ui::border_strong())
-                                    .child(
-                                        img(image)
-                                            .w_full()
-                                            .max_h(rems(360. / 16.))
-                                            .object_fit(ObjectFit::Contain),
-                                    )
-                                    .into_any_element(),
+                                .w_full()
+                                .rounded_lg()
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(ui::border_strong())
+                                .child(
+                                    img(image)
+                                        .w_full()
+                                        .max_h(rems(360. / 16.))
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .into_any_element(),
                                 None => image_tile(None, rems(160. / 16.), rems(100. / 16.))
                                     .into_any_element(),
                             }
-                        },
-                    )))
+                        }),
+                    ))
                 },
             )
             .child(status_footer(spec.status, duration))
@@ -2469,8 +2468,18 @@ impl SessionView {
                 let key = fold_key(ix, 0, OUTPUT);
                 let open = self.expanded.contains(&key);
                 let toggle = self.bubble_toggle(&shown, key, open, cx);
-                user_bubble(ix, &shown, Vec::new(), open, toggle, None, &self.bubble_images, None, &self.cwd)
-                    .into_any_element()
+                user_bubble(
+                    ix,
+                    &shown,
+                    Vec::new(),
+                    open,
+                    toggle,
+                    None,
+                    &self.bubble_images,
+                    None,
+                    &self.cwd,
+                )
+                .into_any_element()
             }
             Item::Assistant { blocks, .. } => {
                 let mut column = v_flex().w_full().gap_3();
@@ -3449,8 +3458,8 @@ fn user_bubble(
                                 preview.clone(),
                                 image,
                             )
-                                .debug_selector(move || format!("user-image-{ix}-{n}"))
-                                .child(number_badge(n + 1))
+                            .debug_selector(move || format!("user-image-{ix}-{n}"))
+                            .child(number_badge(n + 1))
                         }))
                         .children(files.iter().enumerate().map(|(n, path)| {
                             let (_, name) = ui::split_path(std::path::Path::new(&path[..]));
