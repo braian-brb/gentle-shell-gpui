@@ -135,4 +135,16 @@ sleep 1
 wtype -s 300 "!"
 box_settles "desde zterm!" "composer after zterm wrote"
 
-echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken)"
+echo "== 5. typed in the composer while the box could not be read -> not overwritten"
+# Ctrl+R (history search) hides the box: a push then finds no box and the
+# desktop no longer knows what the box holds. The box coming back must not
+# overwrite what the person typed meanwhile; their text goes to the pane.
+z keys "$pane" ctrl+r >/dev/null
+wait_for 3 sh -c "! $ZTERM read $pane --visible --session $S | grep -q '^›'" || fail "ctrl+r did not hide the box"
+wtype -s 300 " abc"
+sleep 1
+z keys "$pane" Escape >/dev/null
+wait_for 3 sh -c "$ZTERM read $pane --visible --session $S | grep -q '^›'" || fail "Escape did not bring the box back"
+box_settles "desde zterm! abc" "composer typed while the box was hidden"
+
+echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown)"
