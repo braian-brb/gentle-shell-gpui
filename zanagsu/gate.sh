@@ -7,13 +7,20 @@
 #   sh zanagsu/gate.sh            all of them (~4-5 min)
 #   sh zanagsu/gate.sh sync live  only e2e-sync.sh and e2e-live.sh
 #
-# Needs target/dist built from the tree being checked (cargo build --release
-# + the dist copy, or zanagsu/update.sh). Run outside Claude Code's sandbox.
+# Builds target/dist from this tree first (cargo is incremental: seconds when
+# it is fresh); a stale dist gave false reds and false greens. GS_BIN=... or
+# GATE_NO_BUILD=1 skips the build. Run outside Claude Code's sandbox.
 # Logs: $TMPDIR/gate-<name>.log. A fix for a bug the user saw adds its case to
 # the e2e of that area, so the gate keeps it fixed.
 set -u
 
 here=$(cd "$(dirname "$0")/.." && pwd)
+if [ -z "${GS_BIN:-}" ] && [ "${GATE_NO_BUILD:-}" != 1 ]; then
+    t=$(date +%s)
+    (cd "$here" && cargo build -q --profile dist --locked -p gentle-shell-gpui -p claude-direct) >"${TMPDIR:-/tmp}/gate-build.log" 2>&1 ||
+        { echo "FAIL  build: see ${TMPDIR:-/tmp}/gate-build.log"; echo "gate: RED ( build ) — do not merge into zanagsu nor swap the live desktop"; exit 1; }
+    echo "ok    build ($(( $(date +%s) - t )) s)"
+fi
 GS_BIN=${GS_BIN:-$here/target/dist/gentle-shell-gpui}
 [ -x "$GS_BIN" ] || { echo "FAIL: no $GS_BIN (build target/dist first)"; exit 1; }
 export GS_BIN
