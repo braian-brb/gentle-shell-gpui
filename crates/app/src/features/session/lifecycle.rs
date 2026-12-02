@@ -477,6 +477,10 @@ impl SessionView {
                             "--follow-pane".into(),
                             follow.pane.to_string(),
                         ];
+                        if follow.pi {
+                            spec.args.push("--follow-format".into());
+                            spec.args.push("pi".into());
+                        }
                         spec.bundled = None;
                     }
                     let resolved = std::time::Instant::now();

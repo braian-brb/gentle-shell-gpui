@@ -786,8 +786,8 @@ impl Workspace {
     // ---- the hooks -------------------------------------------------------
 
     /// Show pane `row.id` of the host here. This is the one place the sidebar
-    /// opens a pane: a Claude Code pane with a transcript opens as an agent tab
-    /// following it, every other pane as the terminal attached to it.
+    /// opens a pane: a Claude Code or Pi (gs) pane with a transcript opens as
+    /// an agent tab following it, every other pane as the terminal attached to it.
     fn open_zterm_pane(&mut self, row: &PaneInfo, window: &mut Window, cx: &mut Context<Self>) {
         self.zterm_link.select_space(row.space);
         let cwd = PathBuf::from(&row.cwd);
@@ -819,7 +819,9 @@ impl Workspace {
         let host = self.zterm_link.kind().to_string();
         // The profile decides, when the tab is opened, whether its composer
         // shares its draft with the pane's input box.
-        let share_draft = app_profile::active().share_draft;
+        // Pi's input box is not Claude Code's `›` line the draft is read from.
+        let pi = zterm_link::runs_pi(row);
+        let share_draft = app_profile::active().share_draft && !pi;
         let id = self.new_agent_pane(cwd, None, None, false, window, cx);
         if let Some(view) = self.panes.get(&id).and_then(|p| p.session.clone()) {
             view.update(cx, |view, cx| {
@@ -828,6 +830,7 @@ impl Workspace {
                     pane: row.id,
                     session,
                     share_draft,
+                    pi,
                 });
                 // The pane's own name, from the first frame.
                 view.set_restored_title(Some(pane_name(row).to_string()));

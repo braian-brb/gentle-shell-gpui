@@ -30,13 +30,19 @@ pub fn pane_name(pane: &PaneInfo) -> &str {
     }
 }
 
-/// Whether the pane's chat can be shown natively: Claude Code with a
-/// transcript on disk.
+/// Whether the pane's chat can be shown natively: Claude Code or Pi (gs)
+/// with a transcript on disk.
 pub fn chat_ready(pane: &PaneInfo) -> bool {
     pane.transcript
         .as_deref()
         .is_some_and(|path| std::path::Path::new(path).is_file())
-        && matches!(pane.agent.as_deref(), Some("claude" | "claude-code" | "cc"))
+        && (matches!(pane.agent.as_deref(), Some("claude" | "claude-code" | "cc")) || runs_pi(pane))
+}
+
+/// Whether the pane runs Pi (gs is Pi inside Gentle Shell): its transcript is
+/// Pi's own session file, followed with `--follow-format pi`.
+pub fn runs_pi(pane: &PaneInfo) -> bool {
+    matches!(pane.agent.as_deref(), Some("pi" | "gs" | "gentle" | "gentle-shell"))
 }
 
 /// The agent's glyph, like zterm's rail: each agent keeps its mark.
@@ -416,6 +422,24 @@ pub fn take_next_program() -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pi_pane_with_its_session_file_opens_as_a_chat() {
+        let file = std::env::temp_dir().join("gsg-chat-ready-pi.jsonl");
+        std::fs::write(&file, "{}\n").unwrap();
+        let pane = |agent: &str, transcript: Option<&std::path::Path>| PaneInfo {
+            agent: Some(agent.to_string()),
+            transcript: transcript.map(|path| path.display().to_string()),
+            ..Default::default()
+        };
+        assert!(chat_ready(&pane("pi", Some(&file))));
+        assert!(chat_ready(&pane("gs", Some(&file))));
+        assert!(runs_pi(&pane("gs", Some(&file))));
+        assert!(!runs_pi(&pane("claude", Some(&file))));
+        // No transcript (an older zterm-status): the attached terminal, as before.
+        assert!(!chat_ready(&pane("pi", None)));
+        assert!(!chat_ready(&pane("codex", Some(&file))));
+    }
 
     #[test]
     fn groups_keep_spaces_then_tabs() {

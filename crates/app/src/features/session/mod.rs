@@ -55,6 +55,9 @@ pub struct ZtermFollow {
     /// The profile shares the composer's draft with that pane's input box
     /// (`share_draft`); off, the composer never types into the pane.
     pub share_draft: bool,
+    /// The pane runs Pi, not Claude Code: the bridge reads Pi's session file
+    /// (`--follow-format pi`).
+    pub pi: bool,
 }
 
 /// After an Esc that closed something, how long further Esc presses only

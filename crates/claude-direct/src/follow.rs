@@ -43,10 +43,10 @@ use crate::permissions;
 use crate::resume;
 
 /// How often the transcript is checked for new records.
-const POLL: Duration = Duration::from_millis(250);
+pub(crate) const POLL: Duration = Duration::from_millis(250);
 
 /// What reaches the loop while it runs.
-enum Incoming {
+pub(crate) enum Incoming {
     Command(Value),
     /// One event of the pane host.
     State(Box<PaneEvent>),
@@ -144,8 +144,8 @@ impl Follow {
     fn run(mut self) -> Result<()> {
         let (sender, receiver) = mpsc::channel();
         self.sender = sender.clone();
-        self.spawn_stdin_reader(sender.clone());
-        self.spawn_event_reader(sender);
+        Self::spawn_stdin_reader(sender.clone());
+        Self::spawn_event_reader(self.host.kind(), self.host.session().to_string(), self.pane, sender);
         // The pane's transcript right away, so the tab opens with its history.
         self.seed_from_list();
         let stdout = std::io::stdout();
@@ -162,7 +162,7 @@ impl Follow {
         Ok(())
     }
 
-    fn spawn_stdin_reader(&self, sender: Sender<Incoming>) {
+    pub(crate) fn spawn_stdin_reader(sender: Sender<Incoming>) {
         std::thread::spawn(move || {
             let stdin = std::io::stdin();
             for line in std::io::BufRead::lines(stdin.lock()) {
@@ -186,10 +186,12 @@ impl Follow {
     }
 
     /// The host's events while it lives; a host that ends is opened again.
-    fn spawn_event_reader(&self, sender: Sender<Incoming>) {
-        let host_kind = self.host.kind();
-        let session = self.host.session().to_string();
-        let pane = self.pane;
+    pub(crate) fn spawn_event_reader(
+        host_kind: &'static str,
+        session: String,
+        pane: u64,
+        sender: Sender<Incoming>,
+    ) {
         std::thread::spawn(move || {
             let mut backoff = Duration::from_millis(200);
             loop {
@@ -1117,14 +1119,14 @@ fn with_agent_id(record: &Value) -> Value {
 /// Where the reading of one transcript file stands: the offset reached, and
 /// the bytes of a line not written whole yet.
 #[derive(Default)]
-struct Tail {
+pub(crate) struct Tail {
     offset: u64,
     pending: Vec<u8>,
 }
 
 impl Tail {
     /// The whole records the file grew by since the last read.
-    fn read(&mut self, path: &Path) -> Result<Vec<Value>> {
+    pub(crate) fn read(&mut self, path: &Path) -> Result<Vec<Value>> {
         let mut file = std::fs::File::open(path)?;
         let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
         if len < self.offset {
@@ -1153,7 +1155,7 @@ impl Tail {
     }
 
     /// What is in the file now is history: reading starts at its end.
-    fn skip(&mut self, path: &Path) {
+    pub(crate) fn skip(&mut self, path: &Path) {
         self.offset = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
         self.pending.clear();
     }

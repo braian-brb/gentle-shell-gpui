@@ -19,10 +19,14 @@ pub struct Options {
     pub host: Option<String>,
     /// The host's session (`--host-session`).
     pub host_session: Option<String>,
+    /// What the followed pane runs (`--follow-format`): `claude` (the
+    /// default) or `pi`, whose session file is Pi's own messages.
+    pub follow_format: Option<String>,
 }
 
 /// Flags whose value always follows them, so the value is not read as a folder.
-const VALUE_FLAGS: [&str; 16] = [
+const VALUE_FLAGS: [&str; 17] = [
+    "--follow-format",
     "--model",
     "--provider",
     "--mode",
@@ -56,6 +60,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Options {
             "--version" | "-v" | "--help" | "-h" => options.version = true,
             "--model" => options.model = args.next().filter(|value| !value.is_empty()),
             "--follow-pane" => options.follow_pane = args.next().and_then(|pane| pane.parse().ok()),
+            "--follow-format" => options.follow_format = args.next().filter(|value| !value.is_empty()),
             "--host" => options.host = args.next().filter(|value| !value.is_empty()),
             "--host-session" => {
                 options.host_session = args.next().filter(|value| !value.is_empty())

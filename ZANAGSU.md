@@ -214,6 +214,24 @@ instead (`app_profile::PATCHED_BUILD`).
    sends while the pane works is typed anyway (Claude Code queues typed input)
    and answered `queued`, never refused.
 
+   A **Pi (gs) pane** follows the same way (`zterm_link::runs_pi`: agent
+   `pi`/`gs`): zanagsu.dots `extensions/zterm-status.ts` writes `sid:<id>
+   tp:<session file>` into its zterm state file, so `zterm ls` lists Pi's
+   session `.jsonl` as the pane's `transcript`, and the tab's bridge gets
+   `--follow-format pi` (`ZtermFollow.pi`). `crates/claude-direct/src/follow_pi.rs`
+   reuses follow mode's readers and `Tail` but translates nothing: Pi's
+   session file already holds Pi's messages, so `get_messages` is the branch
+   the file ends on (`parentId` chain from the last entry; gs's `system`
+   message left out) and each `message` entry appended later goes out as Pi's
+   own events (an assistant message streamed block by block, its tool calls
+   started, a `toolResult` ending its call). The file is only read — no second
+   Pi opens it. Prompt → `send --submit`, abort → Esc, the turn opens on a user
+   message or `working` and closes on `done`/`idle`, and a Pi dialog
+   (`select`/`confirm`/`input` in the ask) is answered by option number or
+   text. The draft is not shared with a Pi pane (its box is not Claude Code's
+   `›` line), and the Desktop channel is Claude-only. A Pi pane with no
+   transcript (an older zterm-status) opens the terminal as before.
+
    The same follow tab serves `gentle-shell.desktop-rpc/v1` from those
    transcripts, so the agents dock, the jobs chip and the counters follow the
    pane as they follow a tab of their own: `get_commands` lists
