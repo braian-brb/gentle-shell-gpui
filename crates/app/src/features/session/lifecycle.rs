@@ -451,6 +451,10 @@ impl SessionView {
         // The backend chosen when the tab first started: a restart resumes
         // its conversation there, wherever new tabs go now.
         let runs_on = self.runs_on.clone();
+        // zanagsu: the backend a hot reload parked for this conversation.
+        let kept = resume
+            .as_deref()
+            .and_then(|path| gentle_keep::take::<super::KeptAgent>(&super::keep_key(path)));
         self._io = cx.spawn_in(window, async move |this, cx| {
             let spawned = cx
                 .background_executor()
@@ -502,7 +506,10 @@ impl SessionView {
                         spec.args
                             .push(runs_on.path(&path).unwrap_or_else(|| path.into_owned()));
                     }
-                    let (process, rx) = PiProcess::spawn(&spec)?;
+                    let (process, rx) = match kept {
+                        Some(kept) => kept,
+                        None => PiProcess::spawn(&spec)?,
+                    };
                     let steps = (resolved, std::time::Instant::now());
                     anyhow::Ok((process, rx, spec, runs_on, steps))
                 })
@@ -519,6 +526,7 @@ impl SessionView {
                     };
                     let ok = this.update(cx, |this, cx| {
                         this.backend.status = BackendStatus::Ready(process);
+                        this.kept_rx = Some(rx.clone());
                         this.backend.startup.spawned(resolved, spawned_at);
                         this.runs_on = Some(runs_on);
                         this.genui_mode = genui_mode;
@@ -1322,6 +1330,73 @@ mod tests {
         assert!(started, "Try again did not start the backend");
         view.read_with(cx, |view, _| assert!(view.backend.is_ready()));
         stop(&view, cx);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// zanagsu: a hot reload parks a tab's backend and a tab built again on
+    /// the same conversation takes it back instead of launching another.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn keep_parks_an_agent_on_reload_and_takes_it_back(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+
+        struct Holder;
+        impl gpui_kit::Render for Holder {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::Empty
+            }
+        }
+
+        let dir = temp_dir("keep");
+        let program = args_launcher(&dir);
+        let conversation = dir.join("conversation.jsonl");
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Holder);
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            let (program, conversation) = (program.clone(), conversation.clone());
+            cx.update(|window, cx| {
+                cx.new(|cx| {
+                    let cwd = program.parent().unwrap().to_path_buf();
+                    let prefix = vec![program.to_string_lossy().into_owned()];
+                    let mut view = super::SessionView::new(cwd, None, window, cx, false);
+                    view.runs_on = Some(gentle_core::backend::Backend::Command { prefix });
+                    view.backend.started = true;
+                    view.backend.pending_session = Some(conversation);
+                    view
+                })
+            })
+        };
+        let ready = |view: &gpui_kit::Entity<super::SessionView>, cx: &mut gpui::VisualTestContext| {
+            within(|| {
+                cx.run_until_parked();
+                view.read_with(cx, |view, _| view.backend.is_ready())
+            })
+        };
+
+        let first = tab(cx);
+        first.update_in(cx, |view, window, cx| view.start(window, cx));
+        assert!(ready(&first, cx), "the first tab never started");
+
+        gentle_keep::set_reloading(true);
+        cx.update(|_, _| drop(first));
+        cx.run_until_parked();
+        gentle_keep::set_reloading(false);
+
+        let second = tab(cx);
+        second.update_in(cx, |view, window, cx| view.start(window, cx));
+        assert!(ready(&second, cx), "the second tab never started");
+        let launches = log(&dir).iter().filter(|l| l.starts_with("rpc")).count();
+        assert_eq!(launches, 1, "the backend was taken back, not launched again");
+
+        stop(&second, cx);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

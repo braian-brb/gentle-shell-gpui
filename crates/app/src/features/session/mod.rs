@@ -159,6 +159,8 @@ struct Chrome {
 
 pub struct SessionView {
     cwd: PathBuf,
+    /// zanagsu: a clone of the backend.s events, parked with it on a hot reload.
+    kept_rx: Option<async_channel::Receiver<pi_rpc::Incoming>>,
     backend: state::Backend,
     /// Gentle Desktop's RPC channel on this backend (see [`state::desktop`]).
     desktop: state::desktop::Desktop,
@@ -535,6 +537,7 @@ impl SessionView {
             live_layer,
             chrome: None,
             focus_handle: cx.focus_handle(),
+            kept_rx: None,
             _io: Task::ready(()),
             _preload: Task::ready(()),
             _after_setup: Task::ready(()),
@@ -1137,6 +1140,26 @@ mod tests {
     fn desktop_permission_modes_round_trip() {
         for mode in PermissionMode::ALL {
             assert_eq!(from_desktop_mode(to_desktop_mode(mode)), mode);
+        }
+    }
+}
+
+/// zanagsu: what a hot reload parks for an agent tab: its backend and events.
+pub(super) type KeptAgent = (std::sync::Arc<pi_rpc::PiProcess>, async_channel::Receiver<pi_rpc::Incoming>);
+
+/// zanagsu: the parking key of the agent on conversation `path`.
+pub(super) fn keep_key(path: &std::path::Path) -> String {
+    format!("agent:{}", path.display())
+}
+
+impl Drop for SessionView {
+    fn drop(&mut self) {
+        // zanagsu: a hot reload parks the live backend instead of ending it.
+        if gentle_keep::reloading()
+            && let (Some(path), state::BackendStatus::Ready(process), Some(rx)) =
+                (self.session_file(), &self.backend.status, self.kept_rx.take())
+        {
+            gentle_keep::park(keep_key(&path), (process.clone(), rx) as KeptAgent);
         }
     }
 }
