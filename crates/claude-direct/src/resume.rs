@@ -165,11 +165,47 @@ pub fn messages_in(records: impl IntoIterator<Item = Value>) -> Vec<Value> {
         }
         match record["type"].as_str() {
             Some("user") => user_message(&record, &mut messages),
+            // A message the person sent while Claude Code was working is filed
+            // as an attachment: the history shows it as their message, in its
+            // place (zanagsu).
+            Some("attachment") => {
+                if let Some(prompt) = queued_command(&record) {
+                    user_message(&prompt, &mut messages);
+                }
+            }
             Some("assistant") => assistant_message(&record, &mut messages),
             _ => {}
         }
     }
     messages
+}
+
+/// The person's message as Claude Code files it when they sent it mid-turn: an
+/// `attachment` of type `queued_command`, not a `user` record. Turned into the
+/// record the history and the chat already read, so it shows where it went, as
+/// their message and with its images. A `task-notification` waits in the same
+/// shape and is no message of theirs (it is a system row), and a mode other
+/// than a prompt (`task-notification`, …) is left alone as well.
+pub(crate) fn queued_command(record: &Value) -> Option<Value> {
+    let attachment = &record["attachment"];
+    if record["type"] != "attachment" || attachment["type"] != "queued_command" {
+        return None;
+    }
+    let mode = attachment["commandMode"].as_str().unwrap_or_default();
+    if mode == "task-notification" {
+        return None;
+    }
+    let content = match &attachment["prompt"] {
+        Value::String(text) if !text.trim().is_empty() => json!(text),
+        Value::Array(_) => attachment["prompt"].clone(),
+        _ => return None,
+    };
+    Some(json!({
+        "type": "user",
+        "origin": {"kind": "human"},
+        "message": {"role": "user", "content": content},
+        "timestamp": attachment["timestamp"],
+    }))
 }
 
 /// What Claude Code files as the person's message around a slash command:
@@ -299,6 +335,12 @@ pub(crate) fn user_message(record: &Value, messages: &mut Vec<Value>) {
                         text.push(json!({"type": "text", "text": value}));
                     }
                 }
+                // An image the person pasted: shown as in any other message.
+                Some("image") => text.push(json!({
+                    "type": "image",
+                    "data": block["source"]["data"],
+                    "mimeType": block["source"]["media_type"],
+                })),
                 _ => {}
             }
         }
