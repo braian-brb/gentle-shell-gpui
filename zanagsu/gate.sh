@@ -23,7 +23,7 @@ export GS_BIN
 # (e2e-hot-daily unsets it itself, it tests that path on purpose).
 export GSG_HOT=0
 
-names=${*:-zterm-keys sync live chat-media hot-daily}
+names=${*:-zterm-keys sync live chat-media hot-daily draft}
 logs=${TMPDIR:-/tmp}
 red=""
 for n in $names; do

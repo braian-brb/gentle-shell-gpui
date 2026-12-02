@@ -1,0 +1,138 @@
+#!/bin/sh
+# zanagsu: the desktop composer and the input box of the REAL Claude Code pane
+# its tab follows, as one draft (draft.rs + pane-host draft_from_screen).
+# Same isolated scaffold as e2e-live.sh (headless sway, zterm session of its
+# own, never Hyprland nor the live zterm); keys go to the headless desktop.
+#
+#   1. typed in the composer -> the box holds it
+#   2. Backspace in the composer -> the box loses those chars and they do not
+#      come back (bug 02/12: "no me deja borrar")
+#   3. a draft long enough to wrap in the box, then Backspace: the same
+#   4. text written in zterm's box -> the composer takes it (checked by typing
+#      one more char in the composer: the box must be that text + the char)
+#
+# USES THE REAL CLAUDE ACCOUNT for its login, but sends no prompt (no turn).
+#   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
+# Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 when it passes.
+set -eu
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+GS=$(realpath "${GS_BIN:-$here/target/dist/gentle-shell-gpui}")
+BRIDGE=$(realpath "${BRIDGE_BIN:-$(dirname "$GS")/gsg-claude-direct}")
+ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-draft.XXXXXX")
+S=e2e-draft
+
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK \
+    ZTERM_SESSION ZTERM_PANE ZTERM_AGENT_ID ZTERM_AGENT_PID
+for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z_]*\)=.*/\1/p'); do unset "$v"; done
+export XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" \
+    XDG_CONFIG_HOME="$tmp/config" ZTERM_STATE_DIR="$tmp/agents" \
+    ZTERM_CONFIG="$tmp/config/zterm/config.toml" ZTERM_BIN="$ZTERM" \
+    GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" SHELL=/bin/sh
+mkdir -p "$XDG_RUNTIME_DIR/zterm" "$ZTERM_STATE_DIR" "$tmp/config/zterm" \
+    "$tmp/config/gentle-shell-gpui" "$tmp/data" "$tmp/shots" "$tmp/w1" "$tmp/bin"
+chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
+: >"$ZTERM_CONFIG"
+echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
+cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOT
+{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" }, "share_draft": true } } }
+EOT
+ln -s "$BRIDGE" "$tmp/bin/gsg-claude-direct"
+export PATH="$tmp/bin:$PATH"
+w1=$(cd "$tmp/w1" && pwd -P)
+
+pids=""
+cleanup() {
+    "$ZTERM" --kill-session "$S" >/dev/null 2>&1 || true
+    for p in $pids; do kill "$p" 2>/dev/null || true; done
+    rm -rf "$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
+    if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
+}
+trap cleanup EXIT
+z() { "$ZTERM" "$@" --session "$S"; }
+shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
+fail() {
+    echo "FAIL: $*"; shot fail
+    echo "--- screen"; z read "$pane" --visible 2>&1 | tail -n 12 || true
+    tail -n 15 "$tmp/gs.log" 2>/dev/null | sed 's/^/gs| /'
+    KEEP=1; exit 1
+}
+wait_for() { n=0; lim=$(($1 * 10)); shift; until "$@" >/dev/null 2>&1; do n=$((n + 1)); [ $n -gt $lim ] && return 1; sleep 0.1; done; }
+# The box's draft as the screen shows it: the `›` row and the wrapped rows
+# under it (two-space padded) up to the footer, joined, spaces squeezed.
+box() {
+    z read "$pane" --visible 2>/dev/null | sed "s/\xc2\xa0/ /g" | awk '
+        /^›/ { on = 1; sub(/^› ?/, ""); t = $0; next }
+        on && /^  [^ ]/ && !/Transcript|for shortcuts|paste deleted|⏵/ { sub(/^  /, ""); t = t " " $0; next }
+        on { on = 0 }
+        END { print t }' | tr -s ' ' | sed 's/^ *//; s/ *$//'
+}
+is_box() { [ "$(box)" = "$1" ]; }
+# The box must hold $1 within 4 s and still hold it 2 s later (nothing comes back).
+box_settles() {
+    wait_for 4 is_box "$1" || fail "$2: the box holds '$(box)', wanted '$1'"
+    sleep 2
+    is_box "$1" || fail "$2: the box went back to '$(box)' after holding '$1'"
+}
+bs() { i=0; set --; while [ $i -lt "$n_bs" ]; do set -- "$@" -k BackSpace; i=$((i + 1)); done; wtype -s 30 "$@"; }
+
+echo "== up"
+"$ZTERM" --server --session "$S" --cwd "$w1" 2>>"$tmp/zterm.log" &
+pids="$pids $!"
+wait_for 6 z ls || fail "zterm server did not start"
+pane=$(z ls | jq -r .pane | head -n1)
+printf 'output HEADLESS-1 resolution 1400x1000\ndefault_border none\n' >"$tmp/sway.conf"
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 &
+pids="$pids $!"
+wait_for 6 sh -c "ls $XDG_RUNTIME_DIR/wayland-* >/dev/null" || fail "sway did not start"
+WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
+export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
+(cd "$w1" && exec "$GS") >"$tmp/gs.log" 2>&1 &
+pids="$pids $!"
+wait_for 30 sh -c "[ \"\$(swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length')\" != 0 ]" || fail "no desktop window"
+sleep 3
+wtype -s 300 -k Escape; sleep 0.4
+
+echo "== real claude (haiku) in pane $pane"
+z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state claude --model claude-haiku-5-5" >/dev/null
+z keys "$pane" Enter >/dev/null
+wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
+wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--follow-pane $pane( |\$)'" || fail "the desktop never followed pane $pane"
+sleep 3
+is_box "" || fail "the box is not empty at the start: '$(box)'"
+shot 0-up
+
+echo "== 1. typed in the composer -> the box"
+wtype -s 300 "hola desde el desktop"
+box_settles "hola desde el desktop" "typed"
+
+echo "== 2. Backspace in the composer -> erased in the box, for good"
+n_bs=8; bs
+box_settles "hola desde el" "8 backspaces"
+wtype -s 100 " x"
+box_settles "hola desde el x" "typed after erasing"
+n_bs=15; bs
+box_settles "" "erased all"
+
+echo "== 3. a draft that wraps in the box, then Backspace"
+long="uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciseis diecisiete dieciocho diecinueve veinte veintiuno veintidos veintitres veinticuatro veinticinco veintiseis veintisiete veintiocho veintinueve treinta treinta-y-uno treinta-y-dos treinta-y-tres"
+wtype -s 300 "$long"
+box_settles "$long" "long typed"
+n_bs=12; bs
+box_settles "$(printf %s "$long" | head -c $(( ${#long} - 12 )))" "long, 12 backspaces"
+shot 3-long
+
+echo "== 4. written in zterm -> the composer takes it"
+n_bs=$(( ${#long} )); bs
+box_settles "" "long erased"
+# The person moves to zterm: the desktop window loses the keyboard.
+swaymsg -q 'workspace 2'
+z send "$pane" "desde zterm" >/dev/null
+sleep 2
+swaymsg -q 'workspace 1'
+sleep 1
+wtype -s 300 "!"
+box_settles "desde zterm!" "composer after zterm wrote"
+
+echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken)"

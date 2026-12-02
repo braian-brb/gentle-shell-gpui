@@ -223,6 +223,13 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // kitty placeholder rows between the rule and the prompt line: they are
     // part of the box, not text, and are skipped.
     let mut above = marker.checked_sub(1)?;
+    // Claude Code draws a hint (`ctrl+y to paste deleted text`, after a
+    // Ctrl+U) between the rule and the prompt line too: box, not text.
+    // Without skipping it the box read as absent after every clear, and the
+    // desktop's draft stopped following it both ways.
+    if above > 0 && HINTS.iter().any(|hint| lines[above].contains(hint)) {
+        above -= 1;
+    }
     // A blank row may sit between the thumbnails and the prompt line.
     if above > 0 && is_blank(lines[above]) && is_thumb_row(lines[above - 1]) {
         above -= 1;
@@ -699,6 +706,21 @@ mod tests {
             .join("\n");
         let sent = sent.replace("waiting for input", "working\u{2026}");
         assert_eq!(draft_from_screen(&sent).as_deref(), Some(""));
+    }
+
+    /// zanagsu: Claude Code 2.1.334 after a Ctrl+U (the desktop clears a long
+    /// draft so): its hint sits between the rule and the prompt line. The box
+    /// read as absent, so the desktop stopped pushing and the pane's box
+    /// overwrote what the person typed next in the composer.
+    #[test]
+    fn a_hint_over_the_prompt_line_is_still_the_box() {
+        let rule = format!("\u{2500} \u{273f} waiting for input {}", "\u{2500}".repeat(60));
+        let hint = format!("{}ctrl+y to paste deleted text", " ".repeat(50));
+        let footer = " 0 \u{2502} AUTO          claude-haiku-5-5 \u{b7} medium";
+        let empty = format!("\n{rule}\n{hint}\n\u{203a}\u{a0}\n{footer}\n");
+        assert_eq!(draft_from_screen(&empty).as_deref(), Some(""));
+        let typed = format!("\n{rule}\n{hint}\n\u{203a}\u{a0}hola\n{footer}\n");
+        assert_eq!(draft_from_screen(&typed).as_deref(), Some("hola"));
     }
 
     #[test]
