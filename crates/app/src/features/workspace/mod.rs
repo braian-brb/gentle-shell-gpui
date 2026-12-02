@@ -62,6 +62,8 @@ mod menu;
 mod overlays;
 mod panes;
 mod persistence;
+#[cfg(feature = "hot")]
+pub(crate) use persistence::retain_kept;
 mod quit;
 mod render;
 mod responsive;

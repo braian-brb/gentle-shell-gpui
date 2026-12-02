@@ -1,0 +1,96 @@
+//! zanagsu: what outlives a reload of the UI in the same process.
+//!
+//! With the hot setup the app crate is a dylib loaded again on every build;
+//! this crate lives in the stable shared library, so its statics and types
+//! are the same across reloads. A view being dropped by a reload parks its
+//! live parts here under a persistent key (the tab/pane id), and the new
+//! view with that key takes them back instead of starting fresh. Everything
+//! parked must be made only of stable types (this crate, `pi-rpc`,
+//! `alacritty_terminal`, std): never a type of the app crate.
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+pub mod term;
+
+static RELOADING: AtomicBool = AtomicBool::new(false);
+
+/// The base sets this right before dropping the old root view, and clears it
+/// once the new one is mounted. Off (the plain binary) nothing is parked.
+pub fn set_reloading(on: bool) {
+    RELOADING.store(on, Ordering::SeqCst);
+}
+
+/// Whether views being dropped now should park instead of ending.
+pub fn reloading() -> bool {
+    RELOADING.load(Ordering::SeqCst)
+}
+
+/// A parked value and how to end it when nobody takes it back. The closure
+/// may be code of an old build: old builds are never unloaded.
+struct Parked {
+    value: Box<dyn Any + Send>,
+    end: Box<dyn Fn(&(dyn Any + Send)) + Send>,
+}
+
+impl Parked {
+    fn end(self) {
+        (self.end)(self.value.as_ref());
+    }
+}
+
+fn slots() -> &'static Mutex<HashMap<String, Parked>> {
+    static SLOTS: OnceLock<Mutex<HashMap<String, Parked>>> = OnceLock::new();
+    SLOTS.get_or_init(Default::default)
+}
+
+/// Park `value` under `key` with what ends it (a terminal's or an agent's
+/// shutdown) if nobody takes it back; replaces (and ends) what was there.
+pub fn park_with<T: Any + Send>(key: impl Into<String>, value: T, end: impl Fn(&T) + Send + 'static) {
+    let parked = Parked {
+        value: Box::new(value),
+        end: Box::new(move |v| v.downcast_ref::<T>().iter().for_each(|v| end(v))),
+    };
+    let old = slots().lock().unwrap().insert(key.into(), parked);
+    old.into_iter().for_each(Parked::end);
+}
+
+/// Park `value` under `key`; dropping is all it needs to end.
+pub fn park<T: Any + Send>(key: impl Into<String>, value: T) {
+    park_with(key, value, |_| {});
+}
+
+/// Take back what was parked under `key`, if it is a `T`. A value of another
+/// type stays parked.
+pub fn take<T: Any + Send>(key: &str) -> Option<T> {
+    let mut slots = slots().lock().unwrap();
+    if !slots.get(key)?.value.is::<T>() {
+        return None;
+    }
+    slots.remove(key)?.value.downcast::<T>().ok().map(|b| *b)
+}
+
+/// End what is parked under a key `wanted` says no to: its tab was closed or
+/// is not in the restored layout. What a tab not built yet will take stays.
+pub fn retain(wanted: impl Fn(&str) -> bool) {
+    let gone: Vec<_> = {
+        let mut slots = slots().lock().unwrap();
+        let keys: Vec<_> = slots.keys().filter(|k| !wanted(k)).cloned().collect();
+        keys.iter().filter_map(|k| slots.remove(k)).collect()
+    };
+    gone.into_iter().for_each(Parked::end);
+}
+
+/// End everything still parked.
+pub fn clear() {
+    retain(|_| false);
+}
+
+/// A lock for tests that use the process-wide `set_reloading`.
+pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+

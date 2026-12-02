@@ -90,6 +90,13 @@ impl Workspace {
                 .session
                 .as_ref()
                 .and_then(|session| session.read(cx).named_title()),
+            keep: pane
+                .item
+                .view
+                .clone()
+                .downcast::<crate::features::terminal::TerminalView>()
+                .ok()
+                .and_then(|v| v.read(cx).keep_key().map(str::to_string)),
         })
     }
 
@@ -146,9 +153,13 @@ impl Workspace {
         }
     }
 
-    pub(super) fn save_now(&mut self, cx: &App) {
+    pub(crate) fn save_now(&mut self, cx: &App) {
         self.save_task = None;
-        if let Err(err) = workspaces::save(&self.snapshot(cx)) {
+        let snapshot = self.snapshot(cx);
+        // zanagsu: what a hot reload parked for a tab that is gone ends now.
+        #[cfg(feature = "hot")]
+        retain_kept(&snapshot);
+        if let Err(err) = workspaces::save(&snapshot) {
             eprintln!("gentle-shell-gpui: could not save workspaces: {err}");
         }
     }
@@ -203,6 +214,7 @@ mod tests {
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
+            keep: None,
             kind,
             cwd: PathBuf::from(folder),
             path: None,
@@ -282,4 +294,18 @@ mod tests {
         assert_eq!(saved.layout.leaves().len(), 2);
         assert_eq!(saved.focused, 1);
     }
+}
+
+/// zanagsu: ends what a hot reload parked (terminals, agents) for panes not
+/// in `state`; what a tab not built yet will take back stays parked.
+#[cfg(feature = "hot")]
+pub(crate) fn retain_kept(state: &SavedState) {
+    let mut wanted = std::collections::HashSet::new();
+    for tab in state.workspaces.iter().flat_map(|w| &w.tabs) {
+        for pane in tab.layout.leaves() {
+            wanted.extend(pane.keep.as_deref().map(gentle_keep::term::key));
+            wanted.extend(pane.session.as_deref().map(crate::features::session::keep_key));
+        }
+    }
+    gentle_keep::retain(|key| wanted.contains(key));
 }

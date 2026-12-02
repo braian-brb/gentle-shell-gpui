@@ -1,0 +1,13 @@
+[package]
+name = "hot-gpui"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+# One shared copy of GPUI: a Rust dylib that both the base and the UI link.
+[lib]
+crate-type = ["dylib"]
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.11" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["wayland", "x11"] }

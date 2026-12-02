@@ -3,3 +3,5 @@
 .agents/
 .codegraph/
 .atl/
+# Its own workspace: crates/hot/Cargo.toml
+/crates/hot/target

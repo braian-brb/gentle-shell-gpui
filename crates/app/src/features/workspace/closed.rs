@@ -278,6 +278,7 @@ mod tests {
         };
         let saved = |kind, cwd, path| SavedTab {
             layout: PaneTree::Leaf(SavedPane {
+                keep: None,
                 kind,
                 cwd,
                 path,

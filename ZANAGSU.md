@@ -409,6 +409,30 @@ may be using.
    `run_line`, `row_frame`, the `subagent_run` click), `session/agents.rs` (the tab, `follow_chat`,
    `stick_chat`, `helper_prompt`, `render_thread_chat`, `thread_text`),
    `session/agents_dock.rs`.
+16. **Hot mode: the app reloads in its own window** — for working on the app,
+   not the daily launch. `sh zanagsu/hot-app.sh` builds into `target/hot`
+   (`-C prefer-dynamic`): the base `hot-app-base`, `libhot_deps.so` (the
+   stable part: GPUI, the Kit, `gentle-keep`, `pi-rpc`) and the app as
+   `libgentle_shell_gpui.so` (`crates/app` is a lib plus a 3-line `main.rs`;
+   feature `hot`). `GENTLE_SHELL_GPUI_DATA_DIR=<own folder> sh
+   zanagsu/hot-app.sh run` opens it (the base refuses without its own data
+   folder: the hot mount skips the instance claim); `sh zanagsu/hot-app.sh
+   app` in another shell rebuilds the app and the running base swaps it in
+   the same window and pid: the old build saves its layout
+   (`gentle_hot_unmount`), its root goes with `gentle_keep::set_reloading`
+   on, so terminals (`TerminalView::kept`, key in `SavedPane.keep`) and
+   agents (`agent:<file>`) park instead of ending, the new build restores the
+   layout and takes them back (the base waits one placeholder frame first:
+   the last frame holds the shown views). What a tab not built yet will take
+   stays parked; each parked thing carries its own shutdown and ends only
+   when no pane of the layout names it (`gentle_keep::retain`, at the mount
+   and on every save: a closed tab ends its own). A change to the
+   stable part (`crates/hot-deps`, `crates/keep`, the base, `Cargo.lock`,
+   the compiler or flags) changes `HOT_BASE_ID`: the base sees another
+   `HOT_UI_BASE_ID` (or a failing dlopen) and, once `sh zanagsu/hot-app.sh`
+   rebuilt it, `exec`s the new base (whole relaunch). Protocol and limits:
+   `crates/hot/README.md`; test: `sh zanagsu/e2e-hot-app.sh`. The daily
+   build and `features/workspace/hot_reload.rs` are untouched.
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so

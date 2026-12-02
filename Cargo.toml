@@ -2,9 +2,11 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/keep",
     "crates/pi-rpc",
     "crates/pane-host",
     "crates/app",
+    "crates/hot-deps",
     "crates/claude-direct",
     "crates/rpc-check",
 ]

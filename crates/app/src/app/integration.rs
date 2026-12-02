@@ -30,10 +30,10 @@ pub fn register(cx: &mut App) {
     let terminal: crate::shared::pane::PaneFactory =
         Rc::new(|cwd: PathBuf, window: &mut Window, cx: &mut App| {
             // zanagsu: a pane of zterm, bridged by `zterm pane-attach`.
-            let view = match crate::features::zterm_link::take_next_program() {
-                Some(argv) => cx.new(|cx| TerminalView::new_command(cwd, argv, window, cx)),
-                None => cx.new(|cx| TerminalView::new(cwd, window, cx)),
-            };
+            let program = crate::features::zterm_link::take_next_program();
+            // zanagsu: a key that survives a hot reload (gentle_keep).
+            let key = gentle_keep::term::take_next_key();
+            let view = cx.new(|cx| TerminalView::kept(key, cwd, program, window, cx));
             let focus = view.focus_handle(cx);
             let title_view = view.clone();
             PaneItem {
