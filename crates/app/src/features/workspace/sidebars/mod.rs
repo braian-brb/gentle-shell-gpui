@@ -8,6 +8,7 @@ use super::*;
 
 mod accordion;
 mod compact;
+pub(super) use compact::compact_agent_status;
 mod parts;
 mod zterm_rail; // zanagsu: zterm's rail
 

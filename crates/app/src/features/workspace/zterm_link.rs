@@ -186,7 +186,12 @@ impl Workspace {
         let active = tab.active;
         let r = tab.row.clone();
         let (glyph, color) = mark(Some(&r));
-        let slot = state_slot(&r, cx.reduce_motion());
+        let state = r.state.as_deref();
+        // Like a native tab: the orbit round its edge while it works; an ask
+        // keeps the amber dot.
+        let orbit = (state == Some("working"))
+            .then(|| ui::tab_work_orbit(rems(8. / 16.), cx.reduce_motion()));
+        let slot = (state == Some("ask")).then(|| state_slot(&r, cx.reduce_motion())).flatten();
         let name: SharedString = pane_name(&r).to_string().into();
         let tip: SharedString = format!("tab {number} · {name}").into();
         h_flex()
@@ -238,6 +243,7 @@ impl Workspace {
                     .child(name),
             )
             .children(slot)
+            .children(orbit)
             .child(
                 div()
                     .id(("zterm-top-tab-close", number))
@@ -636,12 +642,11 @@ impl Workspace {
         let row = self.zterm_link.space_row(space).cloned();
         let (glyph, color) = mark(row.as_ref());
         let open = self.zterm_link.space_open(space);
-        // The space's panes carry on its tile: the spinner while one works,
-        // the amber dot on the corner when one asks and none is.
+        // The space's panes carry on its tile the way a native compact tile
+        // does: the line running round its edge while one works, the steady
+        // amber outline when one asks.
         let (working, asks) = group_state(tabs.iter().flat_map(|(_, rows)| rows.iter().copied()));
-        let slot = working
-            .then(|| sidebars::expanded_agent_status(true, false, cx.reduce_motion()))
-            .flatten();
+        let slot = sidebars::compact_agent_status(working, asks, cx.reduce_motion());
         let panes: usize = tabs.iter().map(|(_, rows)| rows.len()).sum();
         let tip: SharedString = match panes {
             1 => format!("{space} {name} · 1 pane").into(),
@@ -675,24 +680,13 @@ impl Workspace {
                     .text_color(if open { ui::fg() } else { ui::muted() })
                     .child(space.to_string()),
             )
-            .children(glyph.filter(|_| !working).map(|glyph| {
+            .children(glyph.map(|glyph| {
                 div()
                     .text_size(rems(11. / 16.))
                     .text_color(color)
                     .child(glyph.to_string())
             }))
             .children(slot)
-            .when(asks && !working, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(rems(2. / 16.))
-                        .right(rems(3. / 16.))
-                        .size(rems(4. / 16.))
-                        .rounded_full()
-                        .bg(ui::warning()),
-                )
-            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.zterm_link.toggle_space(space);
@@ -712,7 +706,8 @@ impl Workspace {
         let pane = row.id;
         let (glyph, color) = mark(Some(row));
         let working = row.state.as_deref() == Some("working");
-        let spinner = working.then(|| state_slot(row, cx.reduce_motion())).flatten();
+        let asks = row.state.as_deref() == Some("ask");
+        let status = sidebars::compact_agent_status(working, asks, cx.reduce_motion());
         let attached = self.zterm_link.shows(pane);
         let name = pane_name(row).to_string();
         let tip: SharedString = format!("{name} · pane {pane}").into();
@@ -735,8 +730,7 @@ impl Workspace {
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
-            .children(spinner)
-            .children(glyph.filter(|_| !working).map(|glyph| {
+            .children(glyph.map(|glyph| {
                 div()
                     .text_size(rems(11. / 16.))
                     .text_color(color)
@@ -749,6 +743,7 @@ impl Workspace {
                     .text_color(color)
                     .child(number.to_string()),
             )
+            .children(status)
             .child(
                 div()
                     .id(("zterm-compact-close", pane))
