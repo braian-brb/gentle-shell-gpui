@@ -60,18 +60,25 @@ pub(super) fn resolve(path: &str, cwd: &Path) -> PathBuf {
 /// this computer reads them (`resolve`), in order and without repeats, at most
 /// `MAX_MEDIA`. A token counts when it ends in such an extension and is a
 /// `~/`, absolute or folder-qualified path (shown even when the file is gone,
-/// as a missing chip) or a bare name of a file that exists under `cwd`.
+/// as a missing chip) or a bare name of a file that exists under `cwd`. A path
+/// with spaces counts when it is quoted (`"…"`, `'…'`, `` `…` ``) and starts
+/// like a path (`/`, `~/`, `./`, `../`) or names an existing file under `cwd`,
+/// or when each space is escaped (`a\ b.mp4`); a quote around prose does not.
 pub(super) fn media_in(text: &str, cwd: &Path, images: bool) -> Vec<PathBuf> {
     const MAX_MEDIA: usize = 6;
     let mut found: Vec<PathBuf> = Vec::new();
     let separators = |c: char| {
-        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | '{' | '}' | ',' | ';' | '|')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | '{' | '}' | ',' | ';' | '|'
+            )
     };
-    for token in text.split(separators) {
+    let add = |found: &mut Vec<PathBuf>, token: &str, quoted: bool| -> bool {
         let token = token.strip_prefix("file://").unwrap_or(token);
         let token = token.trim_end_matches(['.', ':', '!', '?', '*']);
         if token.is_empty() || token.contains("://") {
-            continue;
+            return false;
         }
         let path = Path::new(token);
         let wanted = match FileKind::of(path) {
@@ -80,18 +87,59 @@ pub(super) fn media_in(text: &str, cwd: &Path, images: bool) -> Vec<PathBuf> {
             FileKind::Other => false,
         };
         if !wanted {
-            continue;
+            return false;
         }
         let resolved = resolve(token, cwd);
-        if !token.contains('/') && !resolved.is_file() {
-            continue;
+        if quoted && token.contains(char::is_whitespace) {
+            let pathlike = ["/", "~/", "./", "../"]
+                .iter()
+                .any(|p| token.starts_with(p));
+            if !pathlike && !resolved.is_file() {
+                return false;
+            }
+        } else if !token.contains('/') && !resolved.is_file() {
+            return false;
         }
         if !found.contains(&resolved) {
             found.push(resolved);
-            if found.len() == MAX_MEDIA {
-                break;
+        }
+        true
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    let mut token = String::new();
+    while i < chars.len() && found.len() < MAX_MEDIA {
+        let c = chars[i];
+        if matches!(c, '"' | '\'' | '`')
+            && token.is_empty()
+            && let Some(len) = chars[i + 1..]
+                .iter()
+                .take(400)
+                .take_while(|c| **c != '\n')
+                .position(|x| *x == c)
+        {
+            let inner: String = chars[i + 1..i + 1 + len].iter().collect();
+            if add(&mut found, inner.trim(), true) {
+                i += len + 2;
+                continue;
             }
         }
+        if c == '\\' && chars.get(i + 1) == Some(&' ') {
+            token.push(' ');
+            i += 2;
+            continue;
+        }
+        if separators(c) {
+            if !token.is_empty() {
+                add(&mut found, &std::mem::take(&mut token), false);
+            }
+        } else {
+            token.push(c);
+        }
+        i += 1;
+    }
+    if !token.is_empty() && found.len() < MAX_MEDIA {
+        add(&mut found, &token, false);
     }
     found
 }
@@ -117,11 +165,7 @@ pub(super) fn tiles<'a>(
 }
 
 /// [`tiles`] in a wrapping row.
-pub(super) fn row(
-    id: &str,
-    paths: &[PathBuf],
-    view: Option<WeakEntity<SessionView>>,
-) -> Div {
+pub(super) fn row(id: &str, paths: &[PathBuf], view: Option<WeakEntity<SessionView>>) -> Div {
     h_flex()
         .flex_wrap()
         .items_center()
@@ -278,6 +322,26 @@ mod tests {
             ]
         );
         assert_eq!(media_in(text, cwd, true).len(), 4);
+    }
+
+    #[::core::prelude::v1::test]
+    fn media_in_paths_with_spaces() {
+        let cwd = Path::new("/work");
+        let text = "uno \"/a b/Mi clip.mp4\", dos '~/x y/doc 1.pdf' tres `./v/a b.mkv` \
+                    cuatro /q/e\\ s\\ c.mp4 y dijo \"mirá el video /z/solo.mp4\" ok";
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(
+            media_in(text, cwd, false),
+            vec![
+                PathBuf::from("/a b/Mi clip.mp4"),
+                home.join("x y/doc 1.pdf"),
+                PathBuf::from("/work/./v/a b.mkv"),
+                PathBuf::from("/q/e s c.mp4"),
+                PathBuf::from("/z/solo.mp4"),
+            ]
+        );
+        assert!(media_in("dijo \"ver mi clip.mp4 ahora\" y 'no es' prose.", cwd, true).is_empty());
+        assert!(media_in("\"mirá clip final.mp4\"", cwd, false).is_empty());
     }
 
     #[::core::prelude::v1::test]

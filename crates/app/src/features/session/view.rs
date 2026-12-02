@@ -2546,6 +2546,14 @@ impl SessionView {
                                     })
                                     .child(text(i, body, cx)),
                             );
+                            let media = file_thumbs::media_in(body, &self.cwd, false);
+                            if !media.is_empty() {
+                                column = column.child(file_thumbs::row(
+                                    &format!("sub-answer-media-{ix}-{block_ix}"),
+                                    &media,
+                                    Some(cx.entity().downgrade()),
+                                ));
+                            }
                         }
                         Block::Thinking(body) if !body.trim().is_empty() => {
                             after_thought = true;
