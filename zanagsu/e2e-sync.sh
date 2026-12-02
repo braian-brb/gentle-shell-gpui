@@ -210,6 +210,8 @@ done
 [ "$(z ls | jq -r --argjson p "$pa2" 'select(.pane == $p) | .cwd')" = "$tmp/w1" ] || fail "agent pane $pa2 not in $tmp/w2"
 ms=$(rwait 1 "$LIMIT_MS" follow_pids "$pa2") || fail "follow tab for the Alt+A agent took ${ms} ms"
 echo "   follow tab for Alt+A agent: ${ms} ms"
+ms=$(rwait "$pa2" "$LIMIT_MS" focused) || fail "after Alt+A zterm has $(focused) focused, wanted the new agent $pa2 (${ms} ms)"
+echo "   zterm focused the Alt+A agent: ${ms} ms"
 sleep 1.5
 shot 3-alt-a
 

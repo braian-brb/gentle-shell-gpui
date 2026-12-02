@@ -57,7 +57,7 @@ impl ZtermHost {
         let mut argv = self.argv(args);
         argv.push("--".to_string());
         argv.push(text.to_string());
-        self.run(argv)
+        run_timeout(argv)
     }
 
     /// Run a command and hand back its stdout; the failure names what zterm
@@ -303,8 +303,49 @@ impl PaneHost for ZtermHost {
 
     fn focus(&self, pane: u64) -> Result<()> {
         let pane = pane.to_string();
-        self.output(&["focus", pane.as_str()]).map(|_| ())
+        run_timeout(self.argv(&["focus", pane.as_str()])).map(|_| ())
     }
+}
+
+/// zanagsu: a short command (focus, rename) that must not hang its caller:
+/// killed after 3 s. Its output is a line, so the pipes never fill.
+fn run_timeout(argv: Vec<String>) -> Result<String> {
+    use std::io::Read;
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| anyhow!("cannot run {}: {error}", argv[0]))?;
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(3) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(anyhow!("`{}` took more than 3 s", argv.join(" ")));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let mut out = String::new();
+    let mut err = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut err);
+    }
+    if !status.success() {
+        let said = err.trim();
+        return Err(match said.is_empty() {
+            true => anyhow!("`{}` exited with {status}", argv.join(" ")),
+            false => anyhow!("{said}"),
+        });
+    }
+    Ok(out.trim().to_string())
 }
 
 /// The zterm program: `$ZTERM_BIN`, else `~/.local/bin/zterm` (an app started

@@ -353,7 +353,8 @@ instead (`app_profile::PATCHED_BUILD`).
    moves its window's view, never the keyboard); nothing that changes by
    itself (startup, a pane zterm closed, a followed focus) is sent. A host
    `ev focus` (zterm's own window, `zterm focus`, `tab new --focus`) shows that
-   pane here (`zterm_host_focus`), waiting up to 3 s for its row; a pane with
+   pane here (`zterm_host_focus`), waiting up to 3 s for its row (dropped as
+   soon as the person moves; Alt+A / Alt+C picks count as theirs); a pane with
    no chat and no tab here only marks its space (no pile of attached
    terminals). The echo of our own request clears it and is not followed, so
    nothing bounces; `Link::space_tabs` is the pick, with `selected`/`current_space`
