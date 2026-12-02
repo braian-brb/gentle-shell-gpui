@@ -138,6 +138,8 @@ fn duplicates(t: &Transcript) -> (usize, usize) {
 #[ignore]
 fn replay_real_transcripts() {
     let files = std::env::var("REPLAY").unwrap_or_default();
+    // tool name -> (cards, finished without output, still running, failed)
+    let mut stats: std::collections::BTreeMap<String, [usize; 4]> = Default::default();
     for file in files.split(':').filter(|f| !f.is_empty()) {
         let path = Path::new(file);
         let records = records_of(path);
@@ -147,6 +149,29 @@ fn replay_real_transcripts() {
         let mut whole = Transcript::default();
         whole.load_messages(&full);
         let (htools, husers) = duplicates(&whole);
+        for item in &live.items {
+            if let Item::Tool {
+                name,
+                status,
+                output,
+                images,
+                details,
+                ..
+            } = item
+            {
+                let row = stats.entry(name.clone()).or_default();
+                row[0] += 1;
+                let edited = details["diff"].as_str().is_some();
+                row[1] += usize::from(
+                    *status != ToolStatus::Running
+                        && output.trim().is_empty()
+                        && images.is_empty()
+                        && !edited,
+                );
+                row[2] += usize::from(*status == ToolStatus::Running);
+                row[3] += usize::from(*status == ToolStatus::Failed);
+            }
+        }
         if let Ok(dir) = std::env::var("REPLAY_DUMP") {
             let name = path.file_stem().unwrap().to_string_lossy().to_string();
             let _ = std::fs::write(format!("{dir}/{name}.live"), kinds(&live).join("\n"));
@@ -158,6 +183,10 @@ fn replay_real_transcripts() {
             live.items.len(),
             whole.items.len(),
         );
+    }
+    println!("TOOLS name: cards / no-output / still-running / failed");
+    for (name, [cards, empty, running, failed]) in &stats {
+        println!("TOOLS {name}: {cards} / {empty} / {running} / {failed}");
     }
 }
 

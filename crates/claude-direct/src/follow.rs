@@ -2400,28 +2400,10 @@ fn live_item(screen: &str) -> Option<(String, String)> {
     None
 }
 
-/// A tool result's blocks in Pi's shape.
+// zanagsu: the same reading as the direct path (a loaded tool as a line, error
+// tags off, JSON as text), so a followed pane's cards match the app's own.
 fn result_content(content: &Value) -> Vec<Value> {
-    match content {
-        Value::String(text) => vec![json!({"type": "text", "text": text})],
-        other => other
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|part| match part["type"].as_str() {
-                Some("text") => Some(json!({"type": "text", "text": part["text"]})),
-                Some("image") => Some(json!({
-                    "type": "image",
-                    "data": part["data"].as_str().or_else(|| part["source"]["data"].as_str()),
-                    "mimeType": part["mimeType"]
-                        .as_str()
-                        .or_else(|| part["source"]["media_type"].as_str())
-                        .unwrap_or("image/png"),
-                })),
-                _ => None,
-            })
-            .collect(),
-    }
+    crate::map::result_content(content)
 }
 
 /// Read a transcript file the way the tailer does, for a test's fixture.
