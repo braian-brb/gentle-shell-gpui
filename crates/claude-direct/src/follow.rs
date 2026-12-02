@@ -648,7 +648,16 @@ impl Follow {
         // and sends it when the turn ends, which is what the app expects when
         // it steers — and no second `agent_start` goes out: the turn in course
         // owns the tab.
-        match self.type_over_ask(&message, out) {
+        // zanagsu: the images go as files whose paths the pane attaches, and
+        // the composer's `[Image #N]` tokens give way to the pane's own.
+        let (message, images) = match command["images"].as_array() {
+            Some(images) if !images.is_empty() => match crate::images::save(images) {
+                Ok(paths) => (crate::images::strip_tokens(&message), paths),
+                Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
+            },
+            _ => (message, Vec::new()),
+        };
+        match self.type_over_ask(&message, &images, out) {
             Ok(()) => {}
             Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
         }
@@ -665,8 +674,13 @@ impl Follow {
     /// declines the ask and the message goes once the pane takes input. The
     /// host refuses to type into an ask (`"code":"ask"`), which left the tab
     /// with an error and no way on.
-    fn type_over_ask(&mut self, message: &str, out: &mut impl Write) -> Result<()> {
-        let refused = match self.type_prompt(message) {
+    fn type_over_ask(
+        &mut self,
+        message: &str,
+        images: &[std::path::PathBuf],
+        out: &mut impl Write,
+    ) -> Result<()> {
+        let refused = match self.type_prompt(message, images) {
             Err(error) if is_ask_refusal(&error) => error,
             done => return done,
         };
@@ -678,7 +692,7 @@ impl Follow {
         let mut last = refused;
         for _ in 0..ASK_RETRIES {
             std::thread::sleep(ASK_RETRY_GAP);
-            match self.type_prompt(message) {
+            match self.type_prompt(message, images) {
                 Err(error) if is_ask_refusal(&error) => last = error,
                 done => return done,
             }
@@ -689,16 +703,21 @@ impl Follow {
     /// Type `message` into the pane's box and press Enter. With the shared
     /// draft (`share_draft`) the box may already hold it: then only Enter goes,
     /// or it would be sent twice. A box holding something else is emptied
-    /// first, so the prompt goes out alone.
-    fn type_prompt(&self, message: &str) -> Result<()> {
+    /// first, so the prompt goes out alone. zanagsu: each image path is
+    /// pasted on its own first (the pane attaches it as `[Image #N]`), and a
+    /// shared draft is never taken as the prompt then: it lacks them.
+    fn type_prompt(&self, message: &str, images: &[std::path::PathBuf]) -> Result<()> {
         match self.host.draft(self.pane) {
-            Some(draft) if draft == message => return self.host.send(self.pane, "", true),
+            Some(draft) if draft == message && images.is_empty() => {
+                return self.host.send(self.pane, "", true);
+            }
             Some(draft) if !draft.is_empty() => {
                 // Not emptied (a long paste, a box it cannot read): typed anyway.
                 let _ = self.host.set_draft(self.pane, "");
             }
             _ => {}
         }
+        crate::images::paste(self.host.as_ref(), self.pane, images)?;
         self.host.send(self.pane, message, true)
     }
 
@@ -2521,6 +2540,42 @@ mod tests {
         assert_eq!(events[0]["data"]["disposition"], "queued");
         assert!(of_type(&events, "agent_start").is_empty());
         assert!(follow.busy);
+    }
+
+    /// zanagsu: each image goes to a file whose path is pasted on its own
+    /// (Claude Code attaches it as `[Image #N]`), then the text without the
+    /// composer's tokens, submitted.
+    #[test]
+    fn a_prompts_images_are_pasted_as_paths_before_its_text() {
+        let (mut follow, calls) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        let png = "iVBORw0KGgo=";
+        follow
+            .command(
+                &json!({"id": "1", "type": "prompt", "message": "compará [Image #1] con [Image #2] ",
+                    "images": [
+                        {"type": "image", "data": png, "mimeType": "image/png"},
+                        {"type": "image", "data": png, "mimeType": "image/jpeg"},
+                    ]}),
+                &mut out,
+            )
+            .unwrap();
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        let path = |call: &str, extension: &str| {
+            let path = call
+                .strip_prefix("send 7 ")
+                .and_then(|rest| rest.strip_suffix(" false"))
+                .unwrap()
+                .to_string();
+            assert!(path.ends_with(extension), "{path}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG\r\n\x1a\n");
+            let _ = std::fs::remove_file(path);
+        };
+        path(&calls[0], ".png");
+        path(&calls[1], ".jpg");
+        assert_eq!(calls[2], "send 7 compará con true");
+        assert_eq!(of_type(&events_from(&out), "agent_start").len(), 1);
     }
 
     #[test]
