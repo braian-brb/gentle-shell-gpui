@@ -424,9 +424,9 @@ may be using.
    dot, agent name, one line of what it does now: the bridge's `now`, the last
    tool call's `description` or its last text, `Agent::now` in
    `claude-direct/src/desktop.rs`) and per job (`bash`, its label), with its
-   time and `↓ N tokens` of output on the right, ticking every second. It
-   replaces the Helpers chip while shown; the transcript's `Working…` line
-   stays as the session's spinner. With the composer empty, ↓ walks into it
+   time and `↓ N tokens` of output on the right, ticking every second. It sits
+   over the activity line; the Helpers chip stays as the full list (finished
+   ones too) and the transcript's `Working…` line as the session's spinner. With the composer empty, ↓ walks into it
    (`strip_key`, ahead of prompt history in the tab's keystroke
    interceptor), Enter or a click opens that helper on Chat (a job on Jobs),
    Esc or ↑ from the top goes back to typing.
