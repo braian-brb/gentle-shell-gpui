@@ -178,4 +178,16 @@ done
 sleep 1.5
 shot 5-alt-a
 
-echo "OK: Alt+U, Alt+W, Alt+2, Alt+Shift+W, Alt+Q and Alt+A act on zterm and keep focus on its pane"
+echo "== 6. Alt+C makes a new space in the same folder; Alt+A there opens its own agent, not space 3's"
+key -M alt c -m alt
+until_is 2 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 2"
+pn=$(z ls | jq -r --argjson p "$p3" --argjson a "$pa" 'select(.pane != $p and .pane != $a) | .pane' | head -n1)
+sn=$(space_of "$pn")
+sleep 1.5 # the desktop reads the new space and opens its shell
+key -M alt a -m alt
+until_is 2 tabs_of "$sn" || fail "Alt+A in the new space $sn: $(tabs_of "$sn") tab(s), no agent of its own"
+[ "$(tabs_of "$(space_of "$p3")")" = 2 ] || fail "Alt+A in the new space changed space 3's tabs"
+sleep 1.5
+shot 6-alt-a-new-space
+
+echo "OK: Alt+U, Alt+W, Alt+2, Alt+Shift+W, Alt+Q, Alt+A and Alt+A in a new space act on zterm and keep focus on its pane"
