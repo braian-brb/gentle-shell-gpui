@@ -538,7 +538,7 @@ impl Workspace {
                     })),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.zterm_link.user_nav = true;
+                this.zterm_link.user_moved();
             this.open_zterm_pane(&r, window, cx);
             }))
             .into_any_element()
@@ -742,7 +742,7 @@ impl Workspace {
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(row) = row.as_ref() {
-                    this.zterm_link.user_nav = true;
+                    this.zterm_link.user_moved();
                     this.open_zterm_pane(row, window, cx);
                 }
             }))
@@ -821,7 +821,7 @@ impl Workspace {
                 })),
         )
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.zterm_link.user_nav = true;
+            this.zterm_link.user_moved();
             this.open_zterm_pane(&r, window, cx);
         }))
         .into_any_element()
@@ -946,7 +946,7 @@ impl Workspace {
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.zterm_link.user_nav = true;
+                this.zterm_link.user_moved();
                 this.zterm_show_space(space, window, cx);
             }))
             .into_any_element()
@@ -1130,7 +1130,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.zterm_link.user_nav = true;
+        self.zterm_link.user_moved();
         if !self.zterm_mirror() {
             return false;
         }
@@ -1405,6 +1405,8 @@ impl Workspace {
                 .cloned()
         {
             self.zterm_link.awaiting_tab = None;
+            // Alt+A asked for it: the person's pick, zterm's focus goes too.
+            self.zterm_link.user_moved();
             self.open_zterm_pane(&row, window, cx);
         }
         let Some(known) = self.zterm_link.awaiting_space.as_ref() else {
@@ -1421,6 +1423,8 @@ impl Workspace {
         };
         self.zterm_link.awaiting_space = None;
         self.zterm_link.open.insert(row.space);
+        // Alt+C asked for it: the person's pick, zterm's focus goes too.
+        self.zterm_link.user_moved();
         self.open_zterm_pane(&row, window, cx);
     }
 
@@ -1539,7 +1543,7 @@ pub(super) fn open_zterm_pane_of(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    this.zterm_link.user_nav = true;
+    this.zterm_link.user_moved();
     this.open_zterm_pane(row, window, cx)
 }
 

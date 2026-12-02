@@ -92,8 +92,9 @@ enum Msg {
     Rows(Vec<PaneInfo>),
     /// The pane's agent changed state (the host's events).
     State(u64, String),
-    /// zanagsu: the host focused this pane (its own window or `zterm focus`).
-    Focus(u64),
+    /// zanagsu: the host focused this pane (its own window or `zterm focus`);
+    /// `true` for the snapshot a new stream starts with.
+    Focus(u64, bool),
     Error,
 }
 
@@ -148,6 +149,9 @@ pub struct Link {
     /// zanagsu: the pane the person chose here, waiting to be on screen to
     /// send its `focus` to the host.
     pub want_focus: Option<(u64, Instant)>,
+    /// zanagsu: the pane zterm last said is focused (its `ev focus`, or what
+    /// this desktop asked): asking for it again would get no echo.
+    zterm_focused: Option<u64>,
     /// zanagsu: one worker sends focus and renames to the host in order;
     /// of the focus requests waiting, only the latest goes.
     ops: Option<std::sync::mpsc::Sender<Op>>,
@@ -245,8 +249,7 @@ impl Link {
                     events_dirty.store(true, Ordering::Relaxed);
                     let _ = wake_tx.send(());
                     if event.ev == "focus"
-                        && !event.initial
-                        && events_tx.send(Msg::Focus(event.pane)).is_err()
+                        && events_tx.send(Msg::Focus(event.pane, event.initial)).is_err()
                     {
                         return;
                     }
@@ -333,12 +336,18 @@ impl Link {
                         changed = true;
                     }
                 }
-                Ok(Msg::Focus(pane)) => {
+                Ok(Msg::Focus(pane, initial)) => {
+                    self.zterm_focused = Some(pane);
+                    if initial {
+                        continue;
+                    }
                     self.asked.retain(|(_, at)| at.elapsed() < Duration::from_secs(5));
                     match self.asked.iter().position(|(asked, _)| *asked == pane) {
                         // Our own request coming back: cleared, not followed.
                         Some(i) => _ = self.asked.drain(..=i),
+                        // zterm moved by itself: what we asked is settled.
                         None => {
+                            self.asked.clear();
                             self.host_focus = Some((pane, Instant::now()));
                             changed = true;
                         }
@@ -554,6 +563,13 @@ impl Link {
         self.send(Op::RenameSpace(space, name.to_string()));
     }
 
+    /// zanagsu: the person moved here: what shows next goes to zterm, and a
+    /// focus zterm sent before no longer pulls the screen away.
+    pub fn user_moved(&mut self) {
+        self.user_nav = true;
+        self.host_focus = None;
+    }
+
     fn send(&self, op: Op) {
         if let Some(ops) = &self.ops {
             let _ = ops.send(op);
@@ -572,6 +588,11 @@ impl Link {
     /// zanagsu: the desktop shows pane `pane`: the host's window goes there
     /// too (`zterm focus`, which never takes the keyboard), off the UI thread.
     pub fn focus(&mut self, pane: u64) {
+        // Already zterm's: no echo would come back to clear the request.
+        if self.zterm_focused == Some(pane) {
+            return;
+        }
+        self.zterm_focused = Some(pane);
         self.asked.retain(|(_, at)| at.elapsed() < Duration::from_secs(5));
         self.asked.push((pane, Instant::now()));
         self.send(Op::Focus(pane));

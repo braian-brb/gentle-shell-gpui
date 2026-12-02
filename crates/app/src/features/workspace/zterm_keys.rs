@@ -215,7 +215,7 @@ impl Workspace {
     /// it); else to the desktop's own workspace.
     fn goto_space(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // zanagsu: the person moves: what shows next goes to zterm too.
-        self.zterm_link.user_nav = true;
+        self.zterm_link.user_moved();
         if self.zterm_mirror() {
             return self.zterm_goto_space(index, window, cx);
         }
@@ -225,7 +225,7 @@ impl Workspace {
     /// The next / previous space, zterm's when the sidebar mirrors it.
     fn step_space(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         // zanagsu: the person moves: what shows next goes to zterm too.
-        self.zterm_link.user_nav = true;
+        self.zterm_link.user_moved();
         if self.zterm_mirror() {
             return self.zterm_step_space(step, window, cx);
         }
@@ -236,7 +236,7 @@ impl Workspace {
     /// zterm the rail has one chip per space, so the next / previous chip.
     fn alt_agent(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         // zanagsu: the person moves: what shows next goes to zterm too.
-        self.zterm_link.user_nav = true;
+        self.zterm_link.user_moved();
         if self.zterm_mirror() {
             return self.zterm_step_space(step, window, cx);
         }
@@ -258,7 +258,7 @@ impl Workspace {
     /// Tab `index` of the shown workspace, when it has one.
     fn goto_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // zanagsu: the person moves: what shows next goes to zterm too.
-        self.zterm_link.user_nav = true;
+        self.zterm_link.user_moved();
         if self.zterm_goto_tab(index, window, cx) {
             return;
         }
@@ -399,7 +399,7 @@ impl Workspace {
     /// agent, a terminal in its folder, else any terminal, else a new one.
     fn swap_agent_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // zanagsu: the person moves: what shows next goes to zterm too.
-        self.zterm_link.user_nav = true;
+        self.zterm_link.user_moved();
         // Mirroring zterm: the agent or shell is found or made there, so
         // zterm shows it too (a desktop-only agent would not be in zterm).
         if self.zterm_mirror() {
