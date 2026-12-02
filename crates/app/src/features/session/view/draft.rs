@@ -218,28 +218,21 @@ impl SessionView {
             return;
         }
         let composer = self.composer.read(cx).value().to_string();
-        match draft {
-            Some(text) => {
-                if self.draft.known.as_deref() == Some(text.as_str()) {
-                    return;
-                }
-                self.draft.known = Some(text.clone());
-                // A box holding a long paste shows its token, not its text.
-                if composer != text && !text.starts_with(PASTE_TOKEN) {
-                    self.set_composer(&text, window, cx);
-                }
-            }
-            // An empty box, or a screen this side cannot read as a box. The box
-            // was emptied (a prompt went out) only when the composer still
-            // shows exactly what it held: then nothing of the person's is lost.
-            None => {
-                let Some(known) = self.draft.known.take() else {
-                    return;
-                };
-                if !known.is_empty() && composer == known {
-                    self.set_composer("", window, cx);
-                }
-            }
+        // A screen that is not the box says nothing: the composer stays.
+        let Some(text) = draft else {
+            return;
+        };
+        if self.draft.known.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        // The pane's box only replaces a composer this side has not changed
+        // since the last time the two agreed: the person's own text is never
+        // overwritten or wiped by a read.
+        let untouched = composer.is_empty() || self.draft.known.as_deref() == Some(composer.as_str());
+        self.draft.known = Some(text.clone());
+        // A box holding a long paste shows its token, not its text.
+        if untouched && composer != text && !text.starts_with(PASTE_TOKEN) {
+            self.set_composer(&text, window, cx);
         }
     }
 

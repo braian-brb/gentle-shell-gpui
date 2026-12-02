@@ -165,23 +165,25 @@ impl PaneHost for ZtermHost {
     }
 
     fn set_draft(&self, pane: u64, text: &str) -> Result<()> {
-        if self.screen_draft(pane)?.as_deref().unwrap_or_default() == text {
-            return Ok(());
+        match self.screen_draft(pane)? {
+            Some(draft) if draft == text => return Ok(()),
+            Some(_) => {}
+            // Not the box on screen (a dialog, the welcome): typing there would
+            // land somewhere else.
+            None => return Err(anyhow!("zterm pane {pane} shows no input box; nothing was typed")),
         }
         let number = pane.to_string();
         // Claude Code's own key for the box, a press per row of a wrapped
         // draft. The box is read again after the presses, never assumed empty.
         for _ in 0..CLEAR_ROUNDS {
             let mut args = vec!["keys", number.as_str()];
-            for _ in 0..CLEAR_PRESSES {
-                args.push("ctrl+u");
-            }
+            args.extend(std::iter::repeat_n("ctrl+u", CLEAR_PRESSES));
             self.output(&args)?;
-            if self.screen_draft(pane)?.is_none() {
+            if self.screen_draft(pane)?.as_deref() == Some("") {
                 break;
             }
         }
-        if self.screen_draft(pane)?.is_some() {
+        if self.screen_draft(pane)?.as_deref() != Some("") {
             return Err(anyhow!(
                 "zterm pane {number} did not clear its draft; nothing was typed"
             ));

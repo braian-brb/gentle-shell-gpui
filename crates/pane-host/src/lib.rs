@@ -146,6 +146,8 @@ pub trait PaneHost: Send + Sync {
 const RULE: char = '\u{2500}';
 /// How many columns the box leaves unused on the right of a wrapped row.
 const BOX_SLACK: usize = 4;
+/// Hints Claude Code shows right under its box (after Ctrl+U, an update…).
+const HINTS: &[&str] = &["to paste deleted text", "Restart to update", "for shortcuts", "Update installed"];
 /// The two columns a box's wrapped and continued rows keep as padding.
 const BOX_PAD: &str = "  ";
 
@@ -155,7 +157,7 @@ const BOX_PAD: &str = "  ";
 /// The box is a rule, its prompt line, the rows the draft wraps onto and, at
 /// the bottom, its own footer (or a closing rule); the last prompt line on the
 /// screen is the box's. A screen that is not the box (a dialog, the welcome)
-/// and an empty box have no draft.
+/// has no draft (`None`); an empty box is `Some("")`.
 ///
 /// ```text
 /// ─ ✿ waiting for input ────────────────────────────────────────
@@ -181,10 +183,24 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     let full = |line: &str| line.chars().count() + BOX_SLACK >= width;
     // The prompt line and the rows under it that belong to the box.
     let mut rows: Vec<(&str, bool)> = vec![(prompt_text(lines[marker])?, full(lines[marker]))];
+    // A box with a closing rule (older Claude Code) bounds the draft itself;
+    // without one, only a row the one above filled continues it: under a
+    // short row comes the footer.
+    let closed = lines[marker + 1..].iter().any(|line| is_rule(line));
     for line in &lines[marker + 1..] {
+        if is_rule(line) {
+            break;
+        }
+        if !closed && !rows.last().is_some_and(|(row, row_full)| *row_full && !row.trim().is_empty()) {
+            break;
+        }
         let Some(row) = line.strip_prefix(BOX_PAD) else {
             break;
         };
+        // Claude Code's hints under the box look like rows; they are not text.
+        if HINTS.iter().any(|hint| row.contains(hint)) {
+            break;
+        }
         rows.push((row, full(line)));
     }
     let mut draft = String::new();
@@ -198,8 +214,10 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
         draft.push_str(row.trim_end());
         wrapped = *row_full && !row.trim().is_empty();
     }
+    // A box it reads and finds empty is `Some("")`; `None` is a screen that is
+    // not the box, which says nothing about the draft.
     let draft = draft.trim_end();
-    (!draft.trim().is_empty()).then(|| draft.to_string())
+    Some(if draft.trim().is_empty() { String::new() } else { draft.to_string() })
 }
 
 /// A prompt line's text: the marker at the line's start, and the space after
@@ -484,7 +502,7 @@ mod tests {
         );
         assert_eq!(draft.matches("word").count(), 100, "{draft:?}");
         // The empty box under the same rules holds nothing.
-        assert_eq!(draft_from_screen(EMPTY), None);
+        assert_eq!(draft_from_screen(EMPTY).as_deref(), Some(""));
     }
 
     #[test]
@@ -495,6 +513,17 @@ mod tests {
                 "apply this to the pane host:\nfn draft(&self) -> Option<String> {\n    self.read()?\n}"
             )
         );
+    }
+
+    #[test]
+    fn a_hint_under_the_box_is_not_part_of_the_draft() {
+        let screen = WRAPPED.replace(
+            " zanagsu-follow-native",
+            "  ctrl+y to paste deleted text · ✓ Update installed · Restart to update\n zanagsu-follow-native",
+        );
+        let draft = draft_from_screen(&screen).expect("the box's draft");
+        assert!(!draft.contains("paste deleted"), "{draft:?}");
+        assert_eq!(draft.matches("word").count(), 100);
     }
 
     #[test]
