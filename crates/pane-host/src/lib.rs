@@ -217,7 +217,20 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // kitty placeholder rows between the rule and the prompt line: they are
     // part of the box, not text, and are skipped.
     let mut above = marker.checked_sub(1)?;
+    let mut thumbs = false;
     while above > 0 && marker - above <= THUMB_ROWS && is_thumb_row(lines[above]) {
+        above -= 1;
+        thumbs = true;
+    }
+    // zanagsu: paste-thumbs puts a row of badges (`󰋩 imagen 1a2b3c4d`, a
+    // video's name) right under the rule, over the thumbnails: also box, not
+    // text. Without skipping it a box with an image pasted read as no box, and
+    // the desktop's draft stopped following it both ways.
+    if above > 0
+        && !is_rule(lines[above])
+        && is_rule(lines[above - 1])
+        && (thumbs || lines[above].contains(BADGE_ICON))
+    {
         above -= 1;
     }
     let rule = if is_rule(lines[above]) {
@@ -283,6 +296,9 @@ fn is_rule(line: &str) -> bool {
     let rules = line.chars().filter(|c| *c == RULE).count();
     rules >= 10 && rules * 2 >= line.chars().count()
 }
+
+/// The icon paste-thumbs starts an image's badge with (nf-md-image).
+const BADGE_ICON: char = '\u{F02E9}';
 
 /// How many thumbnail rows a box may carry above its prompt line.
 const THUMB_ROWS: usize = 12;
@@ -466,6 +482,26 @@ mod tests {
         let thumb = "\u{10EEEE}\u{0305}\u{10EEEE}\u{030D}  ";
         let screen = format!("hola\n{rule}\n{thumb}\n{thumb}\n\u{203a} hola como estas? video\n  main | AUTO\n");
         assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("hola como estas? video"));
+    }
+
+    /// zanagsu: paste-thumbs' badge row over the thumbnails (one or more
+    /// images pasted) is part of the box too, with or without thumbnails.
+    #[test]
+    fn a_box_with_image_badges_is_still_the_box() {
+        let rule = format!("\u{2500} \u{273f}waiting for input {}", "\u{2500}".repeat(40));
+        let badges = "\u{F02E9} imagen b375299f    \u{F02E9} imagen 7ab85ac8";
+        let thumb = "\u{10EEEE}\u{0305}\u{10EEEE}\u{030D}  ";
+        let prompt = "\u{203a} que onda todo bien? [Image #1] [Image #2] ";
+        let screen = format!("hola\n{rule}\n{badges}\n{thumb}\n{thumb}\n{prompt}\n  main | AUTO\n");
+        assert_eq!(
+            super::draft_from_screen(&screen).as_deref(),
+            Some("que onda todo bien? [Image #1] [Image #2]")
+        );
+        let screen = format!("hola\n{rule}\n{badges}\n{prompt}\n  main | AUTO\n");
+        assert!(super::draft_from_screen(&screen).is_some());
+        // A plain text row there is still no box.
+        let screen = format!("hola\n{rule}\nnot a badge\n{prompt}\n");
+        assert_eq!(super::draft_from_screen(&screen), None);
     }
 
     use super::*;

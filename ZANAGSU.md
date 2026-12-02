@@ -537,6 +537,17 @@ Upstream's lists get the hooks at their end (the action chain in
 upstream's own additions rarely touch the same lines. `panes.rs` has three
 startup-tab hooks (a split with no focused pane too).
 
+## Before merging into zanagsu
+
+Many branches land in `zanagsu` the same day, and git merges two fixes that
+don't touch the same lines without a word even when one undoes the other.
+So, before merging a branch into `zanagsu` or swapping it into the live
+desktop: build `target/dist` from the merged tree and run
+`sh zanagsu/gate.sh` (every app e2e, ~4-5 min, outside the sandbox). Red:
+no merge and no swap; fix it or revert. A fix for a bug the user saw adds its
+case to the e2e of that area (`zanagsu/e2e-*.sh`), so the gate keeps it
+fixed from then on.
+
 ## Pending
 
 - A follow tab reads a subagent through `<session>/subagents/agent-<id>.jsonl`
