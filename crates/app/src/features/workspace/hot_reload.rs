@@ -256,12 +256,10 @@ fn spawn_reload(exe: &Path) -> std::io::Result<()> {
         app_profile::FLAG,
         quote(&app_profile::active().name)
     );
-    let launch = match hypr_workspace() {
-        Some(ws) => {
-            let lua = format!(
-                "hl.exec_cmd({}, {{ workspace = '{ws} silent' }})",
-                lua_long(&cmd)
-            );
+    let launch = match hypr_rules() {
+        Some(rules) => {
+            let lua = format!("hl.exec_cmd({}, {rules})", lua_long(&cmd));
+            log(&format!("relaunch rules: {rules}"));
             format!("hyprctl eval {} >/dev/null 2>&1 || exec {cmd}", quote(&lua))
         }
         None => format!("exec {cmd}"),
@@ -286,27 +284,62 @@ fn spawn_reload(exe: &Path) -> std::io::Result<()> {
     command.spawn().map(|_| ())
 }
 
-/// The Hyprland workspace of this process's window (id, or name for a
-/// special one); `None` off Hyprland or when it isn't found.
-fn hypr_workspace() -> Option<String> {
+/// The rules (a Lua table for `hl.exec_cmd`) that put the new window where
+/// this one is, as zterm's `hot.rs` does: workspace (id, or name for a
+/// special one), floating with its size and place, fullscreen, and no focus
+/// unless this window had it. `None` off Hyprland or when it isn't found.
+fn hypr_rules() -> Option<String> {
     std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
-    let out = Command::new("hyprctl")
-        .args(["clients", "-j"])
-        .output()
-        .ok()?;
-    let clients: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let json = |what: &str| -> Option<serde_json::Value> {
+        let out = Command::new("hyprctl").args([what, "-j"]).output().ok()?;
+        serde_json::from_slice(&out.stdout).ok()
+    };
+    let clients = json("clients")?;
     let me = std::process::id() as u64;
     let c = clients
         .as_array()?
         .iter()
         .find(|c| c["pid"].as_u64() == Some(me))?;
+    // `move` is relative to the monitor; `at` is global.
+    let origin = json("monitors")
+        .and_then(|m| {
+            let m = m
+                .as_array()?
+                .iter()
+                .find(|m| m["id"] == c["monitor"])?
+                .clone();
+            Some((m["x"].as_i64()?, m["y"].as_i64()?))
+        })
+        .unwrap_or((0, 0));
+    rules_for(c, origin)
+}
+
+fn rules_for(c: &serde_json::Value, origin: (i64, i64)) -> Option<String> {
     let ws = &c["workspace"];
     let ws = match ws["id"].as_i64() {
         Some(id) if id > 0 => id.to_string(),
         _ => ws["name"].as_str()?.to_string(),
     };
-    // Into a single-quoted Lua string.
-    Some(ws.replace('\\', "\\\\").replace('\'', "\\'"))
+    let lua_str = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
+    let mut rules = vec![format!("workspace = {}", lua_str(&format!("{ws} silent")))];
+    if c["floating"].as_bool() == Some(true) {
+        let xy = |k: &str, i: usize| c[k].get(i).and_then(serde_json::Value::as_i64);
+        rules.push("float = true".into());
+        if let (Some(w), Some(h)) = (xy("size", 0), xy("size", 1)) {
+            rules.push(format!("size = '{w} {h}'"));
+        }
+        if let (Some(x), Some(y)) = (xy("at", 0), xy("at", 1)) {
+            rules.push(format!("move = '{} {}'", x - origin.0, y - origin.1));
+        }
+    }
+    if c["fullscreen"].as_i64().is_some_and(|f| f > 0) {
+        rules.push("fullscreen = true".into());
+    }
+    // Only the focused window (first in the history) takes the focus back.
+    if c["focusHistoryID"].as_i64() != Some(0) {
+        rules.push("no_initial_focus = true".into());
+    }
+    Some(format!("{{ {} }}", rules.join(", ")))
 }
 
 /// `s` as a Lua long string with a level of `=` that doesn't appear in it.
