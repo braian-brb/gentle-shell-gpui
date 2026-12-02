@@ -32,6 +32,16 @@ impl ShellIdle {
     pub fn pid(&self) -> u32 {
         self.0.pid
     }
+
+    /// zanagsu: its parts, kept across a hot reload.
+    pub fn into_parts(self) -> gentle_keep::term::IdleParts {
+        self.0.into_parts()
+    }
+
+    /// zanagsu: made again from the parts a hot reload kept.
+    pub fn from_parts(parts: gentle_keep::term::IdleParts) -> Option<Self> {
+        imp::Probe::from_parts(parts).map(Self)
+    }
 }
 
 #[cfg(unix)]
@@ -63,6 +73,22 @@ mod imp {
                 master: pty.file().try_clone().ok()?,
                 pid: pty.child().id(),
                 name: Path::new(program).file_name()?.to_os_string(),
+            })
+        }
+
+        pub fn into_parts(self) -> gentle_keep::term::IdleParts {
+            gentle_keep::term::IdleParts {
+                master: Some(self.master),
+                pid: self.pid,
+                name: self.name,
+            }
+        }
+
+        pub fn from_parts(parts: gentle_keep::term::IdleParts) -> Option<Self> {
+            Some(Self {
+                master: parts.master?,
+                pid: parts.pid,
+                name: parts.name,
             })
         }
 
@@ -102,6 +128,18 @@ mod imp {
         pub fn new(pty: &Pty, _program: &str) -> Option<Self> {
             let pid = pty.child_watcher().pid()?.get();
             Some(Self { pid })
+        }
+
+        pub fn into_parts(self) -> gentle_keep::term::IdleParts {
+            gentle_keep::term::IdleParts {
+                master: None,
+                pid: self.pid,
+                name: Default::default(),
+            }
+        }
+
+        pub fn from_parts(parts: gentle_keep::term::IdleParts) -> Option<Self> {
+            Some(Self { pid: parts.pid })
         }
 
         pub fn idle(&self) -> bool {

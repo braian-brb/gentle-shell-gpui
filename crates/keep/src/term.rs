@@ -27,6 +27,8 @@ pub struct Live {
     pub events: async_channel::Receiver<Event>,
     /// The child's pid, when known.
     pub pid: Option<u32>,
+    /// What the app.s idle probe was made of, to make it again.
+    pub idle: Option<IdleParts>,
 }
 
 impl Live {
@@ -49,4 +51,36 @@ pub fn park(id: &str, live: Live) {
 /// Take back the live terminal parked under `id`.
 pub fn take(id: &str) -> Option<Live> {
     crate::take(&key(id))
+}
+
+/// A shell idle probe in stable parts: a duplicate of the PTY's master side
+/// (Unix), the shell's pid and its program name.
+pub struct IdleParts {
+    pub master: Option<std::fs::File>,
+    pub pid: u32,
+    pub name: std::ffi::OsString,
+}
+
+thread_local! {
+    static NEXT_KEY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The key the next terminal built should use (a restored pane's).
+pub fn set_next_key(key: Option<String>) {
+    NEXT_KEY.with(|next| *next.borrow_mut() = key);
+}
+
+/// That key, once; a fresh one when none was set.
+pub fn take_next_key() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    NEXT_KEY
+        .with(|next| next.borrow_mut().take())
+        .unwrap_or_else(|| {
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let t = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            format!("{}-{t:x}-{n}", std::process::id())
+        })
 }

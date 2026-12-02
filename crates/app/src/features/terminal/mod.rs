@@ -166,6 +166,7 @@ impl Drop for TerminalView {
                 pty,
                 events,
                 pid: self.pid,
+                idle: self.shell_idle.take().map(ShellIdle::into_parts),
             });
             return;
         }
@@ -362,11 +363,11 @@ impl TerminalView {
                         lines: term.screen_lines(),
                     }
                 };
-                // The idle probe is an app type: a taken-back shell has none.
+                // The idle probe is an app type: made again from its parts.
                 Self::assemble(
                     live.term,
                     Some(live.pty),
-                    None,
+                    live.idle.and_then(ShellIdle::from_parts),
                     None,
                     live.events,
                     live.pid,
@@ -380,6 +381,11 @@ impl TerminalView {
         };
         this.keep_key = Some(key);
         this
+    }
+
+    /// zanagsu: the key a hot reload parks this terminal under.
+    pub fn keep_key(&self) -> Option<&str> {
+        self.keep_key.as_deref()
     }
 
     /// zanagsu: the child's pid, when known.

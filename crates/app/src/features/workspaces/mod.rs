@@ -37,6 +37,9 @@ pub struct SavedPane {
     /// shown on its tab until the pane is built again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// zanagsu: a terminal.s key, so a hot reload takes the live one back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

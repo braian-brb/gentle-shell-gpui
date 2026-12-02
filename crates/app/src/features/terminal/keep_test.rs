@@ -9,7 +9,10 @@ use super::TerminalView;
 fn wait(what: &str, mut ok: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ok() {
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out: {what}");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out: {what}"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -36,9 +39,11 @@ fn a_terminal_is_parked_on_reload_and_taken_back(cx: &mut TestAppContext) {
     });
     let pid = cx.read(|cx| view.read(cx).pid()).expect("pid");
     wait("first output", || {
-        cx.read(|cx| view.read(cx).screen_text()).contains("hola-keep")
+        cx.read(|cx| view.read(cx).screen_text())
+            .contains("hola-keep")
     });
     let screen = cx.read(|cx| view.read(cx).screen_text());
+    let had_idle = cx.read(|cx| view.read(cx).shell_idle.is_some());
 
     // A reload: the view goes away while the base says so.
     gentle_keep::set_reloading(true);
@@ -53,8 +58,17 @@ fn a_terminal_is_parked_on_reload_and_taken_back(cx: &mut TestAppContext) {
         cx.new(|cx| TerminalView::kept(key, cwd, None, window, cx))
     });
     assert_eq!(cx.read(|cx| view.read(cx).pid()), Some(pid), "same child");
-    assert_eq!(cx.read(|cx| view.read(cx).screen_text()), screen, "same screen");
-    println!("kept pid {pid}, screen first line: {:?}", screen.lines().next());
+    assert_eq!(
+        cx.read(|cx| view.read(cx).screen_text()),
+        screen,
+        "same screen"
+    );
+    let has_idle = cx.read(|cx| view.read(cx).shell_idle.is_some());
+    assert_eq!(has_idle, had_idle, "idle probe as before");
+    println!(
+        "kept pid {pid}, screen first line: {:?}",
+        screen.lines().next()
+    );
 
     // A real close still ends it.
     cx.update(|_, _| drop(view));
