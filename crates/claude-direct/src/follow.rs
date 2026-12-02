@@ -41,7 +41,7 @@ use crate::desktop::{self, Desktop};
 use crate::models;
 use crate::permissions;
 use crate::questions::{self, Asking, Key, Step};
-use crate::resume;
+use crate::resume::{self, Command};
 
 /// How often the transcript is checked for new records.
 pub(crate) const POLL: Duration = Duration::from_millis(250);
@@ -1661,18 +1661,51 @@ struct Stream {
     index: usize,
     /// Tool name and arguments by `tool_use` id, for the result that closes it.
     tools: HashMap<String, (String, Value)>,
+    /// A slash command whose output has not arrived yet.
+    command: Option<String>,
 }
 
 impl Stream {
     fn feed(&mut self, record: &Value) -> Vec<Value> {
-        if record["isSidechain"] == true || record["isMeta"] == true {
+        if record["isSidechain"] == true {
             return Vec::new();
         }
-        match record["type"].as_str() {
+        // A slash command is two records, the call and what it printed: the
+        // call waits for the next record so both go out as one `notice` row.
+        // Any other record means it printed nothing, and it goes out alone.
+        let notice = |message: Value| json!({"type": "message_end", "message": message});
+        let command = match record["type"] == "user" && record["isMeta"] != true {
+            true => resume::command(record),
+            false => None,
+        };
+        let mut events = Vec::new();
+        match command {
+            Some(Command::Output(output)) => {
+                let call = self.command.take();
+                events.extend(self.close());
+                events.push(notice(resume::output_notice(call.as_deref(), &output)));
+                return events;
+            }
+            Some(Command::Nothing) => return events,
+            _ => {}
+        }
+        if let Some(call) = self.command.take() {
+            events.push(notice(resume::command_notice(&call)));
+        }
+        if let Some(Command::Call(line)) = command {
+            events.extend(self.close());
+            self.command = Some(line);
+            return events;
+        }
+        if record["isMeta"] == true {
+            return events;
+        }
+        events.extend(match record["type"].as_str() {
             Some("user") => self.user(record),
             Some("assistant") => self.assistant(record),
             _ => Vec::new(),
-        }
+        });
+        events
     }
 
     /// A prompt is the person's message; a record carrying tool results is

@@ -172,7 +172,106 @@ pub fn messages_in(records: impl IntoIterator<Item = Value>) -> Vec<Value> {
     messages
 }
 
+/// What Claude Code files as the person's message around a slash command:
+/// the call (`<command-name>/model</command-name>…`) and, in the next record,
+/// what it printed (`<local-command-stdout>…`). Neither is something the
+/// person typed, so the chat shows them as one `notice` row
+/// (`/model · Set model to Fable 5.2…`) instead of two bubbles of tags.
+pub(crate) enum Command {
+    Call(String),
+    Output(String),
+    /// A command record with nothing to show (an empty output, the caveat).
+    Nothing,
+}
+
+pub(crate) fn command(record: &Value) -> Option<Command> {
+    let text = record["message"]["content"].as_str()?.trim();
+    if text.starts_with("<command-name>") || text.starts_with("<command-message>") {
+        let name = tag(text, "command-name")?;
+        let args = tag(text, "command-args").unwrap_or_default();
+        return Some(Command::Call(one_line(&format!("{name} {args}"))));
+    }
+    if text.starts_with("<local-command-caveat>") {
+        return Some(Command::Nothing);
+    }
+    let output = ["local-command-stdout", "local-command-stderr"]
+        .iter()
+        .find(|name| text.starts_with(&format!("<{name}>")))
+        .and_then(|name| tag(text, name))?;
+    let line = one_line(&plain(output));
+    Some(match line.is_empty() {
+        true => Command::Nothing,
+        false => Command::Output(line),
+    })
+}
+
+/// A command's row, marked so the output that follows joins it.
+pub(crate) fn command_notice(line: &str) -> Value {
+    json!({"role": "notice", "content": line, "command": true})
+}
+
+/// The row of a command's output: joined to its call when that is the row
+/// before it, on its own otherwise.
+pub(crate) fn output_notice(call: Option<&str>, output: &str) -> Value {
+    let line = match call {
+        Some(call) => format!("{call} · {output}"),
+        None => output.to_string(),
+    };
+    json!({"role": "notice", "content": line})
+}
+
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let rest = text.split_once(&format!("<{name}>"))?.1;
+    Some(rest.rsplit_once(&format!("</{name}>"))?.0.trim())
+}
+
+/// Terminal output as text: no colour escapes, no markdown backticks.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => {
+                // `ESC [ … letter`: skip to the letter that ends it.
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            '`' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The first line that says something, cut at 200 characters; `…` when
+/// there was more.
+fn one_line(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    match (first.char_indices().nth(200), lines.next()) {
+        (Some((index, _)), _) => format!("{}…", &first[..index]),
+        (None, Some(_)) => format!("{first} …"),
+        (None, None) => first.to_string(),
+    }
+}
+
 pub(crate) fn user_message(record: &Value, messages: &mut Vec<Value>) {
+    match command(record) {
+        Some(Command::Call(line)) => return messages.push(command_notice(&line)),
+        Some(Command::Output(output)) => {
+            let call = messages
+                .pop_if(|last| last["command"] == true)
+                .and_then(|last| last["content"].as_str().map(str::to_string));
+            return messages.push(output_notice(call.as_deref(), &output));
+        }
+        Some(Command::Nothing) => return,
+        None => {}
+    }
     let content = &record["message"]["content"];
     // A user record carrying tool results is the session's tools answering,
     // not the person typing.
@@ -326,6 +425,31 @@ mod tests {
         let messages = messages_in(records);
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0]["content"], "hi");
+    }
+
+    #[test]
+    fn a_slash_command_is_one_notice_row_not_bubbles_of_tags() {
+        let user = |content: &str| json!({"type": "user", "message": {"role": "user", "content": content}});
+        let messages = messages_in([
+            user("<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args></command-args>"),
+            user("<local-command-stdout>Set model to `Fable 5.2` and saved\u{1b}[0m</local-command-stdout>"),
+            user("<command-name>/effort</command-name>\n<command-message>effort</command-message>\n<command-args>medium</command-args>"),
+            user("<local-command-stdout></local-command-stdout>"),
+            user("<local-command-stdout>Copied to clipboard\nAlso written to /tmp/x</local-command-stdout>"),
+            user("hi <command-name>not one</command-name>"),
+        ]);
+        let rows: Vec<_> = messages
+            .iter()
+            .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("notice", "/model · Set model to Fable 5.2 and saved"),
+                ("notice", "/effort medium · Copied to clipboard …"),
+                ("user", "hi <command-name>not one</command-name>"),
+            ]
+        );
     }
 
     #[test]
