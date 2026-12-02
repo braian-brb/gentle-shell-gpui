@@ -1,0 +1,302 @@
+diff --git c/src/action.rs i/src/action.rs
+index 98b0961..286453c 100644
+--- c/src/action.rs
++++ i/src/action.rs
+@@ -291,6 +291,24 @@ impl ActionRegistry {
+         }
+     }
+ 
++    /// zanagsu hot mode: registers the actions of a newly loaded build, replacing
++    /// the ones with the same name. inventory lists the newest registration first.
++    pub(crate) fn hot_reload_actions(&mut self) {
++        let mut seen = collections::HashSet::default();
++        for builder in inventory::iter::<MacroActionBuilder> {
++            let action = builder.0();
++            if !seen.insert(action.name) {
++                continue;
++            }
++            let fresh = !self.by_name.contains_key(action.name);
++            self.by_name.insert(action.name, ActionData { build: action.build, json_schema: action.json_schema });
++            self.names_by_type_id.insert(action.type_id, action.name);
++            if fresh {
++                self.all_names.push(action.name);
++            }
++        }
++    }
++
+     fn insert_action(&mut self, action: MacroActionData) {
+         let name = action.name;
+         if self.by_name.contains_key(name) {
+diff --git c/src/app.rs i/src/app.rs
+index e247dd4..2d9e642 100644
+--- c/src/app.rs
++++ i/src/app.rs
+@@ -2741,6 +2741,46 @@ impl App {
+         self.pending_effects.push_back(Effect::RefreshWindows);
+     }
+ 
++    /// zanagsu hot mode: unmounts everything the UI put in the app. Bumps the
++    /// task generation (UI tasks are dropped instead of polled), empties every
++    /// app-wide callback set, the globals, pending deferred callbacks and global
++    /// notifications, the asset cache, the per-window frame state and window
++    /// observers, and registers the actions of the newest build by name.
++    /// The stable part registers its own callbacks and globals again afterwards.
++    pub fn hot_reset(&mut self) {
++        let generation = crate::hot::bump();
++        self.global_action_listeners.clear();
++        self.new_entity_observers.hot_clear();
++        self.global_observers.hot_clear();
++        self.keystroke_observers.hot_clear();
++        self.keystroke_interceptors.hot_clear();
++        self.keyboard_layout_observers.hot_clear();
++        self.thermal_state_observers.hot_clear();
++        self.display_observers.hot_clear();
++        self.system_sleep_observers.hot_clear();
++        self.system_wake_observers.hot_clear();
++        self.app_lifecycle_observers.hot_clear();
++        self.memory_warning_observers.hot_clear();
++        self.quit_observers.hot_clear();
++        self.restart_observers.hot_clear();
++        self.window_closed_observers.hot_clear();
++        self.pending_effects.retain(|e| !matches!(e, Effect::Defer { .. } | Effect::NotifyGlobalObservers { .. }));
++        self.pending_global_notifications.clear();
++        let globals = std::mem::take(&mut self.globals_by_type);
++        drop(globals);
++        let assets = std::mem::take(&mut self.loading_assets);
++        drop(assets);
++        // SAFETY: main thread only, and no reference into the registry is alive
++        // here (dispatch trees only read it while dispatching or building keymaps).
++        unsafe { (*(Rc::as_ptr(&self.actions) as *mut ActionRegistry)).hot_reload_actions() };
++        for window in self.windows.values_mut().flatten() {
++            window.hot_reset();
++        }
++        self.keymap.borrow_mut().clear();
++        self.pending_effects.push_back(Effect::RefreshWindows);
++        log::info!("gpui hot: reset to generation {generation}");
++    }
++
+     /// Clear all key bindings in the app.
+     pub fn clear_key_bindings(&mut self) {
+         self.keymap.borrow_mut().clear();
+diff --git c/src/executor.rs i/src/executor.rs
+index 18f45e7..a25ae6c 100644
+--- c/src/executor.rs
++++ i/src/executor.rs
+@@ -45,7 +45,7 @@ impl SendForegroundExecutor {
+     where
+         R: Send + 'static,
+     {
+-        self.inner.spawn(future)
++        self.inner.spawn(crate::hot::guard(future))
+     }
+ }
+ 
+@@ -138,9 +138,9 @@ impl BackgroundExecutor {
+         R: Send + 'static,
+     {
+         if priority == Priority::RealtimeAudio {
+-            self.inner.spawn_realtime(future)
++            self.inner.spawn_realtime(crate::hot::guard(future))
+         } else {
+-            self.inner.spawn_with_priority(priority, future)
++            self.inner.spawn_with_priority(priority, crate::hot::guard(future))
+         }
+     }
+ 
+@@ -379,7 +379,7 @@ impl ForegroundExecutor {
+     where
+         R: 'static,
+     {
+-        self.inner.spawn(future.boxed_local())
++        self.inner.spawn(crate::hot::guard(future).boxed_local())
+     }
+ 
+     /// Enqueues the given Task to run on the main thread with the given priority.
+@@ -393,7 +393,7 @@ impl ForegroundExecutor {
+         R: 'static,
+     {
+         // Priority is ignored for foreground tasks - they run in order on the main thread
+-        self.inner.spawn(future)
++        self.inner.spawn(crate::hot::guard(future))
+     }
+ 
+     /// On platforms with dedicated support, enqueues the given future to run
+@@ -418,7 +418,7 @@ impl ForegroundExecutor {
+         #[cfg(feature = "profiler")]
+         let foreground_runnables = self.foreground_runnables.clone();
+         self.inner
+-            .spawn_with_dispatch(future.boxed_local(), move |runnable| {
++            .spawn_with_dispatch(crate::hot::guard(future).boxed_local(), move |runnable| {
+                 #[cfg(feature = "profiler")]
+                 if let Some(foreground_runnables) = &foreground_runnables {
+                     foreground_runnables.queued();
+diff --git c/src/gpui.rs i/src/gpui.rs
+index 5b31a35..ea9bbb6 100644
+--- c/src/gpui.rs
++++ i/src/gpui.rs
+@@ -23,6 +23,8 @@ extern crate self as gpui;
+ pub mod colors;
+ pub mod prelude;
+ pub mod profiler;
++/// zanagsu: hot mode (reload of a UI dylib with a constant -C metadata).
++pub mod hot;
+ 
+ #[macro_use]
+ mod action;
+diff --git c/src/hot.rs i/src/hot.rs
+new file mode 100644
+index 0000000..2b94a6f
+--- /dev/null
++++ i/src/hot.rs
+@@ -0,0 +1,92 @@
++//! zanagsu hot mode: in-place reload of a UI dylib with a constant `-C metadata`.
++//!
++//! Every task spawned after [`enable`] belongs to the UI generation current at
++//! spawn time, unless it is spawned in stable mode: inside [`stable`], or from
++//! the poll of a stable task (stable propagates to what it spawns). A UI task
++//! whose generation is not the current one is dropped instead of polled.
++//! [`crate::App::hot_reset`] bumps the generation and empties the app-wide
++//! callbacks and globals; [`ui`] runs code (the UI's mount) in UI mode.
++use std::cell::Cell;
++use std::future::Future;
++use std::pin::Pin;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::task::{Context, Poll};
++
++static ENABLED: AtomicBool = AtomicBool::new(false);
++static GENERATION: AtomicU64 = AtomicU64::new(1);
++
++thread_local! {
++    static STABLE: Cell<bool> = const { Cell::new(false) };
++}
++
++/// Turns hot mode on: from now on, spawns outside stable mode are UI tasks.
++pub fn enable() {
++    ENABLED.store(true, Ordering::SeqCst);
++}
++
++/// The current UI generation.
++pub fn generation() -> u64 {
++    GENERATION.load(Ordering::SeqCst)
++}
++
++pub(crate) fn bump() -> u64 {
++    GENERATION.fetch_add(1, Ordering::SeqCst) + 1
++}
++
++fn with_mode<R>(stable: bool, f: impl FnOnce() -> R) -> R {
++    struct Restore(bool);
++    impl Drop for Restore {
++        fn drop(&mut self) {
++            STABLE.with(|s| s.set(self.0));
++        }
++    }
++    let _restore = Restore(STABLE.with(|s| s.replace(stable)));
++    f()
++}
++
++/// Runs `f` in stable mode: tasks it spawns survive every reset.
++pub fn stable<R>(f: impl FnOnce() -> R) -> R {
++    with_mode(true, f)
++}
++
++/// Runs `f` in UI mode: tasks it spawns die at the next reset.
++pub fn ui<R>(f: impl FnOnce() -> R) -> R {
++    with_mode(false, f)
++}
++
++/// Wraps a future being spawned with the tag of the current mode.
++pub(crate) fn guard<F: Future>(fut: F) -> Guarded<F> {
++    let tag = if ENABLED.load(Ordering::Relaxed) && !STABLE.with(|s| s.get()) {
++        Some(generation())
++    } else {
++        None
++    };
++    Guarded { tag, fut: Some(fut) }
++}
++
++pub(crate) struct Guarded<F> {
++    /// `None`: stable. `Some(g)`: a UI task of generation `g`.
++    tag: Option<u64>,
++    fut: Option<F>,
++}
++
++impl<F: Future> Future for Guarded<F> {
++    type Output = F::Output;
++
++    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
++        // SAFETY: `fut` is never moved; it is dropped in place.
++        let this = unsafe { self.get_unchecked_mut() };
++        if let Some(g) = this.tag
++            && g != generation()
++        {
++            // A task of an unmounted build: drop it (in UI mode), never poll it again.
++            ui(|| this.fut = None);
++            return Poll::Pending;
++        }
++        let Some(fut) = this.fut.as_mut() else {
++            return Poll::Pending;
++        };
++        let fut = unsafe { Pin::new_unchecked(fut) };
++        with_mode(this.tag.is_none(), || fut.poll(cx))
++    }
++}
+diff --git c/src/subscription.rs i/src/subscription.rs
+index 6bd455e..6afed29 100644
+--- c/src/subscription.rs
++++ i/src/subscription.rs
+@@ -43,6 +43,12 @@ where
+     EmitterKey: 'static + Ord + Clone + Debug,
+     Callback: 'static,
+ {
++    /// zanagsu hot mode: drops every callback (outside the borrow).
++    pub fn hot_clear(&self) {
++        let old = std::mem::take(&mut self.0.borrow_mut().subscribers);
++        drop(old);
++    }
++
+     pub fn new() -> Self {
+         Self(Rc::new(RefCell::new(SubscriberSetState {
+             subscribers: Default::default(),
+@@ -174,6 +180,12 @@ impl<Callback> Clone for SingleSubscriberSet<Callback> {
+ }
+ 
+ impl<Callback: 'static> SingleSubscriberSet<Callback> {
++    /// zanagsu hot mode: drops every callback (outside the borrow).
++    pub fn hot_clear(&self) {
++        let old = std::mem::take(&mut self.0.borrow_mut().subscribers);
++        drop(old);
++    }
++
+     pub fn new() -> Self {
+         Self(Rc::new(RefCell::new(SingleSubscriberSetState {
+             subscribers: BTreeMap::new(),
+diff --git c/src/window.rs i/src/window.rs
+index c2ba13d..7ccdfb2 100644
+--- c/src/window.rs
++++ i/src/window.rs
+@@ -1632,6 +1632,24 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> WindowBounds {
+ }
+ 
+ impl Window {
++    /// zanagsu hot mode: forgets the per-frame state of the old build (element
++    /// state indexed by `TypeId`, listeners, dispatch tree, hitboxes) and the
++    /// window observers, so nothing with an old layout reaches the new build.
++    pub fn hot_reset(&mut self) {
++        self.rendered_frame.clear();
++        self.next_frame.clear();
++        self.display_observers.hot_clear();
++        self.focus_listeners.hot_clear();
++        self.focus_lost_listeners.hot_clear();
++        self.bounds_observers.hot_clear();
++        self.appearance_observers.hot_clear();
++        self.button_layout_observers.hot_clear();
++        self.visibility_observers.hot_clear();
++        self.activation_observers.hot_clear();
++        self.pending_input_observers.hot_clear();
++        self.refresh();
++    }
++
+     pub(crate) fn new(
+         handle: AnyWindowHandle,
+         options: WindowOptions,
