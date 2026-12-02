@@ -922,7 +922,11 @@ impl Follow {
             for record in &records {
                 self.record(record, out)?;
             }
-            if !records.is_empty() {
+            // Only a record that carries an item (text or a tool call) means
+            // the pane's last item is in the chat: a hook, a thinking block or
+            // a progress line landing first must not take the live text away
+            // (seen with real Claude Code: the answer vanished for ~4 s).
+            if records.iter().any(carries_item) {
                 self.settle();
             }
         }
@@ -2348,6 +2352,17 @@ impl Stream {
     }
 }
 
+/// zanagsu: an assistant record of the session with a text or tool-call block.
+fn carries_item(record: &Value) -> bool {
+    record["type"] == "assistant"
+        && record["isSidechain"] != true
+        && record["message"]["content"].as_array().is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| matches!(block["type"].as_str(), Some("text" | "tool_use")))
+        })
+}
+
 /// zanagsu: `GSG_FOLLOW_TRACE=<file>` logs each event the bridge emits with
 /// a wall-clock stamp (ms since epoch), for e2e-live.sh to compare with the
 /// moment the pane showed the text.
@@ -2520,6 +2535,9 @@ mod tests {
         let (_, text) = live_item(&screen("answer-scrolled.txt")).unwrap();
         assert!(text.starts_with("3. Me levanté despacio."), "{text}");
         assert!(text.ends_with("19. Se"), "{text}");
+        // The answer whole, Claude Code running its Stop hooks under it.
+        let (_, text) = live_item(&screen("stop-hooks.txt")).unwrap();
+        assert!(text.contains("100. Fin."), "{text}");
         // After a tool card, the answer, still streaming.
         let (head, text) = live_item(&screen("tool-then-answer.txt")).unwrap();
         assert_eq!(head, "● 1. Leí el archivo \u{e0b6}/tmp/lv0/w/a.txt\u{e0b4} con la herramienta Read.");
