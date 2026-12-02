@@ -48,6 +48,9 @@ pub(crate) const POLL: Duration = Duration::from_millis(250);
 /// zanagsu: how long the screen shows no live item before the live block
 /// goes (see `Follow::live_gone`).
 const LIVE_GONE_AFTER: Duration = Duration::from_millis(1000);
+/// zanagsu: how long a turn the pane ended waits for the record of the answer
+/// it still shows live (see `Follow::closing`).
+const RECORD_WAIT: Duration = Duration::from_secs(4);
 
 /// zanagsu: how long a `/model` waits for Claude Code's `Switch model?`.
 const MODEL_SWITCH_WAIT: Duration = Duration::from_secs(4);
@@ -109,6 +112,12 @@ pub struct Follow {
     /// on that read and back on the next made the answer blink in the
     /// desktop. Only `LIVE_GONE_AFTER` of none takes it away.
     live_gone: Option<Instant>,
+    /// zanagsu: since when the pane says its turn is done while its answer is
+    /// still the live block, its record not written yet (Claude Code writes it
+    /// a moment after going idle). Ending the turn then closed the message
+    /// empty and the record opened another: the answer blinked out and back.
+    /// The turn ends when the record lands, or after `RECORD_WAIT`.
+    closing: Option<Instant>,
     /// The conversation as it was when the tab opened, for `get_messages`.
     messages: Vec<Value>,
     busy: bool,
@@ -200,6 +209,7 @@ impl Follow {
             live_acc: Vec::new(),
             live_acc_head: None,
             live_gone: None,
+            closing: None,
             messages: Vec::new(),
             busy: false,
             pending_model: None,
@@ -694,6 +704,11 @@ impl Follow {
             },
             _ => (message, Vec::new()),
         };
+        // A prompt sent while the last turn waits for its record starts a
+        // turn of its own, not one queued behind it.
+        if self.closing.is_some() {
+            self.close_turn(out, false)?;
+        }
         let typed = self.type_over_ask(&message, &images, out);
         if typed.is_ok() && self.busy {
             // Mid-turn, Claude Code files the prompt as an attachment, not as
@@ -798,6 +813,13 @@ impl Follow {
     /// switch dialog to confirm, and an abort whose interrupt record has not
     /// come.
     fn tick(&mut self, out: &mut impl Write) -> Result<()> {
+        // zanagsu: the record replaced the live block, or it is late: the
+        // turn the pane ended ends here.
+        if let Some(since) = self.closing
+            && (self.stream.live.is_none() || since.elapsed() > RECORD_WAIT)
+        {
+            self.close_turn(out, false)?;
+        }
         if let Some((model, since)) = self.pending_model.clone() {
             if since.elapsed() > MODEL_SWITCH_WAIT {
                 self.pending_model = None;
@@ -868,6 +890,11 @@ impl Follow {
         }
         match event.state() {
             Some("working") => {
+                // The pane works again before the last answer's record: that
+                // turn is over, this is another.
+                if self.closing.is_some() {
+                    self.close_turn(out, false)?;
+                }
                 if !self.busy {
                     self.busy = true;
                     self.settle();
@@ -893,7 +920,11 @@ impl Follow {
                     self.show_ask(ask, out)?;
                 }
             }
-            Some("done" | "idle") => self.close_turn(out, false)?,
+            // zanagsu: an answer still live waits for its record (`closing`).
+            Some("done" | "idle") if self.busy && self.stream.live.is_some() => {
+                self.closing.get_or_insert_with(Instant::now);
+            }
+            Some("done" | "idle") if self.closing.is_none() => self.close_turn(out, false)?,
             _ => {}
         }
         Ok(())
@@ -985,7 +1016,7 @@ impl Follow {
     /// written yet goes out as a live block of the open message, replaced by
     /// the real one when its record arrives.
     fn live(&mut self, out: &mut impl Write) -> Result<()> {
-        if !self.busy || self.ask.is_some() || self.stopping.is_some() {
+        if !self.busy || self.ask.is_some() || self.stopping.is_some() || self.closing.is_some() {
             return Ok(());
         }
         let Some(screen) = self.host.screen(self.pane) else {
@@ -1451,6 +1482,7 @@ impl Follow {
 
     /// The turn is over: the open message closes and the tab goes quiet.
     fn close_turn(&mut self, out: &mut impl Write, aborted: bool) -> Result<()> {
+        self.closing = None;
         let mut events = self.stream.close();
         if self.busy {
             self.busy = false;
@@ -3224,7 +3256,11 @@ mod tests {
             .filter(|event| event["assistantMessageEvent"]["type"] == "text_end")
             .map(|event| event["assistantMessageEvent"]["content"].as_str().unwrap())
             .collect();
-        assert_eq!(texts, ["Miro los videos", "Miro los videos  \nuno por uno."], "the live text blinked");
+        assert_eq!(
+            texts,
+            ["Miro los videos", "Miro los videos  \nuno por uno."],
+            "the live text blinked"
+        );
 
         // The item really gone (longer than the grace) takes it away.
         let mut out = Vec::new();
