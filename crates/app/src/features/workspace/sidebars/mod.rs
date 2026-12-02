@@ -64,7 +64,7 @@ impl TabEntry {
 
 /// Keep the loading indicator in the same slot as the attention dot.
 /// No perimeter animation in expanded rows.
-fn expanded_agent_status(running: bool, needs_you: bool, reduce_motion: bool) -> Option<Div> {
+pub(super) fn expanded_agent_status(running: bool, needs_you: bool, reduce_motion: bool) -> Option<Div> {
     if !running && !needs_you {
         return None;
     }

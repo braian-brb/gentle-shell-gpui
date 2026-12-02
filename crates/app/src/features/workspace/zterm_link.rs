@@ -26,6 +26,13 @@ fn state_color(state: Option<&str>) -> Hsla {
     }
 }
 
+/// A pane working or waiting on you, the way a desktop agent tab shows it:
+/// the spinner while it works, the amber dot while it asks.
+fn state_slot(row: &PaneInfo, reduce_motion: bool) -> Option<Div> {
+    let state = row.state.as_deref();
+    sidebars::expanded_agent_status(state == Some("working"), state == Some("ask"), reduce_motion)
+}
+
 /// A row's mark: its agent's glyph in its state's colour.
 fn mark(row: Option<&PaneInfo>) -> (Option<char>, Hsla) {
     let agent = row
@@ -158,6 +165,7 @@ impl Workspace {
         let active = tab.active;
         let r = tab.row.clone();
         let (glyph, color) = mark(Some(&r));
+        let slot = state_slot(&r, cx.reduce_motion());
         let name: SharedString = pane_name(&r).to_string().into();
         let tip: SharedString = format!("tab {number} · {name}").into();
         h_flex()
@@ -208,6 +216,7 @@ impl Workspace {
                     .when(active, |d| d.font_weight(FontWeight::MEDIUM))
                     .child(name),
             )
+            .children(slot)
             .child(
                 div()
                     .id(("zterm-top-tab-close", number))
@@ -670,6 +679,8 @@ impl Workspace {
     fn zterm_pane_tile(&self, number: u64, row: &PaneInfo, cx: &mut Context<Self>) -> AnyElement {
         let pane = row.id;
         let (glyph, color) = mark(Some(row));
+        let working = row.state.as_deref() == Some("working");
+        let spinner = working.then(|| state_slot(row, cx.reduce_motion())).flatten();
         let attached = self.zterm_link.shows(pane);
         let name = pane_name(row).to_string();
         let tip: SharedString = format!("{name} · pane {pane}").into();
@@ -692,7 +703,8 @@ impl Workspace {
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
-            .children(glyph.map(|glyph| {
+            .children(spinner)
+            .children(glyph.filter(|_| !working).map(|glyph| {
                 div()
                     .text_size(rems(11. / 16.))
                     .text_color(color)

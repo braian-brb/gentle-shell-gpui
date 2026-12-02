@@ -109,6 +109,9 @@ pub struct Follow {
     /// Code files them under; a running one is read again on every poll, so
     /// its end is not missed.
     known_subagents: HashSet<String>,
+    /// The transcript as it was when it was opened, waiting to be read into
+    /// the Desktop lists: the jobs and subagents started before the tab was.
+    history: Option<Vec<Value>>,
     sender: Sender<Incoming>,
 }
 
@@ -137,6 +140,7 @@ impl Follow {
             subagents: None,
             subagent_tails: HashMap::new(),
             known_subagents: HashSet::new(),
+            history: None,
             sender: mpsc::channel().0,
         }
     }
@@ -146,10 +150,11 @@ impl Follow {
         self.sender = sender.clone();
         self.spawn_stdin_reader(sender.clone());
         self.spawn_event_reader(sender);
-        // The pane's transcript right away, so the tab opens with its history.
-        self.seed_from_list();
+        // The pane's transcript right away, so the tab opens with its history
+        // — and working, when the pane already is.
         let stdout = std::io::stdout();
         let mut out = stdout.lock();
+        self.seed_from_list(&mut out)?;
         loop {
             match receiver.recv_timeout(POLL) {
                 Ok(Incoming::Command(command)) => self.command(&command, &mut out)?,
@@ -219,13 +224,22 @@ impl Follow {
 
     /// The pane as the host lists it now: the transcript to read before the
     /// events start arriving.
-    fn seed_from_list(&mut self) {
+    /// The pane's state as listed is the tab's from the start: a pane already
+    /// working opens a working tab, without waiting for the host's events.
+    fn seed_from_list(&mut self, out: &mut impl Write) -> Result<()> {
         let Ok(panes) = self.host.list() else {
-            return;
+            return Ok(());
         };
-        if let Some(info) = panes.into_iter().find(|info| info.id == self.pane) {
-            self.follow_transcript(info.transcript, info.session_id);
+        let Some(info) = panes.into_iter().find(|info| info.id == self.pane) else {
+            return Ok(());
+        };
+        let working = matches!(info.state.as_deref(), Some("working" | "ask"));
+        self.follow_transcript(info.transcript, info.session_id);
+        if working && !self.busy {
+            self.busy = true;
+            self.emit(&[json!({"type": "agent_start"})], out)?;
         }
+        self.tail(out)
     }
 
     fn write(&self, out: &mut impl Write, record: &Value) -> Result<()> {
@@ -461,7 +475,8 @@ impl Follow {
         self.messages = resume::load_file(&path);
         // The tab opens on this session's history and follows the records
         // written from here on; its subagents are read from their own files.
-        self.transcript_tail.skip(&path);
+        self.transcript_tail = Tail::default();
+        self.history = Some(self.transcript_tail.read(&path).unwrap_or_default());
         self.subagents = Some(path.with_extension("").join("subagents"));
         self.subagent_tails.clear();
         self.known_subagents.clear();
@@ -477,6 +492,16 @@ impl Follow {
     /// two pieces waits for its end. The subagent transcripts beside it are
     /// read the same way.
     fn tail(&mut self, out: &mut impl Write) -> Result<()> {
+        // The history first, once: the subagents' metadata, then what the
+        // session said of its jobs and tasks before the tab opened. None of it
+        // is chat (that came from `get_messages`); only the lists move.
+        if let Some(history) = self.history.take() {
+            self.tail_subagents(out)?;
+            for record in &history {
+                self.observe(record);
+            }
+            self.publish_lists(out)?;
+        }
         if let Some(path) = self.transcript.clone() {
             // Unreadable is no growth, as it was: the pane may be rewriting it.
             let records = self.transcript_tail.read(&path).unwrap_or_default();
@@ -530,6 +555,11 @@ impl Follow {
     /// itself arrives later as the person's own `user` record.
     fn queue_operation(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
         let content = record["content"].as_str().unwrap_or_default().to_string();
+        // A job or subagent announcing its end waits in the same queue, but
+        // it is no prompt of the person's: the Desktop lists take it instead.
+        if content.trim_start().starts_with("<task-notification>") {
+            return Ok(());
+        }
         match record["operation"].as_str() {
             Some("enqueue") => self.queued.push(content),
             Some("remove" | "dequeue") => {
@@ -620,11 +650,21 @@ impl Follow {
     /// that sent a command to the background names its job, and a
     /// `task-notification` announces the end of a job or a subagent.
     fn desktop_records(&self, record: &Value) -> Vec<Value> {
-        if record["type"] != "user" {
+        // A notification that arrived mid-turn is not a `user` record: Claude
+        // Code absorbs it into the turn and files it as a `queued_command`
+        // attachment.
+        let absorbed = record["type"] == "attachment"
+            && record["attachment"]["type"] == "queued_command"
+            && record["attachment"]["commandMode"] == "task-notification";
+        if record["type"] != "user" && !absorbed {
             return Vec::new();
         }
-        if record["origin"]["kind"] == "task-notification" {
-            let Some(note) = Notification::parse(&record["message"]["content"]) else {
+        if absorbed || record["origin"]["kind"] == "task-notification" {
+            let content = match absorbed {
+                true => &record["attachment"]["prompt"],
+                false => &record["message"]["content"],
+            };
+            let Some(note) = Notification::parse(content) else {
                 return Vec::new();
             };
             let mut records = Vec::new();
@@ -1151,12 +1191,6 @@ impl Tail {
             .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
             .collect())
     }
-
-    /// What is in the file now is history: reading starts at its end.
-    fn skip(&mut self, path: &Path) {
-        self.offset = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-        self.pending.clear();
-    }
 }
 
 /// One message under construction, from the whole records a transcript
@@ -1430,6 +1464,8 @@ mod tests {
     #[derive(Default)]
     struct FakeHost {
         transcript: Option<PathBuf>,
+        /// The pane's listed state; idle when unset.
+        state: Option<&'static str>,
         events: Vec<String>,
         calls: Arc<Mutex<Vec<String>>>,
     }
@@ -1446,7 +1482,7 @@ mod tests {
             PaneInfo {
                 id: 7,
                 agent: Some("claude".to_string()),
-                state: Some("idle".to_string()),
+                state: Some(self.state.unwrap_or("idle").to_string()),
                 transcript: self
                     .transcript
                     .as_ref()
@@ -1511,8 +1547,7 @@ mod tests {
         let boxed: Box<dyn PaneHost> = Box::new(host);
         let mut follow = Follow::new(args::Options::default(), boxed, 7);
         let mut out = Vec::new();
-        follow.seed_from_list();
-        follow.tail(&mut out).expect("the fixture reads");
+        follow.seed_from_list(&mut out).expect("the fixture reads");
         // The seed is history, not chat — but a tab that opens on a session
         // already holding subagents publishes those lists at once.
         assert!(
@@ -1952,6 +1987,10 @@ mod tests {
         // The tab opened on the history; these records are read as if they
         // arrived afterwards.
         follow.transcript_tail = Tail::default();
+        follow.desktop = Desktop::default();
+        follow.published.clear();
+        follow.known_subagents.clear();
+        follow.subagent_tails.clear();
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
         (follow, calls, events_from(&out))
@@ -2077,5 +2116,139 @@ mod tests {
             records_of(&fixture()).len() > 5,
             "the fixture has filtered records too"
         );
+    }
+
+    #[test]
+    fn a_pane_already_working_opens_a_working_tab() {
+        let host = FakeHost {
+            state: Some("working"),
+            ..FakeHost::watch(&fixture())
+        };
+        let mut follow = Follow::new(args::Options::default(), Box::new(host), 7);
+        let mut out = Vec::new();
+        follow.seed_from_list(&mut out).unwrap();
+        let events = events_from(&out);
+        assert_eq!(of_type(&events, "agent_start").len(), 1, "{events:?}");
+        assert_eq!(follow.state_object()["isStreaming"], true);
+        // The host's own snapshot saying the same is not a second turn.
+        let working =
+            pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"working","initial":true}"#)
+                .unwrap();
+        let mut out = Vec::new();
+        follow.on_event(&working, &mut out).unwrap();
+        assert!(of_type(&events_from(&out), "agent_start").is_empty());
+        // The transcript's end of the turn ends it.
+        let mut out = Vec::new();
+        follow
+            .record(
+                &json!({"type": "system", "subtype": "turn_duration", "durationMs": 10}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(of_type(&events_from(&out), "agent_end").len(), 1);
+    }
+
+    /// A session copied into the test's own folder, cut where its job and
+    /// subagent are still running: its first four records and the subagent's
+    /// metadata without `finished`.
+    fn running_session(name: &str) -> (PathBuf, PathBuf, Vec<String>) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        let subagents = dir.join("session").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let source = desktop_fixture().with_extension("").join("subagents");
+        std::fs::copy(
+            source.join("agent-a1b2c3d4e5f6.jsonl"),
+            subagents.join("agent-a1b2c3d4e5f6.jsonl"),
+        )
+        .unwrap();
+        let mut meta: Value = serde_json::from_str(
+            &std::fs::read_to_string(source.join("agent-a1b2c3d4e5f6.meta.json")).unwrap(),
+        )
+        .unwrap();
+        meta.as_object_mut().unwrap().remove("finished");
+        let meta_path = subagents.join("agent-a1b2c3d4e5f6.meta.json");
+        std::fs::write(&meta_path, meta.to_string()).unwrap();
+        let lines: Vec<String> = std::fs::read_to_string(desktop_fixture())
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let transcript = dir.join("session.jsonl");
+        std::fs::write(&transcript, lines[..4].join("\n") + "\n").unwrap();
+        (transcript, meta_path, lines)
+    }
+
+    fn statuses(follow: &mut Follow) -> (Vec<String>, Vec<String>) {
+        let of = |value: Value, key: &str| -> Vec<String> {
+            value[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| format!("{}:{}", item["id"].as_str().unwrap_or(""), item["status"]))
+                .collect()
+        };
+        let agents = follow.desktop.answer(&json!({"method": "list_subagents"})).unwrap();
+        let jobs = follow.desktop.answer(&json!({"method": "list_jobs"})).unwrap();
+        (of(agents, "agents"), of(jobs, "jobs"))
+    }
+
+    fn list_events(out: &[u8]) -> Vec<String> {
+        events_from(out)
+            .iter()
+            .filter(|event| event["method"] == "setWidget")
+            .filter_map(|event| event["widgetLines"][0].as_str())
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|record| record["event"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn work_started_before_the_tab_is_listed_and_followed_to_its_end() {
+        let (transcript, meta, lines) = running_session("follow-running");
+        let (mut follow, _) = follow(FakeHost::watch(&transcript));
+        // Opened mid-run: the subagent and the job the history started are
+        // listed, both still running.
+        let (agents, jobs) = statuses(&mut follow);
+        assert_eq!(agents, vec!["toolu_agent1:\"running\"".to_string()]);
+        assert_eq!(jobs, vec!["job777:\"running\"".to_string()]);
+
+        // The job's notification lands mid-turn, the way Claude Code files it
+        // then: queued, absorbed as an attachment and taken off the queue.
+        // The job is done, the app is told, and nothing counts as queued.
+        let note: Value = serde_json::from_str(&lines[5]).unwrap();
+        let text = note["message"]["content"].as_str().unwrap().to_string();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        for record in [
+            json!({"type": "queue-operation", "operation": "enqueue", "content": text}),
+            json!({"type": "attachment", "isSidechain": false, "attachment": {
+                "type": "queued_command", "prompt": text,
+                "commandMode": "task-notification",
+                "origin": {"kind": "task-notification"},
+            }}),
+            json!({"type": "queue-operation", "operation": "remove", "content": text,
+                "reason": "absorbed_mid_turn"}),
+        ] {
+            writeln!(file, "{record}").unwrap();
+        }
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        assert!(of_type(&events_from(&out), "queue_update").is_empty());
+        let (_, jobs) = statuses(&mut follow);
+        assert_eq!(jobs, vec!["job777:\"done\"".to_string()]);
+        assert!(list_events(&out).contains(&"jobs_update".to_string()));
+
+        // The subagent's metadata says it finished: done, and told.
+        let mut finished: Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta).unwrap()).unwrap();
+        finished["finished"] = json!(true);
+        std::fs::write(&meta, finished.to_string()).unwrap();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        let (agents, _) = statuses(&mut follow);
+        assert_eq!(agents, vec!["toolu_agent1:\"done\"".to_string()]);
+        assert!(list_events(&out).contains(&"agents_update".to_string()));
     }
 }
