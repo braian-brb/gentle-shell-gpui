@@ -28,10 +28,10 @@ index 98b0961..286453c 100644
          let name = action.name;
          if self.by_name.contains_key(name) {
 diff --git c/src/app.rs i/src/app.rs
-index e247dd4..2d9e642 100644
+index e247dd4..9299649 100644
 --- c/src/app.rs
 +++ i/src/app.rs
-@@ -2741,6 +2741,46 @@ impl App {
+@@ -2741,6 +2741,51 @@ impl App {
          self.pending_effects.push_back(Effect::RefreshWindows);
      }
  
@@ -60,7 +60,12 @@ index e247dd4..2d9e642 100644
 +        self.window_closed_observers.hot_clear();
 +        self.pending_effects.retain(|e| !matches!(e, Effect::Defer { .. } | Effect::NotifyGlobalObservers { .. }));
 +        self.pending_global_notifications.clear();
-+        let globals = std::mem::take(&mut self.globals_by_type);
++        // gpui's own globals stay (it expects them to exist); the rest go.
++        let keep = TypeId::of::<SystemWindowTabController>();
++        let mut globals = std::mem::take(&mut self.globals_by_type);
++        if let Some(g) = globals.remove(&keep) {
++            self.globals_by_type.insert(keep, g);
++        }
 +        drop(globals);
 +        let assets = std::mem::take(&mut self.loading_assets);
 +        drop(assets);
