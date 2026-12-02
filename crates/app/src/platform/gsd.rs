@@ -86,7 +86,7 @@ pub fn refresh() {
 /// Palette → Install `gsd` command. Blocking (Windows edits the user PATH
 /// through PowerShell): call off the UI thread. The text says what happened.
 pub fn install() -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::app_exe().ok_or("this app's executable is unknown")?;
     // The Windows installer ships `bin\gsd.cmd` next to the exe: only make
     // sure its folder is on PATH.
     #[cfg(windows)]

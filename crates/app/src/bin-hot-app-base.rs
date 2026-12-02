@@ -134,9 +134,18 @@ fn main() {
     // zanagsu: the daily desktop (GSG_HOT_DIST, set by target/dist's launch)
     // uses its profile's real data and claims the instance in the mount.
     let daily = std::env::var_os("GSG_HOT_DIST");
-    if daily.is_none() && std::env::var_os("GENTLE_SHELL_GPUI_DATA_DIR").is_none() {
+    // One inherited from a terminal of the daily app (its profile set it,
+    // GSG_PROFILE_SET lists it) is the daily app's folder too.
+    let inherited_dir = std::env::var("GSG_PROFILE_SET")
+        .is_ok_and(|set| set.split(',').any(|k| k == "GENTLE_SHELL_GPUI_DATA_DIR"));
+    if daily.is_none() && (std::env::var_os("GENTLE_SHELL_GPUI_DATA_DIR").is_none() || inherited_dir) {
         eprintln!("hot-app-base: set GENTLE_SHELL_GPUI_DATA_DIR to a data folder of its own (never the daily app's)");
         std::process::exit(2);
+    }
+    // zanagsu: a relaunch for a new base (below): the first mount restores
+    // the last workspace instead of reusing the launch's folder, prompt, URL.
+    if std::env::var_os("GSG_HOT_RELAUNCH").is_some() {
+        hot_deps::gentle_keep::process::set("hot-relaunch", true);
     }
     // What the launch passed for the base alone stays here (gentle-keep's
     // process store, read by the base and the mount), out of the environment
@@ -148,7 +157,7 @@ fn main() {
     if let Some(ld) = std::env::var_os("LD_LIBRARY_PATH") {
         hot_deps::gentle_keep::process::set("hot-ld-library-path", ld);
     }
-    for key in ["GSG_HOT_DIST", "HOT_PROFILE", "HOT_DAILY", "LD_LIBRARY_PATH", "GENTLE_HOT_PREPARED"] {
+    for key in ["GSG_HOT_DIST", "HOT_PROFILE", "HOT_DAILY", "LD_LIBRARY_PATH", "GENTLE_HOT_PREPARED", "GSG_HOT_RELAUNCH"] {
         // SAFETY: first thing in main, single-threaded.
         unsafe { std::env::remove_var(key) };
     }
@@ -163,6 +172,21 @@ fn main() {
         eprintln!("hot-app-base: daily base outside target/hot-daily/live; back through {}", PathBuf::from(dist).display());
         let err = std::process::Command::new(dist).args(std::env::args_os().skip(1)).exec();
         panic!("hot-app-base: exec of the normal binary failed: {err}");
+    }
+    // zanagsu: the daily desktop's launch lock (instance.lock in its data
+    // folder) from here to the first mount's claim (lib.rs `hot_main`): a
+    // second launch started meanwhile waits and then forwards to this one.
+    if daily.is_some()
+        && let Some(dir) = std::env::var_os("GENTLE_SHELL_GPUI_DATA_DIR").filter(|d| !d.is_empty())
+    {
+        let dir = PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("instance.lock"))
+            && file.lock().is_ok()
+        {
+            let held: std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>> = std::sync::Arc::new(std::sync::Mutex::new(Some(file)));
+            hot_deps::gentle_keep::process::set("hot-launch-lock", held);
+        }
     }
     let mut libs = Vec::new();
     let first = match load(&mut libs) {
@@ -357,8 +381,23 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                 if let Some(dist) = hot_deps::gentle_keep::process::get::<PathBuf>("hot-dist") {
                     cmd.env("GSG_HOT_DIST", dist);
                 }
-                let err = cmd.args(std::env::args_os().skip(1)).exec();
+                let err = cmd.env("GSG_HOT_RELAUNCH", "1").args(std::env::args_os().skip(1)).exec();
                 eprintln!("hot-app-base: exec failed, keeping the old app: {err}");
+                // The unmount above saved the layout and let go of the
+                // launch requests: mount the same build again, as a reload
+                // (its terminals and agents park and come back).
+                let _ = handle.update(cx, |_, window, cx| ui_mode(|| {
+                    hot_deps::gentle_keep::set_reloading(true);
+                    window.replace_root(cx, |_, _| Placeholder);
+                    window.refresh();
+                }));
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let _ = handle.update(cx, |_, window, cx| {
+                    hot_deps::gentle_keep::set_reloading(false);
+                    mount_ui(&current, window, cx);
+                    window.refresh();
+                });
+                hot_deps::gentle_keep::set_reloading(false);
             }
         })
         .detach();

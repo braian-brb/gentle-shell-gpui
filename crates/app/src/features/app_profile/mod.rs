@@ -560,7 +560,18 @@ pub fn adopt() {
         home.as_deref(),
         dirs::data_dir().as_deref(),
     );
-    let _ = ACTIVE.set(Active { profile, previous: Vec::new() });
+    // The daily desktop's `main` (target/dist) applied the profile: what it
+    // set (GSG_PROFILE_SET) wasn't the user's, so a switch drops it. A dev
+    // launch's environment is its own.
+    let previous = if crate::app_exe() != std::env::current_exe().ok() {
+        inherited_keys(std::env::var(SET_ENV).ok().as_deref())
+            .into_iter()
+            .map(|key| (key, None))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let _ = ACTIVE.set(Active { profile, previous });
 }
 
 /// The keys a parent app's profile set, from its `GSG_PROFILE_SET`.
@@ -631,7 +642,7 @@ pub fn switch(name: &str) -> Result<std::process::Child, String> {
             "The {name} profile uses this same data folder, so there is nothing to switch to."
         ));
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::app_exe().ok_or("this app's executable is unknown")?;
     let mut command = std::process::Command::new(live_exe(exe));
     command.arg(FLAG).arg(name);
     for (key, value) in ACTIVE.get().map(|a| a.previous.as_slice()).unwrap_or(&[]) {

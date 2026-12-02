@@ -121,6 +121,27 @@ pub fn claim(request: &OpenRequest) -> Role {
     }
 }
 
+/// zanagsu: the data folder's launch lock (`instance.lock`), held around
+/// forward-or-listen so two launches at once never both become the primary;
+/// None when there is no data folder or it can't be locked (never block a
+/// launch over the guard itself).
+pub fn launch_lock() -> Option<std::fs::File> {
+    lock_in(&crate::shared::data_dir::app()?)
+}
+
+/// The lock file in `dir`, locked (waits for the other launch's claim).
+fn lock_in(dir: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("instance.lock"))
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
 /// zanagsu: hand `request` to this profile's running app, never becoming
 /// the primary (the daily launch, before it execs the hot base).
 #[cfg_attr(feature = "hot", allow(dead_code))]

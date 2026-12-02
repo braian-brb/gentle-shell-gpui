@@ -75,7 +75,9 @@ export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HO
 export HOME="$tmp/home" SHELL="$tmp/shenv" XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
     GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" GENTLE_SHELL_GPUI_WAYLAND=1
 dist=$repo/target/dist/gentle-shell-gpui
-"$dist" --profile zanagsu >"$tmp/base.log" 2>&1 &
+# The launch's URL and prompt: the first mount uses them, a relaunch for a
+# new base (below) must not again.
+"$dist" --profile zanagsu --open-url "http://127.0.0.1:9/launch-url" --prompt "e2e launch prompt" >"$tmp/base.log" 2>&1 &
 base=$!
 pids="$pids $base"
 n=0
@@ -132,6 +134,12 @@ requests() {
 }
 requests first
 
+echo "== --profile before the command"
+"$dist" --profile zanagsu workspace current --json >"$tmp/current-profile.json" || fail "--profile X workspace current"
+jq -e . "$tmp/current-profile.json" >/dev/null || fail "--profile X workspace current printed no JSON: $(cat "$tmp/current-profile.json")"
+"$dist" --profile=zanagsu workspace current --json | jq -e . >/dev/null || fail "--profile=X workspace current printed no JSON"
+echo "PASS: --profile zanagsu workspace current --json -> $(head -c 120 "$tmp/current-profile.json")"
+
 for i in 2 3; do
     echo "== reload (mark: hot-daily d$i)"
     GENTLE_HOT_MARK="hot-daily d$i" sh "$here/zanagsu/hot-app.sh" app || fail "rebuild d$i"
@@ -144,6 +152,25 @@ for i in 2 3; do
     sleep 1
     requests "reload$i"
 done
+echo "== relaunch for a new base (HOT_BASE_SALT, mark: hot-daily salt)"
+launch_tabs=$(grep -o "launch-url" "$tmp/tabs-reload3.json" | wc -l)
+HOT_BASE_SALT="e2e-$$" GENTLE_HOT_MARK="hot-daily salt" sh "$here/zanagsu/hot-app.sh" || fail "rebuild with salt"
+for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do
+    cp "$dev/$f" "$live/.$f.new"
+    mv -f "$live/.$f.new" "$live/$f"
+done
+n=0
+until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily salt" ]; do
+    n=$((n + 1)); [ $n -gt 1200 ] && fail "no relaunched window titled 'hot-daily salt' in 120 s: $(win)"
+    sleep 0.1
+done
+grep -q 'hot-app-base: .*relaunching: exec' "$tmp/base.log" || fail "no relaunch line in the log"
+grep -q 'relaunched for a new hot base; restoring the last workspace' "$tmp/base.log" || fail "the relaunch reused the launch's arguments"
+sleep 1
+requests relaunch
+after_tabs=$(grep -o "launch-url" "$tmp/tabs-relaunch.json" | wc -l)
+[ "$after_tabs" -le "$launch_tabs" ] || fail "the relaunch opened --open-url again ($launch_tabs -> $after_tabs tabs)"
+echo "PASS: relaunch kept pid $base, did not repeat --open-url/--prompt (launch-url tabs $launch_tabs -> $after_tabs)"
 ! grep -n "panicked" "$tmp/base.log" || fail "panic in the log"
 
 echo "== close the window"

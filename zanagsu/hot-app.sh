@@ -81,14 +81,20 @@ app() {
 case "${1:-}" in
 app) app ;;
 install)
-    # Each file under a temp name, then renamed: a running base keeps its
-    # mapped copies. The app last: it is the file the desktop watches.
+    # The new set goes into a copy beside live, swapped in with one atomic
+    # exchange (renameat2): a failed copy leaves live whole, never a mix of
+    # builds. A running base keeps its mapped copies; it sees the new app's
+    # mtime on its next look.
     [ "${HOT_DAILY:-}" = 1 ] || { echo "hot-app.sh: install is for HOT_DAILY=1" >&2; exit 2; }
     mkdir -p "$live"
+    next="$live.next"
+    rm -rf "$next"
+    cp -a "$live" "$next" || { rm -rf "$next"; exit 1; }
     for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do
-        cp "$out/$f" "$live/.$f.new"
-        mv -f "$live/.$f.new" "$live/$f"
+        cp "$out/$f" "$next/.$f.new" && mv -f "$next/.$f.new" "$next/$f" || { rm -rf "$next"; exit 1; }
     done
+    mv --exchange -T "$next" "$live" || { rm -rf "$next"; exit 1; }
+    rm -rf "$next"
     ;;
 run)
     # Arguments go to the base (the daily desktop passes --profile zanagsu).

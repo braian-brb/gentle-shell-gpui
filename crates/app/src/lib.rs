@@ -45,7 +45,19 @@ pub fn main() {
     shared::diagnostics::mark_launch();
     // `gentle-device …`, `gentle-browser …` and `gentle-screen …` (the
     // agents' commands) and `--diagnostics-report` run here and exit.
-    let mut args = std::env::args().skip(1);
+    // `--profile X` / `--profile=X` before the command picks the profile
+    // (`app_profile::apply` reads it anywhere), never the command.
+    let mut args = std::env::args().skip(1).peekable();
+    while let Some(arg) = args.peek() {
+        if arg == features::app_profile::FLAG {
+            args.next();
+            args.next();
+        } else if arg.starts_with("--profile=") {
+            args.next();
+        } else {
+            break;
+        }
+    }
     match args.next().as_deref() {
         Some("workspace") => std::process::exit(workspace_cli::run(args.collect())),
         Some("--device") => std::process::exit(features::devices::cli::run(args.collect())),
@@ -102,7 +114,13 @@ pub fn main() {
     }
     #[cfg(not(all(target_os = "linux", not(feature = "hot"))))]
     let _ = hot_off;
-    let requests = match instance::claim(&request) {
+    // zanagsu: forward-or-listen under the data folder's launch lock, as the
+    // hot base does around its mount's claim: two launches at once never
+    // both become the primary.
+    let lock = instance::launch_lock();
+    let claimed = instance::claim(&request);
+    drop(lock);
+    let requests = match claimed {
         instance::Role::Forwarded => {
             if shared::diagnostics::requested_at_launch() {
                 eprintln!(
@@ -172,13 +190,32 @@ pub(crate) fn hot_main(first: bool) {
         return;
     }
     let cli = cli::parse_cli();
-    let request = instance::OpenRequest {
-        folder: cli::requested_folder(&cli),
-        prompt: cli.prompt.clone(),
-        url: cli.url.clone(),
-        device: None,
+    // A relaunch for a new base (the base's exec, same args) restores the
+    // last workspace: the launch's folder, prompt and URL were already used.
+    let relaunch = gentle_keep::process::get::<bool>("hot-relaunch").unwrap_or(false);
+    if relaunch {
+        eprintln!("gentle-shell-gpui: relaunched for a new hot base; restoring the last workspace");
+    }
+    let request = if relaunch {
+        instance::OpenRequest { folder: None, prompt: None, url: None, device: None }
+    } else {
+        instance::OpenRequest {
+            folder: cli::requested_folder(&cli),
+            prompt: cli.prompt.clone(),
+            url: cli.url.clone(),
+            device: None,
+        }
     };
-    match instance::claim_raw(&request) {
+    let claimed = instance::claim_raw(&request);
+    // The launch lock the daily base took before loading this build.
+    // (std types only: the same in the base and every build.)
+    type Held = std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>>;
+    if let Some(lock) = gentle_keep::process::get::<Held>("hot-launch-lock")
+        && let Ok(mut file) = lock.lock()
+    {
+        file.take();
+    }
+    match claimed {
         instance::RawRole::Forwarded => std::process::exit(0),
         // The listener thread (code of this first build, never unloaded)
         // feeds this channel; every build's mount reads it.

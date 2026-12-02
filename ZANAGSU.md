@@ -484,7 +484,8 @@ may be using.
    target dir (`HOT_DAILY=1 sh zanagsu/hot-app.sh`: `target/hot-daily`,
    profile `hot`, cdylib, lld), then `target/dist`; only when both built it
    installs base, `libhot_deps.so` and app into `target/hot-daily/live`
-   (`hot-app.sh install`, temp name + rename, the app last), the only dir
+   (`hot-app.sh install`: a copy beside it, swapped in with one
+   `mv --exchange`, so a failed install never leaves a mix), the only dir
    the daily desktop runs from and watches. Dev builds and the e2e use
    `target/hot` and never write it. `target/dist/gentle-shell-gpui` in
    profile zanagsu (the launcher in `~/.local/bin`, and the close/open
@@ -511,7 +512,25 @@ may be using.
    `main` drops the variable). Tests: `zanagsu/e2e-hot-app.sh` (reloads,
    focus with a second window) and `zanagsu/e2e-hot-daily.sh` (the daily
    chain on a copy of the layout: requests before and after reloads, shims,
-   a terminal's environment, closing the window).
+   a terminal's environment, `--profile X workspace …`, a relaunch for a
+   new base, closing the window).
+   Launch details: `main` skips `--profile X` / `--profile=X` before the
+   command (`workspace`, `--device`, …). Two launches at once: forward or
+   listen happens under `instance.lock` in the data dir (`main` around
+   `claim`; the daily base takes it before loading the app and the first
+   mount releases it after `claim_raw`), so the second forwards. A relaunch
+   for a new base execs with the same args plus `GSG_HOT_RELAUNCH=1`: the
+   first mount restores the last workspace and does not repeat the folder,
+   `--prompt` or `--open-url`; if that exec fails the same build mounts
+   again (as a reload) and keeps taking requests. In the daily desktop
+   `adopt` rebuilds the user's environment from `GSG_PROFILE_SET` (those
+   keys as unset), so switching profile works, and the profile switch and
+   palette's Install `gsd` run `target/dist` (`crate::app_exe`), never the
+   base. A dev base refuses a `GENTLE_SHELL_GPUI_DATA_DIR` that
+   `GSG_PROFILE_SET` lists (inherited from a daily terminal).
+   Accepted: a browser request waiting for a page while a reload swaps the
+   build gets "closed"; connections queued while the base relaunches (exec)
+   are cut and their command fails.
 
 Upstream's lists get the hooks at their end (the action chain in
 `render.rs`, `PaletteAction`'s variants and their arms in `overlays.rs`), so
