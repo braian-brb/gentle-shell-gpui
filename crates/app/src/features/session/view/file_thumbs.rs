@@ -182,7 +182,7 @@ pub(super) fn open_on_click(
 mod tests {
     use super::*;
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn file_kind_by_extension() {
         assert_eq!(FileKind::of(Path::new("/a/Clip 1.MP4")), FileKind::Video);
         assert_eq!(FileKind::of(Path::new("doc.pdf")), FileKind::Pdf);
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(FileKind::of(Path::new("notes")), FileKind::Other);
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn resolve_relative_and_home_paths() {
         let cwd = Path::new("/work");
         assert_eq!(

@@ -4152,6 +4152,7 @@ mod tests {
                         None,
                         &Default::default(),
                         None,
+                        std::path::Path::new("/"),
                     ))
             }
         }
@@ -4261,6 +4262,7 @@ mod tests {
                         None,
                         &Default::default(),
                         None,
+                        std::path::Path::new("/"),
                     )))
             }
         }
@@ -4319,6 +4321,7 @@ mod tests {
                         None,
                         &Default::default(),
                         None,
+                        std::path::Path::new("/"),
                     ))
             }
         }
@@ -4602,6 +4605,7 @@ mod tests {
                     Some((self.0, gpui_kit::div().id("skill-toggle").child("docs"))),
                     &Default::default(),
                     None,
+                        std::path::Path::new("/"),
                 ))
             }
         }
