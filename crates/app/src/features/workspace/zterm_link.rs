@@ -710,6 +710,173 @@ impl Workspace {
         self.zterm_show_space(spaces[to], window, cx);
     }
 
+    /// zanagsu: the host pane desktop pane `id` shows (follows or is attached to).
+    fn zterm_number_of(&self, id: crate::shared::pane::PaneId) -> Option<u64> {
+        self.zterm_link
+            .panes
+            .iter()
+            .chain(self.zterm_link.terminals.iter())
+            .find(|(_, pane)| **pane == id)
+            .map(|(number, _)| *number)
+    }
+
+    /// zanagsu: the space after `space` in rail order (the one before when it
+    /// is the last), to show once `space` closes, like zterm.
+    fn zterm_neighbor_space(&self, space: u64) -> Option<u64> {
+        let spaces: Vec<u64> = self.zterm_link.groups().iter().map(|g| g.0).collect();
+        let at = spaces.iter().position(|s| *s == space)?;
+        spaces
+            .get(at + 1)
+            .or_else(|| at.checked_sub(1).and_then(|i| spaces.get(i)))
+            .copied()
+    }
+
+    /// zanagsu: after closing something of `space`: show it again while it
+    /// has panes, else `fallback` (its neighbor), so focus lands on a pane
+    /// the rail marks instead of whichever desktop tab was left.
+    fn zterm_show_after_close(
+        &mut self,
+        space: u64,
+        fallback: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let still = self.zterm_link.rows().iter().any(|row| row.space == space);
+        if let Some(to) = if still { Some(space) } else { fallback } {
+            self.zterm_show_space(to, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// zanagsu: Alt+W / Alt+Q / Alt+Shift+X with the sidebar mirroring zterm:
+    /// close the shown space in the host (every pane of it) and show the next
+    /// one. `false` when not mirroring (the desktop's own workspace then).
+    pub(super) fn zterm_close_space(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.zterm_mirror() {
+            return false;
+        }
+        let Some(space) = self.zterm_link.current_space() else {
+            return true;
+        };
+        let next = self.zterm_neighbor_space(space);
+        let panes: Vec<u64> = self
+            .zterm_link
+            .rows()
+            .iter()
+            .filter(|row| row.space == space)
+            .map(|row| row.id)
+            .collect();
+        for pane in panes {
+            self.zterm_close(pane, window, cx);
+        }
+        self.zterm_show_after_close(space, next, window, cx);
+        true
+    }
+
+    /// zanagsu: Alt+Shift+W (and the desktop's close-tab) on a tab that shows
+    /// a host pane: close that pane's tab in the host. `false` otherwise.
+    pub(super) fn zterm_close_shown_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(row) = self.zterm_focused_row() else {
+            return false;
+        };
+        let next = self.zterm_neighbor_space(row.space);
+        self.zterm_close_tab(row.space, row.tab, window, cx);
+        self.zterm_show_after_close(row.space, next, window, cx);
+        true
+    }
+
+    /// zanagsu: Alt+X (and the desktop's close-pane) on a host pane: close it
+    /// in the host. `false` otherwise.
+    pub(super) fn zterm_close_focused(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(row) = self.zterm_focused_row() else {
+            return false;
+        };
+        let next = self.zterm_neighbor_space(row.space);
+        self.zterm_close(row.id, window, cx);
+        self.zterm_show_after_close(row.space, next, window, cx);
+        true
+    }
+
+    /// zanagsu: the host's row of the focused desktop pane, when mirroring.
+    fn zterm_focused_row(&self) -> Option<PaneInfo> {
+        if !self.zterm_mirror() {
+            return None;
+        }
+        let number = self.zterm_number_of(self.focused_pane()?)?;
+        self.zterm_link
+            .rows()
+            .iter()
+            .find(|row| row.id == number)
+            .cloned()
+    }
+
+    /// zanagsu: Alt+1..9 with the sidebar mirroring zterm: tab `index` of the
+    /// shown space, like zterm's strip. `false` when not mirroring.
+    pub(super) fn zterm_goto_tab(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.zterm_mirror() {
+            return false;
+        }
+        let Some(space) = self.zterm_link.current_space() else {
+            return true;
+        };
+        let row = self
+            .zterm_link
+            .space_tabs(space, None)
+            .get(index)
+            .map(|tab| tab.row.clone());
+        if let Some(row) = row {
+            self.open_zterm_pane(&row, window, cx);
+            cx.notify();
+        }
+        true
+    }
+
+    /// zanagsu: Alt+F / Alt+S with the sidebar mirroring zterm: the next
+    /// (`1`) or previous (`-1`) tab of the shown space, wrapping around.
+    pub(super) fn zterm_step_tab(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.zterm_mirror() {
+            return false;
+        }
+        let Some(space) = self.zterm_link.current_space() else {
+            return true;
+        };
+        let shown = self.zterm_shown_tab(space);
+        let tabs: Vec<u64> = self
+            .zterm_link
+            .space_tabs(space, None)
+            .iter()
+            .map(|t| t.tab)
+            .collect();
+        if tabs.is_empty() {
+            return true;
+        }
+        let at = tabs.iter().position(|t| Some(*t) == shown).unwrap_or(0);
+        let to = (at as isize + step).rem_euclid(tabs.len() as isize) as usize;
+        self.zterm_goto_tab(to, window, cx)
+    }
+
     /// Space `space` marked current and its pane opened here.
     fn zterm_show_space(&mut self, space: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.zterm_link.select_space(space);

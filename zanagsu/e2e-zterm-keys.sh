@@ -1,0 +1,162 @@
+#!/bin/sh
+# zanagsu: zterm's Alt keys in the desktop with the sidebar mirroring zterm,
+# tested for real: a headless sway (its own XDG_RUNTIME_DIR, Hyprland never
+# sees it), a zterm session `e2e` of its own and the desktop pointed at it.
+# Keys go in with wtype; zterm's own CLI (`ls`, `read`) says what closed and
+# where the typing landed (focus on a zterm pane, not on a stray desktop tab).
+#
+#   zanagsu/e2e-zterm-keys.sh                 (target/debug/gentle-shell-gpui)
+#   GS_BIN=target/dist/gentle-shell-gpui zanagsu/e2e-zterm-keys.sh
+#   ZTERM_BIN=/path/zterm  KEEP=1 (keeps the tmp dir with the shots)
+#
+# Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 when it passes.
+set -eu
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+GS=${GS_BIN:-$here/target/debug/gentle-shell-gpui}
+ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-e2e.XXXXXX")
+S=e2e
+
+# Nothing may point at the live session: Hyprland, zterm, the user's config.
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK \
+    ZTERM_SESSION ZTERM_PANE ZTERM_AGENT_ID ZTERM_AGENT_PID
+export XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" \
+    XDG_CONFIG_HOME="$tmp/config" ZTERM_STATE_DIR="$tmp/agents" \
+    ZTERM_CONFIG="$tmp/config/zterm/config.toml" ZTERM_BIN="$ZTERM" \
+    GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" SHELL=/bin/sh
+mkdir -p "$XDG_RUNTIME_DIR/zterm" "$ZTERM_STATE_DIR" "$tmp/config/zterm" \
+    "$tmp/config/gentle-shell-gpui" "$tmp/data" "$tmp/shots" "$tmp/w1" "$tmp/w2" "$tmp/w3"
+chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
+: >"$ZTERM_CONFIG"
+# Past the welcome screen, straight to the workspace.
+echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
+cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOF
+{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" } } } }
+EOF
+
+pids=""
+cleanup() {
+    "$ZTERM" --kill-session "$S" >/dev/null 2>&1 || true
+    for p in $pids; do kill "$p" 2>/dev/null || true; done
+    if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
+}
+trap cleanup EXIT
+fail() {
+    echo "FAIL: $*"
+    shot fail
+    echo "--- zterm ls"; z ls || true
+    tail -n 30 "$tmp/gs.log" 2>/dev/null | sed 's/^/gs| /'
+    KEEP=1
+    exit 1
+}
+z() { "$ZTERM" "$@" --session "$S"; }
+spaces() { z ls 2>/dev/null | jq -s '[.[].space] | unique | length'; }
+tabs_of() { z ls | jq -s --argjson s "$1" '[.[] | select(.space == $s) | .tab] | unique | length'; }
+# Wait up to 6 s for `$2` to print `$1`.
+until_is() {
+    want=$1; shift; n=0
+    while [ "$("$@")" != "$want" ]; do
+        n=$((n + 1)); [ $n -gt 60 ] && return 1
+        sleep 0.1
+    done
+}
+shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
+# Each wtype call is a new virtual keyboard with its own keymap and the
+# app drops the first event that comes with it: a pause before the keys.
+key() { wtype -s 300 "$@"; sleep 0.4; }
+# Type a marker in whatever has focus and say which zterm pane got it.
+typed_in() {
+    wtype -s 300 "echo $1" -k Return; sleep 0.8
+    for p in $(z ls | jq -r .pane); do
+        z read "$p" 2>/dev/null | grep -q "^$1\$" && { echo "$p"; return; }
+    done
+    echo none
+}
+
+echo "== up: zterm $S, headless sway, desktop ($GS)"
+"$ZTERM" --server --session "$S" --cwd "$tmp/w1" 2>>"$tmp/zterm.log" &
+pids="$pids $!"
+until_is 1 spaces || fail "zterm server did not start"
+z space new --cwd "$tmp/w2" --name dos >/dev/null
+z space new --cwd "$tmp/w3" --name tres >/dev/null
+until_is 3 spaces || fail "zterm did not make 3 spaces"
+
+printf 'output HEADLESS-1 resolution 1400x900\ndefault_border none\n' >"$tmp/sway.conf"
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 &
+pids="$pids $!"
+n=0
+while ! ls "$XDG_RUNTIME_DIR"/wayland-* >/dev/null 2>&1; do
+    n=$((n + 1)); [ $n -gt 50 ] && { cat "$tmp/sway.log"; fail "sway did not start"; }
+    sleep 0.1
+done
+WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
+export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
+
+windows() { swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length'; }
+(cd "$tmp/w1" && exec "$GS") >"$tmp/gs.log" 2>&1 &
+pids="$pids $!"
+n=0
+while [ "$(windows)" = 0 ]; do
+    n=$((n + 1)); [ $n -gt 300 ] && fail "the desktop opened no window in 30 s"
+    sleep 0.1
+done
+sleep 3 # first read of the session, the rail drawn
+# A first launch opens the folder picker: closed, it would take the keys.
+key -k Escape
+# HOLD=N: keep it all up N seconds to drive by hand (source $tmp/env).
+if [ "${HOLD:-}" ]; then
+    env | grep -E "^(XDG_|WAYLAND_|SWAYSOCK|ZTERM_|GENTLE_)" | sed "s/^/export /" >"$tmp/env"
+    echo "holding ${HOLD}s: . $tmp/env"; sleep "$HOLD"
+fi
+shot 0-up
+
+# zterm numbers spaces by position (closing one renumbers the rest): checks
+# go by pane, the space of a pane is asked each time.
+alive() { z ls | jq -e --argjson p "$1" 'select(.pane == $p)' >/dev/null; }
+space_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .space'; }
+first_pane_of() { z ls | jq -s -r --arg n "$1" '[.[] | select(.space_name == $n)][0].pane'; }
+p1=$(first_pane_of w1); p2=$(first_pane_of dos); p3=$(first_pane_of tres)
+
+echo "== 1. Alt+U shows space 1, typing lands in its pane ($p1)"
+key -M alt u -m alt
+got=$(typed_in E2E-UNO)
+[ "$got" = "$p1" ] || fail "typed in pane $got, wanted space 1's pane $p1"
+shot 1-space1
+
+echo "== 2. Alt+W closes zterm's space 1, space 2 ($p2) shows and has focus"
+key -M alt w -m alt
+until_is 2 spaces || fail "Alt+W: zterm still has $(spaces) spaces"
+alive "$p1" && fail "Alt+W left pane $p1 open"
+alive "$p2" && alive "$p3" || fail "Alt+W closed another space"
+got=$(typed_in E2E-DOS)
+[ "$got" = "$p2" ] || fail "after Alt+W typed in pane $got, wanted space 2's pane $p2"
+sleep 1.5 # the desktop reads the renumbered spaces
+shot 2-alt-w
+
+echo "== 3. Alt+2 goes to zterm's tab 2 of the shown space, Alt+Shift+W closes it"
+s2=$(space_of "$p2")
+z tab new --space "$s2" --cwd "$tmp/w2" >/dev/null
+until_is 2 tabs_of "$s2" || fail "zterm did not add a tab"
+p2b=$(z ls | jq -r --argjson s "$s2" --argjson p "$p2" 'select(.space == $s and .pane != $p) | .pane' | head -n1)
+sleep 3.5
+key -M alt 2 -m alt
+got=$(typed_in E2E-TAB)
+[ "$got" = "$p2b" ] || fail "Alt+2 typed in pane $got, wanted tab 2's pane $p2b (shown space drifted?)"
+key -M alt -M shift w -m shift -m alt
+until_is 1 tabs_of "$s2" || fail "Alt+Shift+W: space 2 still has $(tabs_of "$s2") tabs"
+alive "$p2b" && fail "Alt+Shift+W left pane $p2b open"
+[ "$(spaces)" = 2 ] || fail "Alt+Shift+W closed a space"
+got=$(typed_in E2E-TRAS)
+[ "$got" = "$p2" ] || fail "after Alt+Shift+W typed in pane $got, wanted $p2"
+shot 3-alt-shift-w
+
+echo "== 4. Alt+Q closes space 2 too, space 3 ($p3) shows and has focus"
+key -M alt q -m alt
+until_is 1 spaces || fail "Alt+Q: zterm still has $(spaces) spaces"
+alive "$p2" && fail "Alt+Q left pane $p2 open"
+got=$(typed_in E2E-TRES)
+[ "$got" = "$p3" ] || fail "after Alt+Q typed in pane $got, wanted space 3's pane $p3"
+shot 4-alt-q
+
+echo "OK: Alt+U, Alt+W, Alt+2, Alt+Shift+W and Alt+Q act on zterm and keep focus on its pane"

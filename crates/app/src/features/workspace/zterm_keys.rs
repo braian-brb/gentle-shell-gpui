@@ -11,13 +11,13 @@
 //! | Alt+Shift+D / Alt+Shift+E | move the workspace down / up |
 //! | Alt+A | the other kind fills the tab (terminal ↔ agent), the other one hidden; only this workspace's panes, an agent in the shell's live folder (else a new one: `alt_a_agent`, zanagsu = Claude Code, Opus 5.5, medium) |
 //! | Alt+C, Ctrl+Shift+N | new workspace in the current folder, with a terminal |
-//! | Alt+W | delete the workspace (no prompt, like zterm) |
-//! | Alt+1..9 | tab 1..9 |
+//! | Alt+W, Alt+Q, Alt+Shift+X | delete the workspace (no prompt, like zterm); mirroring zterm: close zterm's shown space and show the next one |
+//! | Alt+1..9 | tab 1..9 (zterm's tabs of the shown space when mirroring; Alt+F/S too) |
 //! | Alt+F / Alt+S, Ctrl+PgDn / Ctrl+PgUp | next / previous tab |
 //! | Alt+Shift+F / Alt+Shift+S | move the tab right / left |
-//! | Alt+Shift+W | close the tab |
+//! | Alt+Shift+W | close the tab (a zterm pane's tab closes in zterm) |
 //! | Alt+V / Alt+Shift+V | split right / down |
-//! | Alt+X, Ctrl+Shift+X | close the pane |
+//! | Alt+X, Ctrl+Shift+X | close the pane (a zterm pane closes in zterm) |
 //! | Alt+Shift+L K / Alt+Shift+J I | next / previous pane |
 //! | Ctrl+Shift+B | sidebar |
 //! | Ctrl+Shift+P | palette |
@@ -99,6 +99,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-c", NewSpace, None),
         KeyBinding::new("ctrl-shift-n", NewSpace, None),
         KeyBinding::new("alt-w", CloseSpace, None),
+        KeyBinding::new("alt-q", CloseSpace, None),
+        KeyBinding::new("alt-shift-x", CloseSpace, None),
         KeyBinding::new("alt-f", NextTab, None),
         KeyBinding::new("alt-s", PrevTab, None),
         KeyBinding::new("ctrl-pagedown", NextTab, None),
@@ -153,9 +155,7 @@ impl Workspace {
         root.on_action(
             cx.listener(|this, _: &NextSpace, window, cx| this.step_space(1, window, cx)),
         )
-        .on_action(
-            cx.listener(|this, _: &PrevSpace, window, cx| this.step_space(-1, window, cx)),
-        )
+        .on_action(cx.listener(|this, _: &PrevSpace, window, cx| this.step_space(-1, window, cx)))
         .on_action(cx.listener(|this, _: &SwapAgentTerminal, window, cx| {
             this.swap_agent_terminal(window, cx)
         }))
@@ -187,6 +187,10 @@ impl Workspace {
             this.open_workspace_tab(index, PaneKind::Terminal, window, cx)
         }))
         .on_action(cx.listener(|this, _: &CloseSpace, window, cx| {
+            // Mirroring zterm: zterm's space closes, the next one shows.
+            if this.zterm_close_space(window, cx) {
+                return;
+            }
             let current = this.current;
             this.confirm_delete_workspace(current, window, cx)
         }))
@@ -236,6 +240,9 @@ impl Workspace {
 
     /// Tab `index` of the shown workspace, when it has one.
     fn goto_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.zterm_goto_tab(index, window, cx) {
+            return;
+        }
         if index < self.space().map_or(0, |s| s.tabs.len()) {
             self.activate(index, window, cx);
         }
@@ -402,7 +409,10 @@ impl Workspace {
                 let pane = self.panes.get(&id)?;
                 if direct_only
                     && pane.item.kind == PaneKind::Agent
-                    && !pane.session.as_ref().is_some_and(|s| s.read(cx).is_claude_direct())
+                    && !pane
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.read(cx).is_claude_direct())
                 {
                     return None;
                 }

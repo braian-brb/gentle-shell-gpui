@@ -42,7 +42,10 @@ pub fn chat_ready(pane: &PaneInfo) -> bool {
 /// Whether the pane runs Pi (gs is Pi inside Gentle Shell): its transcript is
 /// Pi's own session file, followed with `--follow-format pi`.
 pub fn runs_pi(pane: &PaneInfo) -> bool {
-    matches!(pane.agent.as_deref(), Some("pi" | "gs" | "gentle" | "gentle-shell"))
+    matches!(
+        pane.agent.as_deref(),
+        Some("pi" | "gs" | "gentle" | "gentle-shell")
+    )
 }
 
 /// The agent's glyph, like zterm's rail: each agent keeps its mark.
@@ -220,6 +223,23 @@ impl Link {
         loop {
             match rx.try_recv() {
                 Ok(Msg::Rows(rows)) => {
+                    // zanagsu: zterm numbers spaces by position, so closing
+                    // one renumbers the ones after it: the chosen space (and
+                    // the open ones) follow their panes, not their numbers.
+                    let follow = |space: u64, old: &[PaneInfo], new: &[PaneInfo]| {
+                        old.iter()
+                            .filter(|r| r.space == space)
+                            .find_map(|r| new.iter().find(|n| n.id == r.id))
+                            .map_or(space, |n| n.space)
+                    };
+                    if let Some(space) = self.selected {
+                        self.selected = Some(follow(space, &self.rows, &rows));
+                    }
+                    self.open = self
+                        .open
+                        .iter()
+                        .map(|space| follow(*space, &self.rows, &rows))
+                        .collect();
                     self.rows = rows;
                     self.error = None;
                     if !self.seeded
@@ -398,8 +418,11 @@ impl Link {
         });
     }
 
-    /// Close pane `pane` in the host, off the UI thread.
-    pub fn close(&self, pane: u64) {
+    /// Close pane `pane` in the host, off the UI thread. zanagsu: its row
+    /// goes now, so what runs next (the space to show, the tab strip) does not
+    /// see it until the next read.
+    pub fn close(&mut self, pane: u64) {
+        self.rows.retain(|row| row.id != pane);
         let Some(host) = self.host.clone() else {
             return;
         };

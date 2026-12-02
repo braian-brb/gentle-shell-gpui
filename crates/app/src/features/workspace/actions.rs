@@ -84,6 +84,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // zanagsu: a tab showing a zterm pane closes it in zterm.
+        if self.zterm_close_shown_tab(window, cx) {
+            return;
+        }
         let Some(active) = self.space().map(|space| space.active) else {
             return;
         };
@@ -205,12 +209,20 @@ impl Workspace {
     }
 
     pub(super) fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        // zanagsu: zterm's tabs when the sidebar mirrors it.
+        if self.zterm_step_tab(1, window, cx) {
+            return;
+        }
         let Some(space) = self.space() else { return };
         let next = (space.active + 1) % space.tabs.len().max(1);
         self.activate(next, window, cx);
     }
 
     pub(super) fn on_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        // zanagsu: zterm's tabs when the sidebar mirrors it.
+        if self.zterm_step_tab(-1, window, cx) {
+            return;
+        }
         let Some(space) = self.space() else { return };
         let len = space.tabs.len().max(1);
         let prev = (space.active + len - 1) % len;
@@ -306,6 +318,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // zanagsu: a zterm pane closes in zterm.
+        if self.zterm_close_focused(window, cx) {
+            return;
+        }
         if let Some(pane) = self.focused_pane() {
             self.close_pane(pane, window, cx);
         }
