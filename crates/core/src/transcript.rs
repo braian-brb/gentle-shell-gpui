@@ -512,10 +512,18 @@ impl Transcript {
                 results.insert(str_field(message, "toolCallId"), message);
             }
         }
-        for message in messages {
+        // zanagsu: a call with no result in the conversation's last message
+        // is still running (a tab opened while Claude Code waits on a
+        // question or a tool), not failed; its live end or the turn's end
+        // settles it.
+        let last = messages
+            .iter()
+            .rposition(|m| matches!(m["role"].as_str(), Some("user" | "assistant")));
+        for (index, message) in messages.iter().enumerate() {
             match message["role"].as_str() {
                 Some("user") => self.message_start(message),
                 Some("assistant") => {
+                    let trailing = Some(index) == last;
                     self.message_start(message);
                     self.message_end(message);
                     for block in message["content"].as_array().into_iter().flatten() {
@@ -529,6 +537,10 @@ impl Transcript {
                             name: str_field(block, "name"),
                             args: block["arguments"].clone(),
                             status: match result {
+                                None if trailing => {
+                                    self.running_tools += 1;
+                                    ToolStatus::Running
+                                }
                                 None => ToolStatus::Failed,
                                 Some(_) if failed => ToolStatus::Failed,
                                 Some(_) => ToolStatus::Done,
@@ -1074,6 +1086,30 @@ mod tests {
             panic!()
         };
         assert_eq!(error.as_deref(), Some("No API key"));
+    }
+
+    /// zanagsu: a tab opened while Claude Code waits on an `AskUserQuestion`
+    /// showed it as Failed: a call with no result is failed only when a later
+    /// message says the turn moved on.
+    #[test]
+    fn history_leaves_a_trailing_call_running() {
+        let mut t = Transcript::default();
+        t.load_messages(&[
+            json!({"role":"user","content":"go"}),
+            json!({"role":"assistant","content":[{"type":"toolCall","id":"old","name":"bash","arguments":{}}]}),
+            json!({"role":"user","content":"[Request interrupted by user]"}),
+            json!({"role":"assistant","content":[{"type":"toolCall","id":"ask","name":"AskUserQuestion","arguments":{}}]}),
+        ]);
+        let status = |t: &Transcript, id: &str| {
+            t.items.iter().find_map(|item| match item {
+                Item::Tool { call_id, status, .. } if call_id == id => Some(*status),
+                _ => None,
+            })
+        };
+        assert_eq!(status(&t, "old"), Some(ToolStatus::Failed));
+        assert_eq!(status(&t, "ask"), Some(ToolStatus::Running));
+        t.apply(&json!({"type":"tool_execution_end","toolCallId":"ask","toolName":"AskUserQuestion","isError":false,"result":{"content":[{"type":"text","text":"answered"}]}}));
+        assert_eq!(status(&t, "ask"), Some(ToolStatus::Done));
     }
 
     #[test]

@@ -776,7 +776,17 @@ impl Follow {
             }
             Some("ask") => {
                 self.busy = true;
-                if let Some(ask) = event.ask.clone() {
+                // zanagsu: the host reads its ask off the screen and may
+                // send none (Claude Code's tabbed question dialog); the
+                // transcript's pending `AskUserQuestion` is enough to ask.
+                let ask = event.ask.clone().or_else(|| {
+                    self.transcript.as_deref().and_then(pending_question).map(|_| Ask {
+                        kind: "question".to_string(),
+                        tool: questions::TOOL.to_string(),
+                        ..Ask::default()
+                    })
+                });
+                if let Some(ask) = ask {
                     self.show_ask(ask, out)?;
                 }
             }
@@ -2705,6 +2715,22 @@ mod tests {
         let mut out = Vec::new();
         follow.on_event(&ask, &mut out).unwrap();
         assert!(out.is_empty());
+    }
+
+    /// zanagsu: zterm read no ask off the screen of Claude Code's tabbed
+    /// question dialog (its initial state said only `ask`): the tab showed
+    /// "Working…" with no dialog. The transcript's pending call asks.
+    #[test]
+    fn an_ask_state_with_no_ask_still_asks_the_pending_question() {
+        let transcript =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/ask-user-question.jsonl");
+        let (mut follow, _calls) = follow(FakeHost::watch(&transcript));
+        let mut out = Vec::new();
+        let ask = pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"ask","initial":true}"#).unwrap();
+        follow.on_event(&ask, &mut out).unwrap();
+        let first = events_from(&out).pop().unwrap();
+        assert_eq!(first["method"], "select");
+        assert_eq!(first["title"], "(1/2) Database: Which database should the service use?");
     }
 
     #[test]
