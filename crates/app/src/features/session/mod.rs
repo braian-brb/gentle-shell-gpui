@@ -166,6 +166,10 @@ pub struct SessionView {
     cwd: PathBuf,
     /// zanagsu: a clone of the backend.s events, parked with it on a hot reload.
     kept_rx: Option<async_channel::Receiver<pi_rpc::Incoming>>,
+    /// zanagsu: what the composer held when a hot reload released this view
+    /// (pastes expanded), parked with the backend: the new build's view of
+    /// the conversation puts it back.
+    parked_draft: String,
     backend: state::Backend,
     /// Gentle Desktop's RPC channel on this backend (see [`state::desktop`]).
     desktop: state::desktop::Desktop,
@@ -379,6 +383,12 @@ impl SessionView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Search prompts…"));
         // GPUI keeps decoded images until told to drop them.
         cx.on_release(|this, cx| {
+            // zanagsu: read here, where the composer still answers (Drop
+            // has no App); Drop parks it with the backend.
+            if gentle_keep::reloading() {
+                let typed = this.composer.read(cx).value().to_string();
+                this.parked_draft = attachments::expand(&typed, &this.pasted);
+            }
             this.image_cache.release_all(cx);
             for attachment in this.attachments.drain(..) {
                 attachment.image.remove_asset(cx);
@@ -560,6 +570,7 @@ impl SessionView {
             chrome: None,
             focus_handle: cx.focus_handle(),
             kept_rx: None,
+            parked_draft: String::new(),
             _io: Task::ready(()),
             _preload: Task::ready(()),
             _after_setup: Task::ready(()),
@@ -1166,8 +1177,16 @@ mod tests {
     }
 }
 
-/// zanagsu: what a hot reload parks for an agent tab: its backend and events.
-pub(super) type KeptAgent = (std::sync::Arc<pi_rpc::PiProcess>, async_channel::Receiver<pi_rpc::Incoming>);
+/// zanagsu: what a hot reload parks for an agent tab: its backend, its events
+/// and the composer's text (lost on every reload before: a long prompt being
+/// written in a Pi tab came back empty). A build with the older 2-tuple can't
+/// take this one: the change came with a new base, whose relaunch parks
+/// nothing.
+pub(super) type KeptAgent = (
+    std::sync::Arc<pi_rpc::PiProcess>,
+    async_channel::Receiver<pi_rpc::Incoming>,
+    String,
+);
 
 /// zanagsu: the parking key of the agent on conversation `path`.
 pub(crate) fn keep_key(path: &std::path::Path) -> String {
@@ -1210,7 +1229,8 @@ impl Drop for SessionView {
             && let (Some(path), state::BackendStatus::Ready(process), Some(rx)) =
                 (self.session_file(), &self.backend.status, self.kept_rx.take())
         {
-            gentle_keep::park_with(keep_key(&path), (process.clone(), rx) as KeptAgent, |(p, _): &KeptAgent| {
+            let draft = std::mem::take(&mut self.parked_draft);
+            gentle_keep::park_with(keep_key(&path), (process.clone(), rx, draft) as KeptAgent, |(p, _, _): &KeptAgent| {
                 p.shutdown(std::time::Duration::from_secs(3))
             });
         }
