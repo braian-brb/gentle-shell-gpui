@@ -2702,16 +2702,24 @@ fn carries_item(record: &Value) -> bool {
 /// zanagsu: `GSG_FOLLOW_TRACE=<file>` logs each event the bridge emits with
 /// a wall-clock stamp (ms since epoch), for e2e-live.sh to compare with the
 /// moment the pane showed the text.
+/// The file is opened once, on the first event (it was opened and closed on
+/// every one).
 fn trace_event(record: &Value) {
     use std::io::Write as _;
-    let Some(path) = std::env::var_os("GSG_FOLLOW_TRACE") else {
+    static TRACE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
+        std::sync::OnceLock::new();
+    let Some(file) = TRACE.get_or_init(|| {
+        let path = std::env::var_os("GSG_FOLLOW_TRACE")?;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()
+            .map(std::sync::Mutex::new)
+    }) else {
         return;
     };
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    else {
+    let Ok(mut file) = file.lock() else {
         return;
     };
     let ms = std::time::SystemTime::now()

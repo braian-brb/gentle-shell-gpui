@@ -20,6 +20,9 @@
 #                       Enter) is not measured here.
 #   4. open             start -> the `get_messages` answer for a transcript
 #                       of 5000 records (the bridge's half of opening a tab).
+#   5. Esc -> turn end  the app's `abort` -> `agent_end`, Claude Code taking
+#                       the Esc (its screen drops `esc to interrupt`).
+#                       Informative.
 #
 # Fails (exit 1) when the p95 of 1 or 2 is over LIMIT_MS (100), when the
 # median of 4 is over OPEN_LIMIT_MS (200), or when an event never comes.
@@ -72,12 +75,22 @@ fail() { echo "FAIL: $*"; red="$red x"; }
 # The stand-in Claude Code: draws the screen files and sets the agent state
 # the driver asks for through the fifo $1 ("SCREEN file" / "STATE s jsonl"),
 # and writes the record of each line typed into the pane (a user record, or a
-# queued prompt when $3/mode says `queue`), stamping each in $2.
+# queued prompt when $3/mode says `queue`), stamping each in $2. With $4 =
+# raw it reads keys instead, and an Esc redraws the screen file named in
+# $3/onesc (Claude Code stopping).
 cat >"$tmp/fakecc.sh" <<EOF
 #!/bin/sh
 fifo=\$1 log=\$2 dir=\$3
 mkfifo "\$fifo" 2>/dev/null
 exec 3<>"\$fifo"
+if [ "\${4:-}" = raw ]; then
+  ( stty -icanon -echo min 1
+    while c=\$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n'); [ -n "\$c" ]; do
+      [ "\$c" = 1b ] || continue
+      echo "\$(date +%s%3N) esc" >>"\$log"
+      [ -f "\$dir/onesc" ] && { printf '\033[H\033[2J'; cat "\$(cat "\$dir/onesc")"; }
+    done ) </dev/tty &
+else
 ( while IFS= read -r line; do
     t=\$(date +%s%3N); j=\$(cat "\$dir/jsonl")
     case \$(cat "\$dir/mode" 2>/dev/null) in
@@ -86,6 +99,7 @@ exec 3<>"\$fifo"
     esac
     echo "\$t typed \$line" >>"\$log"
   done ) </dev/tty &
+fi
 while read -r cmd a b <&3; do
   case \$cmd in
     SCREEN) t=\$(date +%s%3N); printf '\033[H\033[2J'; cat "\$a"; echo "\$t screen \$a" >>"\$log" ;;
@@ -99,13 +113,13 @@ EOF
 new_pane() {
     D=$tmp/$1; mkdir -p "$D/scr"; J=$D/t.jsonl; : >"$J"; F=$D/fifo
     echo "$J" >"$D/jsonl"
-    P=$(z tab new --space 1 --cwd "$tmp/w" --run "sh $tmp/fakecc.sh $F $D/pane.log $D" | jq -r .pane)
+    P=$(z tab new --space 1 --cwd "$tmp/w" --run "sh $tmp/fakecc.sh $F $D/pane.log $D ${2:-}" | jq -r .pane)
     n=0; until [ -p "$F" ]; do n=$((n + 1)); [ $n -gt 50 ] && { echo "FAIL: pane $P never ran the stand-in"; exit 1; }; sleep 0.05; done
 }
 cmd() { printf '%s\n' "$*" >"$F"; }
 # screen NAME <<text: Claude Code's header, the items, its rule and its box.
 screen() {
-    { echo " ✿ work  ~/w  rail"; echo; cat; echo; echo "─ ✿ working ───────────────────────────────────────────────"; echo; echo "› "; } >"$D/scr/$1"
+    { echo " ✿ work  ~/w  rail"; echo; cat; echo; echo "─ ✿ working ───────────────────────────────────────────────${RULE:-}"; echo; echo "› "; } >"$D/scr/$1"
     cmd SCREEN "$D/scr/$1"
 }
 uid=0
@@ -277,6 +291,29 @@ done
 z close "$P" >/dev/null 2>&1
 echo "4. open $OPEN_RECORDS records ($(($(wc -c <"$J") / 1024)) KB) -> get_messages: $(stats "$tmp/4.ms")"
 [ "$(p50 "$tmp/4.ms")" -le "$OPEN_LIMIT_MS" ] 2>/dev/null || fail "4: opening $OPEN_RECORDS records took $(p50 "$tmp/4.ms") ms (median) > $OPEN_LIMIT_MS ms"
+
+# --- 5. Esc -> turn end (informative) ------------------------------------
+new_pane esc raw
+screen idle </dev/null
+echo "$D/scr/idle" >"$D/onesc"
+u_prompt "hola"; cmd STATE working "$J"; sleep 0.3
+start_bridge; sleep 1
+missing=0
+for k in 1 2 3 4; do
+    cmd STATE working "$J"
+    printf '● ESC-%s la respuesta a medias\n' $k | RULE=" esc to interrupt ─" screen "w$k"
+    sleep 0.5
+    t=$(now); rpc "{\"id\":\"a$k\",\"type\":\"abort\"}"
+    n=0; until awk -v t="$t" '$1 >= t && index($0, "\"agent_end\"") { f = 1 } END { exit !f }' "$D/out.ts"; do
+        n=$((n + 1)); [ $n -gt 120 ] && break; sleep 0.05
+    done
+    at=$(awk -v t="$t" '$1 >= t && index($0, "\"agent_end\"") { print $1; exit }' "$D/out.ts")
+    if [ -n "$at" ]; then echo $((at - t)) >>"$tmp/5.ms"; else echo "  no agent_end after Esc $k"; missing=$((missing + 1)); fi
+    cmd STATE idle "$J"; sleep 0.3
+done
+stop_bridge
+echo "5. Esc -> turn end (informative): $(stats "$tmp/5.ms")"
+[ $missing = 0 ] || fail "5: $missing Esc never ended the turn"
 
 [ -z "$red" ] || { KEEP=1; exit 1; }
 echo "ok: latency"
