@@ -155,6 +155,11 @@ pub struct Link {
     /// zanagsu: one worker sends focus and renames to the host in order;
     /// of the focus requests waiting, only the latest goes.
     ops: Option<std::sync::mpsc::Sender<Op>>,
+    /// zanagsu: the last state the host's events gave each pane, and when:
+    /// a read of the panes can be older than the event (zterm's `ls` keeps a
+    /// copy for 250 ms, and the read may have started before the event), so
+    /// for [`STATE_HOLD`] the event's state wins over the read's.
+    event_states: HashMap<u64, (Option<String>, Instant)>,
     /// zanagsu: the hot-reload key of each terminal in `terminals` (its
     /// `TerminalView::keep_key`): a reload builds new pane ids, and the
     /// terminal is found again by this key.
@@ -190,6 +195,16 @@ enum Op {
 /// an agent typed in a shell pane says nothing until its own hook runs, and
 /// the tab must turn into its chat as it starts.
 const REREAD: Duration = Duration::from_millis(500);
+
+/// zanagsu: how long an agent state the host's events gave wins over the
+/// reads of the panes: longer than zterm's `ls` copy (250 ms) plus a read.
+const STATE_HOLD: Duration = Duration::from_millis(1500);
+
+/// zanagsu: an event's state as a row carries it: `gone` (its agent left)
+/// is no state at all, like a read without the agent.
+fn event_state(state: &str) -> Option<String> {
+    (state != "gone").then(|| state.to_string())
+}
 
 impl Link {
     /// zanagsu: a hot reload is dropping the workspace: what the person did
@@ -393,6 +408,16 @@ impl Link {
                         .map(|space| follow(*space, &self.rows, &rows))
                         .collect();
                     self.rows = rows;
+                    // A state an event gave since this read started is newer
+                    // than the read: kept, or the rail jumps back to the old
+                    // state until the next read (half a second).
+                    self.event_states
+                        .retain(|_, (_, at)| at.elapsed() < STATE_HOLD);
+                    for row in &mut self.rows {
+                        if let Some((state, _)) = self.event_states.get(&row.id) {
+                            row.state = state.clone();
+                        }
+                    }
                     self.error = None;
                     if !self.seeded
                         && let Some(first) = self.rows.first()
@@ -404,10 +429,13 @@ impl Link {
                     changed = true;
                 }
                 Ok(Msg::State(pane, state)) => {
+                    let state = event_state(&state);
+                    self.event_states
+                        .insert(pane, (state.clone(), Instant::now()));
                     if let Some(row) = self.rows.iter_mut().find(|r| r.id == pane)
-                        && row.state.as_deref() != Some(state.as_str())
+                        && row.state != state
                     {
-                        row.state = Some(state);
+                        row.state = state;
                         changed = true;
                     }
                 }
@@ -820,6 +848,32 @@ mod tests {
         let mut other = Link::default();
         other.unpark("otra");
         assert!(other.dismissed.is_empty() && other.selected.is_none());
+    }
+
+    /// #43: a read of the panes older than the host's event (zterm's `ls`
+    /// copy) does not take the state back; `gone` is no state.
+    #[test]
+    fn an_event_state_wins_over_an_older_read() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut link = Link {
+            rx: Some(rx),
+            ..Default::default()
+        };
+        let row = |state: &str| PaneInfo {
+            id: 1,
+            space: 1,
+            state: Some(state.to_string()),
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![row("idle")])).unwrap();
+        tx.send(Msg::State(1, "working".into())).unwrap();
+        tx.send(Msg::Rows(vec![row("idle")])).unwrap();
+        link.poll_once();
+        assert_eq!(link.rows()[0].state.as_deref(), Some("working"));
+        tx.send(Msg::State(1, "gone".into())).unwrap();
+        tx.send(Msg::Rows(vec![row("done")])).unwrap();
+        link.poll_once();
+        assert_eq!(link.rows()[0].state, None);
     }
 
     #[test]
