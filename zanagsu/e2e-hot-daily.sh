@@ -50,10 +50,12 @@ install_app() {
 
 echo "== build (dev dir target/hot, mark: hot-daily d1)"
 GENTLE_HOT_MARK="hot-daily d1" sh "$here/zanagsu/hot-app.sh" || fail "build"
-[ -x "$here/target/dist/gentle-shell-gpui" ] || fail "no target/dist/gentle-shell-gpui"
+# The tree's own launcher (gate.sh's GS_BIN: target/gate in the main checkout).
+gs=${GS_BIN:-$here/target/dist/gentle-shell-gpui}
+[ -x "$gs" ] || fail "no $gs"
 mkdir -p "$repo/zanagsu" "$repo/target/dist" "$live"
 cp "$here/zanagsu/hot-app.sh" "$repo/zanagsu/"
-cp "$here/target/dist/gentle-shell-gpui" "$repo/target/dist/"
+cp "$gs" "$repo/target/dist/gentle-shell-gpui"
 for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do cp "$dev/$f" "$live/$f"; done
 real_daily_before=$(ls -l --time-style=+%s.%N "$here/target/hot-daily/live" 2>/dev/null | md5sum)
 

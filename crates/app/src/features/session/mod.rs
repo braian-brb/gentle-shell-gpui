@@ -1200,7 +1200,13 @@ fn register_hot_busy(view: WeakEntity<SessionView>) {
 impl Drop for SessionView {
     fn drop(&mut self) {
         // zanagsu: a hot reload parks the live backend instead of ending it.
+        // Not a follow tab's bridge: the new build starts its own, which
+        // rereads the pane and its transcript (nothing is lost), so app and
+        // bridge are the same build. A parked one (follow of a Pi pane, the
+        // only follow with a session file) kept the old contract until the
+        // tab was reopened.
         if gentle_keep::reloading()
+            && self.follow.is_none()
             && let (Some(path), state::BackendStatus::Ready(process), Some(rx)) =
                 (self.session_file(), &self.backend.status, self.kept_rx.take())
         {
