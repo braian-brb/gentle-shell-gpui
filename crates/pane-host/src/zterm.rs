@@ -22,6 +22,9 @@ const CLEAR_ROUNDS: usize = 2;
 /// zanagsu: Claude Code's key for the end of the draft's line (`end` only
 /// goes to the end of the screen row a wrapped draft's cursor sits on).
 const END: &str = "ctrl+e";
+/// zanagsu: the longest piece of a line typed in one paste: Claude Code folds
+/// a paste of more than ~800 characters into a `[Pasted text #N]`.
+const PASTE_PIECE: usize = 600;
 
 pub struct ZtermHost {
     bin: String,
@@ -93,6 +96,40 @@ impl ZtermHost {
         let pane = pane.to_string();
         let screen = self.output(&["read", pane.as_str(), "--visible"])?;
         Ok(draft_from_screen(&screen))
+    }
+
+    /// zanagsu: the cursor to the end of a box holding `draft`. Claude Code's
+    /// `ctrl+e` is the end of the line (its `end`, of the screen row: with the
+    /// cursor on a wrapped draft's first row the tail landed mid-text) and
+    /// `right` there goes on to the next line; a `right` at the very end does
+    /// nothing. Never `down`: in a box recalled from the history it brings
+    /// the next entry.
+    fn to_end(&self, pane: u64, draft: &str) -> Result<()> {
+        let number = pane.to_string();
+        let mut args = vec!["keys", number.as_str(), "--delay", "0"];
+        for _ in 1..draft.split('\n').count() {
+            args.extend([END, "right"]);
+        }
+        args.push(END);
+        self.output(&args).map(|_| ())
+    }
+
+    /// zanagsu: `text` typed into the box, never submitted: each line pasted
+    /// in pieces Claude Code shows as text (it folds a paste of more than 3
+    /// lines or ~800 characters into a `[Pasted text #N]`), with its own key
+    /// for a new line between them.
+    fn type_text(&self, pane: u64, text: &str) -> Result<()> {
+        let number = pane.to_string();
+        for (ix, line) in text.split('\n').enumerate() {
+            if ix > 0 {
+                self.output(&["keys", number.as_str(), "shift+enter"])?;
+            }
+            let chars: Vec<char> = line.chars().collect();
+            for piece in chars.chunks(PASTE_PIECE) {
+                self.send(pane, &piece.iter().collect::<String>(), false)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -258,39 +295,30 @@ impl PaneHost for ZtermHost {
             ));
         }
         // Typed into the box, not submitted: no Enter ever comes from here.
-        if !text.is_empty() {
-            self.send(pane, text, false)?;
-        }
-        Ok(())
+        self.type_text(pane, text)
     }
 
     fn edit_draft(&self, pane: u64, from: &str, to: &str) -> Result<()> {
-        // A box that holds more than its first rows (wrapped or multi-line) or
-        // a long paste token gets the whole text again: the cursor may not sit
-        // at the end there.
-        let simple = !from.contains('\n') && !to.contains('\n');
-        if simple {
-            if let Some(tail) = to.strip_prefix(from) {
-                if tail.is_empty() {
-                    return Ok(());
-                }
-                // The cursor goes to the end first: the person may have left
-                // it mid-text in zterm. zanagsu: Claude Code's `ctrl+e`, the
-                // end of the line; its `end` is the end of the screen row, and
-                // with the cursor on a wrapped draft's first row the tail
-                // landed mid-text.
-                let number = pane.to_string();
-                self.output(&["keys", number.as_str(), END])?;
-                return self.send(pane, tail, false);
+        // Only the difference is typed: the end typed on, or erased, after the
+        // cursor goes to the end of the box (the person may have left it
+        // mid-text in zterm). zanagsu: a draft of several lines too: typed
+        // again whole on every pause, it flickered and, past 3 lines, Claude
+        // Code folded it into a `[Pasted text #N]` nobody could read or edit.
+        if let Some(tail) = to.strip_prefix(from) {
+            if tail.is_empty() {
+                return Ok(());
             }
-            if let Some(gone) = from.strip_prefix(to) {
-                let presses = gone.chars().count();
-                if presses <= 64 {
-                    let number = pane.to_string();
-                    let mut args = vec!["keys", number.as_str(), END];
-                    args.extend(std::iter::repeat_n("backspace", presses));
-                    return self.output(&args).map(|_| ());
-                }
+            self.to_end(pane, from)?;
+            return self.type_text(pane, tail);
+        }
+        if let Some(gone) = from.strip_prefix(to) {
+            let presses = gone.chars().count();
+            if presses <= 64 {
+                self.to_end(pane, from)?;
+                let number = pane.to_string();
+                let mut args = vec!["keys", number.as_str(), "--delay", "0"];
+                args.extend(std::iter::repeat_n("backspace", presses));
+                return self.output(&args).map(|_| ());
             }
         }
         self.set_draft(pane, to)
