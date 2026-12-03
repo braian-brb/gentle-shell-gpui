@@ -2537,7 +2537,8 @@ impl Stream {
             self.blocks.clear();
             self.index = 0;
             self.usage = usage(&message["usage"]);
-            let mut start = json!({"role": "assistant", "content": [], "usage": self.usage});
+            let mut start =
+                json!({"role": "assistant", "id": id, "content": [], "usage": self.usage});
             if replaces {
                 start["replacesKept"] = json!(true);
             }
@@ -2783,6 +2784,11 @@ impl Stream {
         // The app remembers it: the record that lands later replaces it.
         if kept {
             message["kept"] = json!(true);
+        }
+        // zanagsu: the end names its message, so the app never applies it to
+        // another one.
+        if let Some(id) = &self.ended {
+            message["id"] = json!(id);
         }
         vec![json!({"type": "message_end", "message": message})]
     }

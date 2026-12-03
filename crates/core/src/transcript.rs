@@ -224,6 +224,9 @@ pub struct Transcript {
     /// screen's text (`"kept": true`, the turn closed before its record): the
     /// record that lands later replaces it in place (`"replacesKept": true`).
     kept_item: Option<usize>,
+    /// zanagsu: the id the streaming message started with, when it had one:
+    /// a `message_end` naming another id is not this message's end.
+    streaming_id: Option<String>,
     pub running: bool,
     pub last_usage: Option<Usage>,
     /// Changes not yet taken by the view: see [`Transcript::take_dirty`].
@@ -246,6 +249,7 @@ impl Default for Transcript {
             streaming: None,
             live_item: None,
             kept_item: None,
+            streaming_id: None,
             running: false,
             last_usage: None,
             dirty: Some(Dirty {
@@ -639,6 +643,7 @@ impl Transcript {
         self.turn_ends.clear();
         self.open_turn = None;
         self.streaming = None;
+        self.streaming_id = None;
         self.kept_item = None;
         self.running_shells = 0;
         self.running_tools = 0;
@@ -784,6 +789,7 @@ impl Transcript {
             }
             Some("assistant") => {
                 self.close_stream();
+                self.streaming_id = message["id"].as_str().map(str::to_string);
                 // zanagsu: the record of a message already shown with the
                 // screen's text takes its place: a second item doubled the
                 // answer (the screen's copy, partial or wrapped, and the
@@ -860,9 +866,18 @@ impl Transcript {
         if message["role"] != "assistant" {
             return;
         }
+        // zanagsu: an end that names another message than the one streaming
+        // (both with ids) is not its end: applying it put one message's
+        // blocks on another.
+        if let (Some(open), Some(id)) = (self.streaming_id.as_deref(), message["id"].as_str())
+            && open != id
+        {
+            return;
+        }
         let Some(index) = self.streaming.take() else {
             return;
         };
+        self.streaming_id = None;
         if message["kept"] == true {
             self.kept_item = Some(index);
         }
@@ -1295,6 +1310,23 @@ mod tests {
 
         t.apply(&json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[],"usage":{"input":7,"output":12}}}));
         assert_eq!(t.last_usage.map(|u| (u.input, u.output)), Some((7, 12)));
+    }
+
+    #[test]
+    fn a_message_end_for_another_id_is_not_the_streaming_messages_end() {
+        let mut t = Transcript::default();
+        t.apply(&json!({"type":"message_start","message":{"role":"assistant","id":"m2","content":[]}}));
+        t.apply(&json!({"type":"message_end","message":{"role":"assistant","id":"m1","content":[{"type":"text","text":"old"}]}}));
+        let Item::Assistant { blocks, streaming, .. } = &t.items[0] else { panic!() };
+        assert!(*streaming && blocks.is_empty(), "another message's end applied");
+        t.apply(&json!({"type":"message_end","message":{"role":"assistant","id":"m2","content":[{"type":"text","text":"new"}]}}));
+        let Item::Assistant { blocks, streaming, .. } = &t.items[0] else { panic!() };
+        assert!(!*streaming && blocks.len() == 1);
+        // No id on either side: the streaming message, as before.
+        t.apply(&json!({"type":"message_start","message":{"role":"assistant","content":[]}}));
+        t.apply(&json!({"type":"message_end","message":{"role":"assistant","id":"m3","content":[{"type":"text","text":"x"}]}}));
+        let Item::Assistant { streaming, .. } = &t.items[1] else { panic!() };
+        assert!(!*streaming);
     }
 
     #[test]
