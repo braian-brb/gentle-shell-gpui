@@ -181,8 +181,8 @@ settled_after() {
 
 echo "== #27: a text, then a Write of 200 lines"
 # haiku a veces deja LISTO-27 como segundo párrafo de la misma respuesta (sin ●): vale
-# cualquier renglón que sea solo LISTO-27; el pedido ('LISTO-27'. con comillas) no entra.
-turn 27 "Primero escribí una sola línea 'ANTES-27: voy a crear el archivo'. Después usá la tool Write para crear big.txt con 200 líneas 'linea <n>' (n de 1 a 200). Al terminar respondé solo 'LISTO-27'." '^(● |  )LISTO-27 *$'
+# cualquier renglón que empiece con LISTO-27 (la barra de scroll cierra la fila); el pedido ('LISTO-27'. con comillas) no entra.
+turn 27 "Primero escribí una sola línea 'ANTES-27: voy a crear el archivo'. Después usá la tool Write para crear big.txt con 200 líneas 'linea <n>' (n de 1 a 200). Al terminar respondé solo 'LISTO-27'." '^(● |  )LISTO-27( |$)'
 sleep 12
 first=$(since | grep -an ' message_update .*ANTES-27' | head -n1 | cut -d: -f1)
 [ -n "$first" ] || fail "#27: the text before the tool never showed live"
