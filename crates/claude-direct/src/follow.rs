@@ -1100,7 +1100,17 @@ impl Follow {
         let Some(screen) = self.host.screen(self.pane) else {
             return Ok(());
         };
-        let events = match live_item(&screen) {
+        let item = live_item(&screen);
+        // zanagsu: the record can land before the pane draws its text: that
+        // item is the chat's already (a live copy of it doubled the answer,
+        // and the tool call after it went to an empty row of its own).
+        if let Some((head, text)) = &item
+            && Some(head) != self.settled_head.as_ref()
+            && same_answer(text, &self.stream.recorded)
+        {
+            self.settled_head = Some(head.clone());
+        }
+        let events = match item {
             Some((head, text)) if Some(&head) != self.settled_head.as_ref() => {
                 // Inline code is drawn between powerline caps (U+E0B6 / U+E0B4).
                 let text: String = text
@@ -2315,6 +2325,9 @@ struct Stream {
     /// ended before the record): the record that lands later with it is that
     /// message, already in the chat, and opens no other.
     kept: Option<String>,
+    /// zanagsu: the text of this turn's answers the records wrote (since the
+    /// last prompt): the pane drawing one of them late is no live text.
+    recorded: String,
 }
 
 impl Stream {
@@ -2334,6 +2347,7 @@ impl Stream {
             // text with no record (an Esc cut it) must not stand for it.
             if !is_tool_result(record) {
                 self.kept = None;
+                self.recorded.clear();
             }
         }
         // A slash command is two records, the call and what it printed: the
@@ -2496,6 +2510,8 @@ impl Stream {
                     events.push(self.update(index, "text_start", json!({})));
                     events.push(self.update(index, "text_delta", json!({"delta": text})));
                     events.push(self.update(index, "text_end", json!({"content": text})));
+                    self.recorded.push_str(&text);
+                    self.recorded.push('\n');
                     self.blocks.push(json!({"type": "text", "text": text}));
                 }
                 Some("thinking") => {
