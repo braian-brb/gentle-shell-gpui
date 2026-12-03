@@ -76,7 +76,23 @@ impl Workspace {
         if pane.follow {
             return None;
         }
+        // #77: a terminal attached to a host pane goes with it; one whose
+        // pane is gone is not saved.
+        let zterm = self
+            .zterm_link
+            .terminals
+            .iter()
+            .find(|(_, shown)| **shown == id)
+            .map(|(host, _)| *host);
+        if let Some(host) = zterm
+            && self.zterm_link.listed()
+            && !self.zterm_link.rows().iter().any(|row| row.id == host)
+        {
+            return None;
+        }
+        let zterm = zterm.and_then(|host| Some((self.zterm_link.session()?.to_string(), host)));
         Some(SavedPane {
+            zterm,
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),
             path: pane.path.clone(),
@@ -98,6 +114,27 @@ impl Workspace {
                 .ok()
                 .and_then(|v| v.read(cx).keep_key().map(str::to_string)),
         })
+    }
+
+    /// zanagsu (#76): the zterm pane whose follow tab is in front.
+    pub(super) fn zterm_front(&self) -> Option<u64> {
+        let pane = self.focused_pane()?;
+        self.zterm_link
+            .panes
+            .iter()
+            .find(|(_, shown)| **shown == pane)
+            .map(|(host, _)| *host)
+    }
+
+    /// zanagsu (#76): the layout is saved when the zterm mirror's part of it
+    /// changed (a space chosen on the rail, a chat closed, another pane in
+    /// front), which no tab change saves by itself.
+    pub(super) fn zterm_save_if_moved(&mut self, cx: &mut Context<Self>) {
+        let saved = self.zterm_link.saved(self.zterm_front());
+        if saved != self.zterm_link.last_saved {
+            self.zterm_link.last_saved = saved;
+            self.schedule_save(cx);
+        }
     }
 
     pub(super) fn snapshot(&self, cx: &App) -> SavedState {
@@ -130,6 +167,7 @@ impl Workspace {
             tabs_sidebar_hidden: self.tabs_sidebar_hidden,
             presentation: Some(self.presentation_snapshot(cx)),
             recent_folders: self.recent_folders.clone(),
+            zterm: self.zterm_link.saved(self.zterm_front()),
         }
     }
 
@@ -238,6 +276,7 @@ mod tests {
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
             keep: None,
+            zterm: None,
             kind,
             cwd: PathBuf::from(folder),
             path: None,
