@@ -150,6 +150,16 @@ wtype -s 300 "hola hot"
 box_settles "hola hot" "1 typed"
 shot 1-typed
 
+echo "== 1b. a zterm shell attached in a desktop tab that is not the shown one (#77)"
+shell=$(z tab new --cwd "$w1" | jq -r .pane)
+attaches() { pgrep -f "pane-attach $shell --session $S( |\$)" | wc -l; }
+one_attach() { [ "$(attaches)" = 1 ]; }
+sleep 1
+wtype -s 300 -M alt 2 -m alt; sleep 0.4
+wait_for 6 one_attach || fail "1b: Alt+2 left $(attaches) pane-attach for the shell pane $shell (wanted 1)"
+wtype -s 300 -M alt 1 -m alt; sleep 1
+wait_for 4 is_box "hola hot" || fail "1b: back on the chat, the box holds '$(box)'"
+
 echo "== 2. hot reload (mark: hot-follow h2)"
 GENTLE_HOT_MARK="hot-follow h2" sh "$here/zanagsu/hot-app.sh" app || fail "rebuild h2"
 install_app
@@ -161,12 +171,22 @@ wait_for 15 bridge_pid || fail "no bridge follows pane $pane after the reload"
 new_bridge=$(bridge_pid)
 [ "$new_bridge" != "$old_bridge" ] || fail "the follow tab kept the old build's bridge"
 sleep 2
+# #77 pending: after the reload with the shell tab parked, the desktop can
+# come back showing the shell tab instead of the chat; back to the chat.
+one_attach || fail "2: after the reload the shell pane $shell has $(attaches) pane-attach (wanted the parked one)"
+wtype -s 300 -M alt 1 -m alt; sleep 1
 is_box "hola hot" || fail "2: the reload changed the box to '$(box)'"
 wtype -s 300 " x"
 box_settles "hola hot x" "2 typed after the reload (the composer mirrors again)"
 n_bs=10; bs
 box_settles "" "2 erased"
 shot 2-reloaded
+# #77: the shell's terminal, parked in a tab not shown, is adopted again:
+# showing it attaches nothing new.
+one_attach || fail "2: after the reload the shell pane $shell has $(attaches) pane-attach (wanted the parked one)"
+wtype -s 300 -M alt 2 -m alt; sleep 1.5
+one_attach || fail "2: showing the shell's tab after the reload left $(attaches) pane-attach for $shell (a second attach: the parked terminal was not adopted)"
+wtype -s 300 -M alt 1 -m alt; sleep 1
 echo "PASS: reload kept window and draft, composer mirrors, bridge $old_bridge -> $new_bridge"
 
 echo "== 3. multiline draft (Shift+Enter)"

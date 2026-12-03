@@ -138,7 +138,12 @@ impl Workspace {
     /// parked terminal is taken back, nothing new runs) and are those panes'
     /// terminals again, so nothing attaches a second one.
     fn zterm_adopt_kept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.zterm_link.kept_terminals.is_empty() {
+        // #77: a tab with a terminal attached to a host pane is built only
+        // once the host listed (`ensure_tab_built`): until then nothing is
+        // taken, or the terminals not found are lost. The tick of the first
+        // list adopts them before `zterm_promote` and `zterm_autoopen` look
+        // (`zterm_build_waiting`).
+        if self.zterm_link.kept_terminals.is_empty() || !self.zterm_link.listed() {
             return;
         }
         let kept = std::mem::take(&mut self.zterm_link.kept_terminals);
@@ -176,6 +181,8 @@ impl Workspace {
         if !self.zterm_link.listed() {
             return;
         }
+        // The terminals a hot reload parked, now that they can be built.
+        self.zterm_adopt_kept(window, cx);
         let Some(active) = self.space().map(|space| space.active) else {
             return;
         };

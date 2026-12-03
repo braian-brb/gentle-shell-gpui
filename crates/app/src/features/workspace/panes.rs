@@ -1204,6 +1204,11 @@ impl Workspace {
             self.ensure_tab_built(space, index, window, cx);
         }
         let Some(index) = index_of(self) else { return };
+        // #77: a tab still waiting for the host's list stays where it is
+        // (removed here, its saved layout would be lost).
+        if !self.spaces[space].tabs[index].is_built() {
+            return;
+        }
         self.finish_tab_rename(true, window, cx);
         let source = self.spaces[space].tabs.remove(index);
         tab_panel::after_removal(&mut self.spaces[space], index);
