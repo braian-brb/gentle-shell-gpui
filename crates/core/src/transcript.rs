@@ -363,6 +363,18 @@ impl Transcript {
                 self.settle_tools();
                 effects.settled = true;
             }
+            // zanagsu: a followed pane's turn ended before Claude Code wrote
+            // its duration: the turn's footer takes it now.
+            "turn_duration" => {
+                if self.open_turn.is_none()
+                    && let Some(took) = event["durationMs"].as_u64()
+                    && let Some(anchor) = self.turn_ends.keys().max().copied()
+                    && let Some(end) = self.turn_ends.get_mut(&anchor)
+                {
+                    end.took_ms = Some(took);
+                    self.touch(anchor);
+                }
+            }
             "message_start" => {
                 self.message_start(&event["message"]);
                 // zanagsu: a live prompt with no time of its own is now.
@@ -1563,6 +1575,27 @@ mod tests {
         );
         // The last turn never said it ended: no footer yet.
         assert_eq!(t.turn_ends.len(), 1);
+    }
+
+    #[test]
+    fn a_kept_message_is_replaced_by_its_late_record_and_takes_a_late_duration() {
+        let mut t = Transcript::default();
+        t.apply(&json!({"type": "agent_start"}));
+        t.apply(&json!({"type": "message_start", "message": {"role": "assistant", "content": [], "live": true}}));
+        t.apply(&json!({"type": "message_end", "message": {"role": "assistant", "kept": true, "content": [{"type": "text", "text": "NUM-1 NUM-"}]}}));
+        t.apply(&json!({"type": "agent_settled"}));
+        t.apply(&json!({"type": "message_start", "message": {"role": "user", "content": "otra"}}));
+        // The record lands: the same item, whole; no third item.
+        t.apply(&json!({"type": "message_start", "message": {"role": "assistant", "content": [], "replacesKept": true}}));
+        t.apply(&json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "NUM-1 NUM-2"}]}}));
+        assert_eq!(t.items.len(), 2);
+        assert!(matches!(&t.items[0], Item::Assistant { blocks, streaming: false, .. } if blocks == &vec![Block::Text("NUM-1 NUM-2".into())]));
+        // Its duration, late, goes to the turn's footer.
+        t.apply(&json!({"type": "turn_duration", "durationMs": 4321}));
+        assert_eq!(t.turn_ends.get(&0).map(|end| end.took_ms), Some(Some(4321)));
+        // A later answer is an item of its own.
+        t.apply(&json!({"type": "message_start", "message": {"role": "assistant", "content": [], "replacesKept": true}}));
+        assert_eq!(t.items.len(), 3);
     }
 
     #[test]

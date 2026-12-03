@@ -24,7 +24,7 @@ const parse = (c) =>
 const vis = () =>
   items.filter((i) => i.kind === "assistant").flatMap((i) => i.blocks.filter((b) => b.t === "text").map((b) => b.s));
 const st = {};
-needles.forEach((n) => (st[n] = { first: null, gone: [], back: [], shown: false }));
+needles.forEach((n) => (st[n] = { first: null, gone: [], back: [], shown: false, most: 0 }));
 lines.forEach((l, n) => {
   let e;
   try {
@@ -85,6 +85,9 @@ lines.forEach((l, n) => {
       streaming = null;
       settles.push({ ts, durationMs: e.durationMs ?? null, items: items.length });
       break;
+    case "turn_duration":
+      if (settles.length) settles[settles.length - 1].durationMs = e.durationMs;
+      break;
     case "session_replaced":
       items.length = 0;
       streaming = null;
@@ -99,6 +102,7 @@ lines.forEach((l, n) => {
   for (const k of needles) {
     const s = st[k];
     const now = v.includes(k);
+    s.most = Math.max(s.most, vis().filter((t) => t.includes(k)).length);
     if (now && !s.shown) {
       if (s.first == null) s.first = ts;
       else s.back.push(ts);
@@ -111,8 +115,8 @@ const summary = { needles: {}, emptyAssistant: 0, users: [], settles, items: [] 
 for (const k of needles) {
   const s = st[k];
   const count = vis().filter((t) => t.includes(k)).length;
-  summary.needles[k] = { first: s.first, gone: s.gone, back: s.back, count };
-  console.log(`${k}: first=${s.first} gone=[${s.gone}] back=[${s.back}] final_count=${count}`);
+  summary.needles[k] = { first: s.first, gone: s.gone, back: s.back, count, most: s.most };
+  console.log(`${k}: first=${s.first} gone=[${s.gone}] back=[${s.back}] final_count=${count} most=${s.most}`);
 }
 console.log("final items:");
 items.forEach((i, n) => {

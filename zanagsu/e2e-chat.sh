@@ -272,7 +272,187 @@ case_compact_summary() {
     out_expect 'map(select(.type == "message_start" and .message.role == "user" and (.message.content | tostring | test("RESUMEN-LARGO")))) | length == 0' "the compact summary is a user bubble"
 }
 
-all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary"
+# #56: Claude Code writes its Stop hooks' summary (no duration) and then
+# turn_duration: the turn ends once, with Claude Code's duration.
+case_stop_hooks_duration() {
+    u_prompt "hola"; cmd STATE working "$J"; start_bridge
+    screen 1 <<'T'
+● RESP56 listo.
+T
+    sleep 0.5
+    a_text m1 "RESP56 listo."; cmd STATE done "$J"
+    sleep 0.2
+    stop_summary; turn_done 5600
+    finish 1 RESP56
+    out_expect 'map(select(.type == "agent_settled")) | length == 1 and .[0].durationMs == 5600' "not one agent_settled with Claude Code's duration"
+}
+
+# #56 (late): the turn ended (CLOSE_WAIT) before turn_duration: the duration
+# reaches the turn's footer when it lands.
+case_late_turn_duration() {
+    u_prompt "hola"; cmd STATE working "$J"; start_bridge
+    screen 1 <<'T'
+● RESP56B listo.
+T
+    sleep 0.5
+    a_text m1 "RESP56B listo."; cmd STATE done "$J"
+    sleep 2.5
+    stop_summary; turn_done 7700
+    finish 1 RESP56B
+    expect '(.settles | length) == 1 and .settles[0].durationMs == 7700' "the late duration did not reach the turn's footer"
+}
+
+# #55: the Stop hooks ran but one sent Claude Code on: the pane draws more
+# for longer than CLOSE_WAIT; the turn ends once, after the last answer.
+case_stop_hook_goes_on() {
+    u_prompt "hola"; cmd STATE working "$J"; start_bridge
+    screen 1 <<'T'
+● PRIMERO55 hecho.
+T
+    sleep 0.5
+    a_text m1 "PRIMERO55 hecho."; cmd STATE done "$J"; stop_summary
+    sleep 0.5
+    cmd STATE working "$J"
+    for i in 1 2 3 4; do
+        screen "2$i" <<T
+● PRIMERO55 hecho.
+
+● SIGUE55 parte $i
+T
+        sleep 0.6
+    done
+    a_text m2 "SIGUE55 parte 4"; cmd STATE done "$J"; stop_summary; turn_done 9900
+    finish 1 PRIMERO55 SIGUE55
+    out_expect 'map(select(.type == "agent_settled")) | length == 1 and .[0].durationMs == 9900' "the turn ended more than once (or without its duration)"
+    out_expect '(map(.type == "message_end" and (.message.content | tostring | test("SIGUE55"))) | index(true)) as $f
+        | (map(.type == "agent_settled") | index(true)) as $s | $f != null and $s != null and $f < $s' "the turn ended before Claude Code was done"
+}
+
+# #2: the live text, then an Esc's record before the text's: the text stays.
+case_interrupt_keeps_live_text() {
+    u_prompt "hola"; cmd STATE working "$J"; start_bridge
+    screen 1 <<'T'
+● CORTADO2 una respuesta que se corta
+T
+    sleep 0.8
+    u_interrupt
+    finish 1 CORTADO2
+    expect '.needles["CORTADO2"].gone == [] and .needles["CORTADO2"].count == 1' "the cut answer left the chat"
+    expect '.emptyAssistant == 0' "an empty assistant item is left in the chat"
+}
+
+# #7: a thinking record lands while the text is live: the text never leaves.
+case_thinking_keeps_live_text() {
+    u_prompt "hola"; cmd STATE working "$J"; start_bridge
+    screen 1 <<'T'
+❯ hola
+
+● TEXTO7 el texto vivo
+T
+    sleep 0.9
+    a_think m1
+    sleep 0.6
+    a_text m1 "TEXTO7 el texto vivo"
+    sleep 0.4
+    turn_done; cmd STATE done "$J"
+    finish 1 TEXTO7
+    expect '.needles["TEXTO7"].gone == [] and .needles["TEXTO7"].count == 1' "the thinking took the live text away"
+    expect '(.items | map(select(startswith("assistant"))) | length) == 1' "more than one assistant item for one message"
+}
+
+# #62: the turn ends with the text live; its record lands late as text +
+# tool_use: the text once.
+case_kept_then_text_and_tool() {
+    u_prompt "hola"; cmd STATE working "$J"; start_bridge
+    screen 1 <<'T'
+▎ ❁ Working… 1s
+● RESP62 la respuesta corta
+T
+    sleep 1.0
+    turn_done; cmd STATE done "$J"
+    sleep 0.8
+    a_mixed m1 "RESP62 la respuesta corta" t9
+    finish 1 RESP62
+    expect '.needles["RESP62"].count == 1 and .needles["RESP62"].most == 1 and .needles["RESP62"].gone == []' "the answer is twice (or vanished)"
+}
+
+# #54: the record lands before the pane draws the text: no second copy, no
+# empty row.
+case_record_before_screen() {
+    u_prompt "hola"; cmd STATE working "$J"; start_bridge
+    screen 1 <<'T'
+▎ ❁ Working… 1s
+T
+    sleep 0.6
+    a_text m1 "NUEVO54 texto que ya esta en el registro"
+    sleep 0.6
+    screen 2 <<'T'
+▎ ❁ Working… 2s
+● NUEVO54 texto que ya esta en el registro
+T
+    sleep 0.9
+    a_tool m1 t1 x.txt
+    sleep 0.6
+    turn_done; cmd STATE done "$J"
+    finish 1 NUEVO54
+    expect '.needles["NUEVO54"].count == 1 and .needles["NUEVO54"].most == 1' "the text showed twice"
+    expect '(.items | map(select(startswith("assistant"))) | length) == 1' "the tool call went to a row of its own"
+    expect '.emptyAssistant == 0' "an empty assistant item is left in the chat"
+}
+
+# #10: the tab opens while Claude Code writes a tool's arguments: the text
+# above the card shows from the start.
+case_open_with_card() {
+    u_prompt "hola"; cmd STATE working "$J"
+    screen 1 <<'T'
+❯ hola
+
+● TEXTO10 lo que dije antes de la tool
+
+▎ • Write {}
+T
+    sleep 0.5
+    start_bridge
+    sleep 0.6
+    shown=$(grep -c 'text_end .*TEXTO10' "$D/trace.log" 2>/dev/null || true)
+    a_text m1 "TEXTO10 lo que dije antes de la tool"; a_tool m1 t1 big.txt
+    sleep 0.5
+    turn_done; cmd STATE done "$J"
+    finish 1 TEXTO10
+    [ "${shown:-0}" -ge 1 ] || bad "the text above the card did not show when the tab opened"
+    expect '.needles["TEXTO10"].count == 1 and .needles["TEXTO10"].gone == []' "the text is twice or vanished"
+}
+
+# #11: a two-row pane header over an answer whose ● scrolled off the top:
+# the header is no text, and the answer does not blink.
+case_two_row_header() {
+    u_prompt "hola"; cmd STATE working "$J"; start_bridge
+    screen 1 <<'T'
+ ✿ w  /tmp/lv0/w                                                    rail »
+   k                                        »
+  LARGA-1 primera linea
+  LARGA-2 segunda linea
+  LARGA-3 tercera linea
+T
+    sleep 0.7
+    screen 2 <<'T'
+ ✿ w  /tmp/lv0/w                                                    rail »
+   k                                        »
+  LARGA-4 cuarta linea
+  LARGA-5 quinta linea
+T
+    sleep 0.7
+    a_text m1 "LARGA-1 LARGA-2 LARGA-3 LARGA-4 LARGA-5"
+    sleep 0.4
+    turn_done; cmd STATE done "$J"
+    finish 1 LARGA-1
+    grep -q 'text_end .*»' "$D/trace.log" && bad "the header went out as live text"
+    expect '.needles["LARGA-1"].gone == [] and .needles["LARGA-1"].count == 1' "the answer blinked"
+}
+
+all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
+ stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
+ record_before_screen open_with_card two_row_header"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi

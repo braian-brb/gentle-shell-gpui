@@ -48,9 +48,10 @@ pub(crate) const POLL: Duration = Duration::from_millis(250);
 /// zanagsu: how long the screen shows no live item before the live block
 /// goes (see `Follow::live_gone`).
 const LIVE_GONE_AFTER: Duration = Duration::from_millis(1000);
-/// zanagsu: how long a turn the pane ended waits for the record of the answer
-/// it still shows live (see `Follow::closing`).
-const RECORD_WAIT: Duration = Duration::from_secs(4);
+/// zanagsu: how long a turn the pane ended waits for its last records (the
+/// final answer, `turn_duration`) before it ends anyway (see
+/// `Follow::closing`).
+const CLOSE_WAIT: Duration = Duration::from_millis(1500);
 
 /// zanagsu: how long a `/model` waits for Claude Code's `Switch model?`.
 const MODEL_SWITCH_WAIT: Duration = Duration::from_secs(4);
@@ -112,11 +113,15 @@ pub struct Follow {
     /// on that read and back on the next made the answer blink in the
     /// desktop. Only `LIVE_GONE_AFTER` of none takes it away.
     live_gone: Option<Instant>,
-    /// zanagsu: since when the pane says its turn is done while its answer is
-    /// still the live block, its record not written yet (Claude Code writes it
-    /// a moment after going idle). Ending the turn then closed the message
-    /// empty and the record opened another: the answer blinked out and back.
-    /// The turn ends when the record lands, or after `RECORD_WAIT`.
+    /// zanagsu: since when the pane says its turn is done (or Claude Code
+    /// wrote its Stop hooks' summary) and the turn's end, `turn_duration`, has
+    /// not come: Claude Code's Stop hook says done before it writes the last
+    /// answer and the turn's end. Ending the turn then sent `agent_settled`
+    /// ahead of the final answer and without its duration (the app put the
+    /// turn's footer on the message before). The turn ends with
+    /// `turn_duration`, or `CLOSE_WAIT` after the last record; a live text
+    /// still without its record stays as the message's (`kept`) and its
+    /// record replaces it when it lands.
     closing: Option<Instant>,
     /// The conversation as it was when the tab opened, for `get_messages`.
     messages: Vec<Value>,
@@ -134,6 +139,11 @@ pub struct Follow {
     /// zanagsu: the turn in course has had a record of its own (its prompt,
     /// an answer): a turn's end read before that is the last turn's, late.
     turn_seen: bool,
+    /// zanagsu: the last turn ended before its `turn_duration` was read (the
+    /// pane went done and `CLOSE_WAIT` passed, a prompt came): the one that
+    /// lands later is that turn's — the app gets its duration for the turn's
+    /// footer — and never the end of a turn opened since.
+    end_unread: bool,
     /// zanagsu: the model changed during the turn: its replies still name the
     /// old one and must not move the chip back.
     switched: bool,
@@ -215,6 +225,7 @@ impl Follow {
             stopping: None,
             turn_took: None,
             turn_seen: false,
+            end_unread: false,
             switched: false,
             queued: Vec::new(),
             ask: None,
@@ -841,7 +852,7 @@ impl Follow {
         // zanagsu: the record replaced the live block, or it is late: the
         // turn the pane ended ends here.
         if let Some(since) = self.closing
-            && (self.stream.live.is_none() || since.elapsed() > RECORD_WAIT)
+            && since.elapsed() > CLOSE_WAIT
         {
             self.close_turn(out, false)?;
         }
@@ -920,11 +931,10 @@ impl Follow {
         }
         match event.state() {
             Some("working") => {
-                // The pane works again before the last answer's record: that
-                // turn is over, this is another.
-                if self.closing.is_some() {
-                    self.close_turn(out, false)?;
-                }
+                // zanagsu: the pane works again and no turn's end was read:
+                // the same turn goes on (a Stop hook sent Claude Code on). A
+                // new prompt's own record opens the next one (`record`).
+                self.closing = None;
                 if !self.busy {
                     self.settle();
                     self.start_turn(false, out)?;
@@ -949,11 +959,11 @@ impl Follow {
                     self.show_ask(ask, out)?;
                 }
             }
-            // zanagsu: an answer still live waits for its record (`closing`).
-            Some("done" | "idle") if self.busy && self.stream.live.is_some() => {
+            // zanagsu: the turn waits for its last records (`closing`).
+            Some("done" | "idle") if self.busy => {
                 self.closing.get_or_insert_with(Instant::now);
             }
-            Some("done" | "idle") if self.closing.is_none() => self.close_turn(out, false)?,
+            Some("done" | "idle") => self.close_turn(out, false)?,
             _ => {}
         }
         Ok(())
@@ -1105,8 +1115,17 @@ impl Follow {
                 }
                 self.live_gone = None;
                 merge_live(&mut self.live_acc, &window);
-                self.stream
-                    .live(&join_live(&self.live_acc, screen_width(&screen)))
+                let events = self
+                    .stream
+                    .live(&join_live(&self.live_acc, screen_width(&screen)));
+                // zanagsu: Claude Code still drawing after done (a Stop hook
+                // sent it on) keeps the turn open.
+                if !events.is_empty()
+                    && let Some(since) = self.closing.as_mut()
+                {
+                    *since = Instant::now();
+                }
+                events
             }
             // The item the pane shows is the chat's already (its record
             // arrived and replaced the live block): nothing to wait for.
@@ -1144,10 +1163,20 @@ impl Follow {
             self.stopping = None;
             return self.close_turn(out, true);
         }
+        // zanagsu: a prompt of the person's while the tab still runs the turn
+        // its last answer ended (no `turn_duration` read, the pane state
+        // late): that turn is over, this is another.
+        if self.busy && self.turn_seen && is_typed_prompt(record) {
+            self.close_turn(out, false)?;
+        }
         // zanagsu: a prompt typed in the pane opens a turn even when the
         // pane's state never left `working` (it lags after an interrupt).
         if !self.busy && is_typed_prompt(record) {
             self.start_turn(true, out)?;
+        }
+        // zanagsu: a turn the pane ended keeps waiting while records come.
+        if let Some(since) = self.closing.as_mut() {
+            *since = Instant::now();
         }
         // What opens a turn in the transcript is a `user` record of the
         // session (a prompt, a notification, a `!cmd`); the last turn's late
@@ -1175,13 +1204,37 @@ impl Follow {
             // zanagsu: the last turn's end, read after this one opened (a
             // prompt sent while it waited for its record): it ended the new
             // turn at once and gave it the old duration.
-            if self.busy && !self.turn_seen {
+            let took = record["durationMs"].as_u64();
+            let summary = record["subtype"] == "stop_hook_summary";
+            if self.busy && !self.turn_seen && self.end_unread {
+                self.end_unread = summary;
                 return Ok(());
             }
-            if let Some(took) = record["durationMs"].as_u64() {
-                self.turn_took = Some(took);
+            // zanagsu: the Stop hooks' summary comes first and says no
+            // duration; `turn_duration` follows with it (`closing` waits).
+            // Closing on the summary sent the turn's end without it, and a
+            // hook that sends Claude Code on left the tab ended mid-work.
+            if summary {
+                if self.busy {
+                    self.closing = Some(Instant::now());
+                }
+                return Ok(());
             }
-            return self.close_turn(out, false);
+            // zanagsu: the turn ended before it (`CLOSE_WAIT`): its footer
+            // gets the duration now.
+            if !self.busy {
+                if std::mem::take(&mut self.end_unread)
+                    && let Some(took) = took
+                {
+                    let event = json!({"type": "turn_duration", "durationMs": took});
+                    self.write(out, &event)?;
+                }
+                return Ok(());
+            }
+            self.turn_took = took;
+            self.close_turn(out, false)?;
+            self.end_unread = false;
+            return Ok(());
         }
         // The person's own record for a prompt that was queued: it is in the
         // chat now, so the label must not keep counting it.
@@ -1585,6 +1638,7 @@ impl Follow {
             if let Some(took) = self.turn_took {
                 settled["durationMs"] = json!(took);
             }
+            self.end_unread = true;
             events.push(settled);
         }
         self.turn_took = None;
@@ -3585,7 +3639,7 @@ mod tests {
     }
 
     /// zanagsu: the pane ended its turn and the answer's record is later than
-    /// `RECORD_WAIT` (real ones land 6-11 s late): the turn closes with the
+    /// `CLOSE_WAIT` (real ones land 6-11 s late): the turn closes with the
     /// live text as the message's own, and the record that lands after it is
     /// that message, not another. Before, the close sent `content: []`: the
     /// answer vanished until the record came (it blinked), or for good.
@@ -3601,7 +3655,7 @@ mod tests {
         let mut out = Vec::new();
         follow.live(&mut out).unwrap();
         // The pane is done; the record is late.
-        follow.closing = Some(Instant::now() - RECORD_WAIT - Duration::from_millis(100));
+        follow.closing = Some(Instant::now() - CLOSE_WAIT - Duration::from_millis(100));
         let mut out = Vec::new();
         follow.tick(&mut out).unwrap();
         let events = events_from(&out);
@@ -3656,7 +3710,7 @@ mod tests {
         follow.busy = true;
         let mut out = Vec::new();
         follow.live(&mut out).unwrap();
-        follow.closing = Some(Instant::now() - RECORD_WAIT - Duration::from_millis(100));
+        follow.closing = Some(Instant::now() - CLOSE_WAIT - Duration::from_millis(100));
         let mut out = Vec::new();
         follow.tick(&mut out).unwrap();
         let mut file = std::fs::OpenOptions::new()
@@ -3791,6 +3845,10 @@ mod tests {
         assert!(follow.busy);
         let done = pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"done"}"#).unwrap();
         follow.on_event(&done, &mut out).unwrap();
+        // zanagsu: it waits for the turn's last records, then ends anyway.
+        assert!(follow.busy && follow.closing.is_some());
+        follow.closing = Some(Instant::now() - CLOSE_WAIT - Duration::from_millis(100));
+        follow.tick(&mut out).unwrap();
         let events = events_from(&out);
         assert_eq!(of_type(&events, "agent_start").len(), 1);
         assert_eq!(of_type(&events, "agent_end").len(), 1);
