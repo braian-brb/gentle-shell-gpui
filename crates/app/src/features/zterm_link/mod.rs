@@ -435,19 +435,28 @@ impl Link {
                     // zanagsu: zterm numbers spaces by position, so closing
                     // one renumbers the ones after it: the chosen space (and
                     // the open ones) follow their panes, not their numbers.
+                    // zanagsu (#92): a space none of whose panes is left was
+                    // closed: its number is the next space's now, so it is
+                    // no longer open, and the chosen one becomes the space of
+                    // the pane zterm focuses (else the first).
                     let follow = |space: u64, old: &[PaneInfo], new: &[PaneInfo]| {
-                        old.iter()
-                            .filter(|r| r.space == space)
-                            .find_map(|r| new.iter().find(|n| n.id == r.id))
-                            .map_or(space, |n| n.space)
+                        let mut had = old.iter().filter(|r| r.space == space).peekable();
+                        if had.peek().is_none() {
+                            return Some(space);
+                        }
+                        had.find_map(|r| new.iter().find(|n| n.id == r.id))
+                            .map(|n| n.space)
                     };
                     if let Some(space) = self.selected {
-                        self.selected = Some(follow(space, &self.rows, &rows));
+                        self.selected = follow(space, &self.rows, &rows).or_else(|| {
+                            let focused = self.zterm_focused?;
+                            rows.iter().find(|r| r.id == focused).map(|r| r.space)
+                        });
                     }
                     self.open = self
                         .open
                         .iter()
-                        .map(|space| follow(*space, &self.rows, &rows))
+                        .filter_map(|space| follow(*space, &self.rows, &rows))
                         .collect();
                     // zanagsu (#38): the host is back after it was gone (the
                     // rail said it was not running): a restarted zterm gives
@@ -1054,6 +1063,33 @@ mod tests {
         };
         tx.send(Msg::Rows(vec![renamed])).unwrap();
         assert!(link.poll_once());
+    }
+
+    /// #92: zterm closed space 2 whole: space 3 is number 2 now. The rail
+    /// neither keeps space 2 open (that would open the old 3) nor shows it;
+    /// it shows the space of the pane zterm focuses.
+    #[test]
+    fn a_space_closed_whole_is_not_followed_by_its_number() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pane = |id, space| PaneInfo {
+            id,
+            space,
+            ..Default::default()
+        };
+        let mut link = Link {
+            rx: Some(rx),
+            listed: true,
+            rows: vec![pane(1, 1), pane(2, 2), pane(3, 3)],
+            selected: Some(2),
+            open: [2, 3].into_iter().collect(),
+            zterm_focused: Some(1),
+            seeded: true,
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![pane(1, 1), pane(3, 2)])).unwrap();
+        link.poll_once();
+        assert_eq!(link.selected, Some(1));
+        assert_eq!(link.open, [2].into_iter().collect());
     }
 
     #[test]
