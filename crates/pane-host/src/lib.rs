@@ -321,13 +321,14 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
                 .strip_prefix(BOX_PAD)
                 // The default footer's permission mode row (`⏵⏵ accept edits
                 // on`) keeps the padding too.
+                .map(without_hint)
                 .is_some_and(|row| {
                     !HINTS.iter().any(|hint| row.contains(hint)) && !row.trim_start().starts_with('⏵')
                 })
     };
     for (ix, line) in below.iter().enumerate() {
         let row = if is_draft_row(line) {
-            &line[BOX_PAD.len()..]
+            without_hint(&line[BOX_PAD.len()..])
         } else if is_blank(line)
             && below[ix + 1..]
                 .iter()
@@ -460,18 +461,21 @@ fn prompt_text(line: &str) -> Option<&str> {
     Some(rest.strip_prefix([' ', '\u{a0}']).unwrap_or(rest))
 }
 
-/// zanagsu: Claude Code 2.1.336 draws its hint (`ctrl+y to paste deleted
-/// text`, after a Ctrl+U) at the right end of the prompt line itself, past a
-/// run of spaces: box, not text. Read as the draft, the composer took the
+/// zanagsu: Claude Code 2.1.336 draws its hints (`ctrl+y to paste deleted
+/// text` after a Ctrl+U, `ctrl+g to edit in Nvim` under a draft of several
+/// lines) at the right end of a box row itself, past a run of spaces: box,
+/// not text. Read as the draft, the composer took the
 /// hint and pushed it back. The draft is what comes before that run.
 fn without_hint(text: &str) -> &str {
     let trimmed = text.trim_end();
-    if !HINTS.iter().any(|hint| trimmed.ends_with(hint)) {
+    let Some(gap) = trimmed.rfind("   ") else {
         return text;
-    }
-    match trimmed.rfind("   ") {
-        Some(gap) => text[..gap].trim_end_matches(' '),
-        None => text,
+    };
+    let tail = trimmed[gap..].trim_start();
+    if HINTS.iter().chain(HINTS_ABOVE).any(|hint| tail.contains(hint)) {
+        text[..gap].trim_end_matches(' ')
+    } else {
+        text
     }
 }
 
@@ -678,6 +682,9 @@ mod tests {
         // A draft that only says the words, with no gap before them, stays.
         let said = format!("{rule}\n› ctrl+y to paste deleted text\n");
         assert_eq!(draft_from_screen(&said).as_deref(), Some("ctrl+y to paste deleted text"));
+        // A draft of several lines: `ctrl+g to edit in Nvim` right of its last row.
+        let lines = format!("{rule}\n› linea uno\n  linea dos{}ctrl+g to edit in Nvim\n", " ".repeat(40));
+        assert_eq!(draft_from_screen(&lines).as_deref(), Some("linea uno\nlinea dos"));
     }
     /// zanagsu: an image pasted in zterm: the box's chip comes back as
     /// `[Image #1]` without zterm's caps, and the badge row names its hash.
