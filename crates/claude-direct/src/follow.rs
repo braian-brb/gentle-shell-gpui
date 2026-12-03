@@ -137,10 +137,6 @@ pub struct Follow {
     /// The prompts Claude Code queued behind the turn, in its own order, for
     /// the app's `N queued` line.
     queued: Vec<String>,
-    /// Prompts this bridge typed into the pane while a turn ran: the app draws
-    /// its own bubble for them, so the transcript's `queued_command` copy is
-    /// not drawn a second time.
-    typed_here: Vec<String>,
     /// The ask the pane waits on, with the dialog id the app answers, and the
     /// last one shown (a host repeats it while it waits).
     ask: Option<(String, Ask)>,
@@ -217,7 +213,6 @@ impl Follow {
             turn_took: None,
             switched: false,
             queued: Vec::new(),
-            typed_here: Vec::new(),
             ask: None,
             last_ask: None,
             ask_seq: 0,
@@ -709,13 +704,11 @@ impl Follow {
         if self.closing.is_some() {
             self.close_turn(out, false)?;
         }
+        // Mid-turn, Claude Code files the prompt as a `queued_command`
+        // attachment and the chat draws it from there, as one typed in zterm:
+        // the app draws no bubble of its own for a prompt sent while a turn
+        // runs (a steer).
         let typed = self.type_over_ask(&message, &images, out);
-        if typed.is_ok() && self.busy {
-            // Mid-turn, Claude Code files the prompt as an attachment, not as
-            // the person's `user` record: remembering it here keeps the chat
-            // from drawing the app's own bubble twice.
-            self.typed_here.push(message.clone());
-        }
         match typed {
             Ok(()) => {}
             Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
@@ -961,7 +954,6 @@ impl Follow {
             self.live_acc_head = None;
             self.live_gone = None;
             self.stopping = None;
-            self.typed_here.clear();
         }
         self.messages = resume::load_file(&path);
         // zanagsu: the token use the opening history already says, so the tab
@@ -1153,36 +1145,19 @@ impl Follow {
         let mut events = Vec::new();
         // zanagsu: a message the person sent while Claude Code was working is
         // filed as a `queued_command` attachment, not a `user` record: the
-        // chat shows it in its place as their message, images and all. One
-        // this tab typed (sent from the app) is already there as its pending
-        // bubble, so it is not drawn again.
+        // chat shows it in its place as their message, images and all — one
+        // sent from the app too (it drew no bubble of its own for a steer;
+        // dropping this copy left the message out of the chat).
         if let Some(prompt) = resume::queued_command(record) {
             let text = queued_text(&prompt);
             if !text.is_empty() {
-                let mine = self.sent_from_here(&text);
                 self.delivered(&text, out)?;
-                if !mine {
-                    events.extend(self.stream.feed(&prompt));
-                }
+                events.extend(self.stream.feed(&prompt));
             }
         }
         let feed = self.stream.feed(record);
         events.extend(feed);
         self.emit(&events, out)
-    }
-
-    /// Whether `text` is a prompt this bridge typed while a turn ran: the app
-    /// already shows it, so the transcript's own copy is dropped once.
-    fn sent_from_here(&mut self, text: &str) -> bool {
-        let Some(ix) = self
-            .typed_here
-            .iter()
-            .position(|typed| typed.trim() == text.trim())
-        else {
-            return false;
-        };
-        self.typed_here.remove(ix);
-        true
     }
 
     /// A prompt Claude Code queued behind the turn (`queue-operation`:
@@ -3673,8 +3648,12 @@ mod tests {
         );
     }
 
+    /// zanagsu: the app draws no bubble for a prompt sent while a turn runs
+    /// (a steer): the transcript's `queued_command` is where the chat gets
+    /// it, once. Dropping that copy left the message out of the chat until
+    /// the tab reopened.
     #[test]
-    fn a_message_sent_from_the_app_is_not_shown_twice() {
+    fn a_message_sent_from_the_app_mid_turn_shows_once() {
         let (mut follow, _) = follow(FakeHost::default());
         follow.busy = true;
         let mut out = Vec::new();
@@ -3685,18 +3664,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(of_type(&events_from(&out), "message_start").len(), 0);
-        // The transcript files it as the same attachment: the app's own bubble
-        // already shows it, so nothing comes out.
         let mut out = Vec::new();
         follow
             .record(&mid_turn(json!("mirá esto"), "prompt"), &mut out)
             .unwrap();
         let events = events_from(&out);
-        assert!(of_type(&events, "message_start").is_empty(), "{events:?}");
-        // Bled once, no more: a message the person types in zterm after it is
-        // theirs to show.
+        assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
+        // The same words typed in zterm later are a message of their own.
+        let mut out = Vec::new();
         follow
-            .record(&mid_turn(json!("mir"), "prompt"), &mut out)
+            .record(&mid_turn(json!("mirá esto"), "prompt"), &mut out)
             .unwrap();
         let events = events_from(&out);
         assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
