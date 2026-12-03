@@ -308,7 +308,7 @@ pub(super) struct ThreadMarkdown {
     /// Keyed `(item, 0)`, the item counted from the thread's start
     /// (`dropped` + its index in the window), so it keeps its state as
     /// older items leave the window.
-    pub(super) blocks: HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
+    pub(super) blocks: HashMap<(usize, usize), (Entity<TextViewState>, String, usize)>,
 }
 
 /// The docked Agents panel (`features::agents_dock`) on the session it

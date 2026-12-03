@@ -455,7 +455,7 @@ fn a_helpers_answer_keeps_its_markdown_while_the_thread_updates(cx: &mut TestApp
         assert_eq!(cache.id, "agent-1");
         assert_eq!(cache.blocks.len(), 1);
         let (state, pushed, _) = &cache.blocks[&(0, 0)];
-        assert_eq!(*pushed, first.len());
+        assert_eq!(pushed, first);
         state.clone()
     });
 
@@ -479,7 +479,7 @@ fn a_helpers_answer_keeps_its_markdown_while_the_thread_updates(cx: &mut TestApp
         assert_eq!(cache.blocks.len(), 1);
         let (kept, pushed, _) = &cache.blocks[&(0, 0)];
         assert_eq!(kept.entity_id(), state.entity_id(), "the same state");
-        assert_eq!(*pushed, grown.len());
+        assert_eq!(pushed, grown);
     });
 
     let weak = state.downgrade();
@@ -491,6 +491,28 @@ fn a_helpers_answer_keeps_its_markdown_while_the_thread_updates(cx: &mut TestApp
         assert!(cache.blocks.is_empty() && cache.id.is_empty());
     });
     assert!(weak.upgrade().is_none(), "released when the tab closes");
+}
+
+/// An answer's Markdown appends only what grew; a text with another start
+/// (a followed pane's screen text replaced by its transcript record) is set
+/// whole. Appending past the old length drew `6666 s` and ate text before an
+/// inline code (03/12 15:34).
+#[test]
+fn an_answer_that_changed_its_start_is_drawn_whole() {
+    use super::view::grown_tail;
+    // Streaming: the tail only.
+    assert_eq!(grown_tail("live pasó", "live pasó (66 s)"), Some(" (66 s)"));
+    assert_eq!(grown_tail("live pasó (66 s)", "live pasó (66 s)"), None);
+    // The screen had the answer wrapped and without backticks; the record
+    // is longer and starts the same only up to the first difference.
+    let screen = "Pasaron 3 (zterm-keys, sync,\nlive) y faltan 6: chat-media, hot-daily…";
+    let record = "Pasaron 3 (zterm-keys, sync, live) y faltan 6: `chat-media`, `hot-daily`…";
+    assert_eq!(grown_tail(screen, record), None);
+    let screen = "el e2e live\npasó (66 s)";
+    let record = "el e2e live pasó (66 s) y quedó en verde";
+    assert_eq!(grown_tail(screen, record), None);
+    // A cut inside «ó» or «…» is not a start either.
+    assert_eq!(grown_tail("live pas\u{f3}", "live paso (66 s)"), None);
 }
 
 /// Showing another helper's thread lets the last one's Markdown go.

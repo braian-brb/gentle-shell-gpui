@@ -121,7 +121,7 @@ pub(super) const DROP_VEIL: &str = "drop-veil";
 /// appending when it only grew (streaming). Blocks not drawn yet have no
 /// state: it is made when they first show ([`ensure_markdown_block`]).
 pub(super) fn sync_markdown_block(
-    markdown: &mut HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
+    markdown: &mut HashMap<(usize, usize), (Entity<TextViewState>, String, usize)>,
     key: (usize, usize),
     (shown, drawn): (&str, usize),
     cx: &mut Context<SessionView>,
@@ -129,24 +129,32 @@ pub(super) fn sync_markdown_block(
     let Some((state, pushed, was_drawn)) = markdown.get_mut(&key) else {
         return;
     };
-    if *pushed == shown.len() && *was_drawn == drawn {
+    if *pushed == shown && *was_drawn == drawn {
         return;
     }
     // A diagram drawn since replaced its source: the start changed too.
-    let appended = *was_drawn == drawn && shown.is_char_boundary(*pushed) && *pushed < shown.len();
-    state.update(cx, |state, cx| {
-        if appended {
-            state.push_str(&shown[*pushed..], cx);
-        } else {
-            state.set_text(shown, cx);
-        }
+    let tail = (*was_drawn == drawn).then(|| grown_tail(pushed, shown)).flatten();
+    state.update(cx, |state, cx| match tail {
+        Some(tail) => state.push_str(tail, cx),
+        None => state.set_text(shown, cx),
     });
-    (*pushed, *was_drawn) = (shown.len(), drawn);
+    (*pushed, *was_drawn) = (shown.to_string(), drawn);
+}
+
+/// What `shown` added after `pushed`, when it only grew. A text that did
+/// not keep what was pushed has another start: a followed pane's answer read
+/// off the screen, then replaced by the transcript's (backticks back, other
+/// wrapping). Appending its tail past the old length drew `(6666 s)` or ate
+/// text (`y fae ) y faltan 6:`).
+pub(super) fn grown_tail<'a>(pushed: &str, shown: &'a str) -> Option<&'a str> {
+    shown
+        .strip_prefix(pushed)
+        .filter(|tail| !tail.is_empty())
 }
 
 /// The Markdown for `key`, made from `shown` the first time it shows.
 pub(super) fn ensure_markdown_block(
-    markdown: &mut HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
+    markdown: &mut HashMap<(usize, usize), (Entity<TextViewState>, String, usize)>,
     key: (usize, usize),
     (shown, drawn): (&str, usize),
     cx: &mut Context<SessionView>,
@@ -154,7 +162,7 @@ pub(super) fn ensure_markdown_block(
     markdown.entry(key).or_insert_with(|| {
         (
             cx.new(|cx| TextViewState::markdown(shown, cx)),
-            shown.len(),
+            shown.to_string(),
             drawn,
         )
     });
