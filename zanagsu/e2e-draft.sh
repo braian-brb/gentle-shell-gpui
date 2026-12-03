@@ -142,7 +142,14 @@ sleep 3
 wtype -s 300 -k Escape; sleep 0.4
 
 echo "== real claude (haiku) in pane $pane"
-z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state WAYLAND_DISPLAY=$WAYLAND_DISPLAY claude --model claude-haiku-5-5" >/dev/null
+# E2E_PLUGIN_DIRS: Claude Code loads its mods from these dirs (a mod branch's
+# worktree) instead of settings.json's CLAUDE_CODE_PLUGIN_DIRS.
+cc_flags=
+if [ -n "${E2E_PLUGIN_DIRS:-}" ]; then
+    jq -n --arg d "$E2E_PLUGIN_DIRS" '{env: {CLAUDE_CODE_PLUGIN_DIRS: $d}}' >"$tmp/cc-settings.json"
+    cc_flags="--settings $tmp/cc-settings.json"
+fi
+z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state WAYLAND_DISPLAY=$WAYLAND_DISPLAY claude $cc_flags --model claude-haiku-5-5" >/dev/null
 z keys "$pane" Enter >/dev/null
 wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
 wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane $pane( |\$)'" || fail "the desktop never followed pane $pane"
