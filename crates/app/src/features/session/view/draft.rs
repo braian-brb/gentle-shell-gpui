@@ -159,6 +159,10 @@ pub(in crate::features::session) struct DraftShare {
     /// found the box empty since.
     sent_at: Option<Instant>,
     sent_empty_reads: u32,
+    /// zanagsu: reads in a row that found the box empty while the person
+    /// types: one alone can be a redraw (a resize), so the box's old text
+    /// leaves the composer only at SENT_EMPTY_READS (revisor).
+    typing_empty_reads: u32,
     /// zanagsu: `sent` and when, kept for the pane when the share stops: a
     /// tab hidden and shown again before the bridge pressed Enter read the
     /// prompt in the box as a draft and put it back in the composer (sent
@@ -568,11 +572,17 @@ impl SessionView {
             // composer, what they typed after it stays. Kept, it went out
             // with the next prompt («/clearresponde…», e2e-hot-follow 5).
             let composer = self.composer.read(cx).value().to_string();
+            match draft.as_deref() {
+                Some(text) if text.trim().is_empty() => self.draft.typing_empty_reads += 1,
+                _ => self.draft.typing_empty_reads = 0,
+            }
             if self.draft.sent.is_empty()
+                && self.draft.typing_empty_reads >= SENT_EMPTY_READS
                 && let Some(rest) = draft
                     .as_deref()
                     .and_then(|text| emptied_under_typing(self.draft.known.as_deref(), text, &composer))
             {
+                self.draft.typing_empty_reads = 0;
                 self.draft_drop_emptied(rest, window, cx);
             }
             return;
