@@ -132,8 +132,10 @@ impl SessionView {
             // zanagsu: a followed pane moved to another conversation (`/clear`,
             // a resume): its messages replace the chat, an empty one too.
             Some("session_replaced") => {
-                let messages = event["messages"].as_array().cloned().unwrap_or_default();
-                self.transcript.load_messages(&messages);
+                // Read in place: cloning the whole history first cost a big
+                // session's copy on the UI thread.
+                let messages = event["messages"].as_array().map_or(&[][..], Vec::as_slice);
+                self.transcript.load_messages(messages);
                 self.refresh_stats(cx);
             }
             Some("session_info_changed") => {
