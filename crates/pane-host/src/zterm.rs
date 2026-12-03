@@ -30,6 +30,69 @@ const PASTE_PIECE: usize = 600;
 pub struct ZtermHost {
     bin: String,
     session: String,
+    /// zanagsu #1: one ctl connection to the session's server, kept open:
+    /// a bridge reads its pane every 40 ms while Claude Code works, and a
+    /// `zterm read` process per read was ~90 % of that read's CPU (17.5 %
+    /// of a core with 8 working). The server answers any number of `CTL`
+    /// frames on one connection. `None` until the first read, and again
+    /// after one failed (the server upgraded in place, or went away).
+    ctl: std::sync::Mutex<Option<CtlConn>>,
+}
+
+/// zanagsu #1: a ctl connection to zterm's server (`proto.rs`: a frame is
+/// `[u32 LE len][u8 kind][u64 LE id][data]`, a `CTL` is JSON and its
+/// `CTL_REPLY` carries the same id).
+struct CtlConn {
+    stream: std::os::unix::net::UnixStream,
+    next: u64,
+}
+
+const CTL: u8 = 12;
+const CTL_REPLY: u8 = 109;
+/// The longest a read waits on the server, like `zterm`'s own ctl.
+const CTL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl CtlConn {
+    fn open(path: &std::path::Path) -> std::io::Result<Self> {
+        let stream = std::os::unix::net::UnixStream::connect(path)?;
+        stream.set_read_timeout(Some(CTL_TIMEOUT))?;
+        stream.set_write_timeout(Some(CTL_TIMEOUT))?;
+        Ok(Self { stream, next: 1 })
+    }
+
+    /// One request and its reply: `Ok(Err(said))` is the server's own no.
+    fn request(&mut self, req: &serde_json::Value) -> std::io::Result<std::result::Result<serde_json::Value, String>> {
+        use std::io::{Read, Write};
+        let id = self.next;
+        self.next += 1;
+        let data = req.to_string();
+        let mut frame = Vec::with_capacity(13 + data.len());
+        frame.extend_from_slice(&((9 + data.len()) as u32).to_le_bytes());
+        frame.push(CTL);
+        frame.extend_from_slice(&id.to_le_bytes());
+        frame.extend_from_slice(data.as_bytes());
+        self.stream.write_all(&frame)?;
+        loop {
+            let mut len = [0u8; 4];
+            self.stream.read_exact(&mut len)?;
+            let len = u32::from_le_bytes(len) as usize;
+            if !(9..=(64 << 20)).contains(&len) {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "zterm frame of impossible length"));
+            }
+            let mut body = vec![0u8; len];
+            self.stream.read_exact(&mut body)?;
+            let got = u64::from_le_bytes(body[1..9].try_into().unwrap_or_default());
+            if body[0] != CTL_REPLY || got != id {
+                continue;
+            }
+            let reply: serde_json::Value = serde_json::from_slice(&body[9..])
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+            if reply["ok"].as_bool() == Some(true) {
+                return Ok(Ok(reply));
+            }
+            return Ok(Err(reply["error"].as_str().unwrap_or("zterm said no").to_string()));
+        }
+    }
 }
 
 impl ZtermHost {
@@ -44,6 +107,7 @@ impl ZtermHost {
         Self {
             bin: bin.into(),
             session: session.to_string(),
+            ctl: std::sync::Mutex::new(None),
         }
     }
 
@@ -100,11 +164,69 @@ impl ZtermHost {
         // plain `--visible` trims every row). A zterm without it (an old
         // client says "unknown option", an old server ignores it) reads as
         // before.
-        let screen = match self.output(&["read", pane.as_str(), "--visible", "--exact"]) {
-            Ok(screen) => screen,
-            Err(_) => self.output(&["read", pane.as_str(), "--visible"])?,
+        let screen = match self.ctl_read(&pane, true) {
+            Some(screen) => screen?,
+            None => match self.output(&["read", pane.as_str(), "--visible", "--exact"]) {
+                Ok(screen) => screen,
+                Err(_) => self.output(&["read", pane.as_str(), "--visible"])?,
+            },
         };
         Ok(draft_from_screen(&screen))
+    }
+
+    /// zanagsu #1: `zterm read PANE --visible [--exact]` over the kept ctl
+    /// connection, its text trimmed as the command's stdout was. `None`
+    /// when the server cannot be reached that way (no socket where this
+    /// process looks, a connection cut twice): the caller runs `zterm`.
+    fn ctl_read(&self, pane: &str, exact: bool) -> Option<Result<String>> {
+        let pane: u64 = pane.parse().ok()?;
+        let req = serde_json::json!({
+            "cmd": "read",
+            "pane": pane,
+            "lines": null,
+            "visible": true,
+            "exact": exact,
+            "ansi": false,
+        });
+        let mut conn = self.ctl.lock().ok()?;
+        // A kept connection that broke (the server upgraded in place: `exec`
+        // cuts every connection) is opened once more, like zterm's own retry.
+        for _ in 0..2 {
+            if conn.is_none() {
+                *conn = Some(CtlConn::open(&self.socket()).ok()?);
+            }
+            match conn.as_mut()?.request(&req) {
+                Ok(Ok(reply)) => {
+                    let text = reply["text"].as_str().unwrap_or_default();
+                    return Some(Ok(text.trim().to_string()));
+                }
+                Ok(Err(said)) => return Some(Err(anyhow!("{said}"))),
+                Err(_) => *conn = None,
+            }
+        }
+        None
+    }
+
+    /// The session's socket, where `zterm` itself looks: `--session` when it
+    /// is not the default one, else `$ZTERM_SESSION`, else `default`, under
+    /// `$XDG_RUNTIME_DIR/zterm` (or `/tmp/zterm-<uid>`).
+    fn socket(&self) -> PathBuf {
+        let session = match self.session.as_str() {
+            DEFAULT_SESSION => std::env::var("ZTERM_SESSION")
+                .ok()
+                .filter(|session| !session.is_empty())
+                .unwrap_or_else(|| DEFAULT_SESSION.to_string()),
+            session => session.to_string(),
+        };
+        let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
+            Some(dir) => PathBuf::from(dir).join("zterm"),
+            None => {
+                use std::os::unix::fs::MetadataExt;
+                let uid = std::fs::metadata("/proc/self").map(|meta| meta.uid()).unwrap_or_default();
+                PathBuf::from(format!("/tmp/zterm-{uid}"))
+            }
+        };
+        dir.join(format!("{session}.sock"))
     }
 
     /// zanagsu: the cursor to the end of a box holding `draft`. Claude Code's
@@ -306,7 +428,10 @@ impl PaneHost for ZtermHost {
 
     fn screen(&self, pane: u64) -> Option<String> {
         let pane = pane.to_string();
-        self.output(&["read", pane.as_str(), "--visible"]).ok()
+        match self.ctl_read(&pane, false) {
+            Some(screen) => screen.ok(),
+            None => self.output(&["read", pane.as_str(), "--visible"]).ok(),
+        }
     }
 
     fn set_draft(&self, pane: u64, text: &str) -> Result<()> {
@@ -427,18 +552,28 @@ fn run_timeout(argv: Vec<String>) -> Result<String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| anyhow!("cannot run {}: {error}", argv[0]))?;
-    let start = std::time::Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+    // zanagsu #43: the child is waited on, not polled every 5 ms (up to 5 ms
+    // on every focus or rename); a watchdog kills it past 3 s. Its pipes are
+    // read to their end first (they close when it exits or is killed) and
+    // it is reaped only after the watchdog is done: the pid it signals is
+    // still this child's, never a reused one.
+    let pid = child.id();
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        let late = matches!(
+            finished.recv_timeout(std::time::Duration::from_secs(3)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        if late {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
         }
-        if start.elapsed() > std::time::Duration::from_secs(3) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(anyhow!("`{}` took more than 3 s", argv.join(" ")));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    };
+        late
+    });
     let mut out = String::new();
     let mut err = String::new();
     if let Some(mut stdout) = child.stdout.take() {
@@ -446,6 +581,12 @@ fn run_timeout(argv: Vec<String>) -> Result<String> {
     }
     if let Some(mut stderr) = child.stderr.take() {
         let _ = stderr.read_to_string(&mut err);
+    }
+    let _ = done.send(());
+    let late = watchdog.join().unwrap_or(false);
+    let status = child.wait()?;
+    if late {
+        return Err(anyhow!("`{}` took more than 3 s", argv.join(" ")));
     }
     if !status.success() {
         let said = err.trim();

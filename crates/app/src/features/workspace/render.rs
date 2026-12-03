@@ -186,6 +186,12 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::shared::diagnostics::render("Workspace");
         self.sync_strip_hosts(window, cx); // zanagsu
+        // zanagsu (#14): a pane waiting to be on screen (a focus from zterm
+        // or one to send to it) is looked at right after this frame, not on
+        // the link's next timer.
+        if self.zterm_link.host_focus.is_some() || self.zterm_link.want_focus.is_some() {
+            self.zterm_link.kick();
+        }
         // Follow keyboard focus into panes (a terminal focused by its own click).
         if let Some(tab) = self.tab()
             && let Some(inside) = tab.leaves().into_iter().find(|id| {

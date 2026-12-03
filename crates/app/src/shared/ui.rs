@@ -555,6 +555,10 @@ pub fn apply_theme(cx: &mut App) {
         theme.mono_font_size = px(code_size * scale);
         theme.radius = px(8. * scale);
         theme.radius_lg = px(12. * scale);
+        // zanagsu (#10): the caret blinks while the person types or moves
+        // it, and stays lit 5 s after: an idle window draws no frames.
+        theme.cursor_blink = gpui_kit::base::input::CursorBlink::blinking(std::time::Duration::from_millis(500))
+            .with_idle_timeout(std::time::Duration::from_secs(5));
     });
 }
 
@@ -1532,6 +1536,12 @@ pub(crate) fn working(label: impl Into<SharedString>, color: Hsla) -> Div {
 /// clamped to half the shorter side, so a large one runs a circle.
 #[track_caller]
 pub fn orbit(color: Hsla, radius: Rems) -> Div {
+    orbit_every(color, radius, SLOW_FRAME)
+}
+
+/// [`orbit`], stepping every `delay`.
+#[track_caller]
+fn orbit_every(color: Hsla, radius: Rems, delay: Duration) -> Div {
     let phase = live_phase(2.4);
     div()
         .size_full()
@@ -1545,7 +1555,7 @@ pub fn orbit(color: Hsla, radius: Rems) -> Div {
             )
             .size_full(),
         )
-        .child(frames_every(SLOW_FRAME))
+        .child(frames_every(delay))
 }
 
 /// A sidebar section tab: inactive sections are icons, the active one has a label.
@@ -1602,9 +1612,15 @@ pub(crate) fn tab_work_orbit(radius: Rems, reduce_motion: bool) -> Div {
     if reduce_motion {
         overlay.border_1().border_color(accent().opacity(0.65))
     } else {
-        overlay.child(orbit(accent(), radius))
+        overlay.child(orbit_every(accent(), radius, ORBIT_FRAME))
     }
 }
+
+/// zanagsu (#7): how often the rail's and the tab strip's orbits step. They
+/// sit in the workspace, whose every frame lays the whole window out, and
+/// run while any pane works (its tab on screen or not): 10 steps a second
+/// instead of 30 keep the streak moving at a third of the frames.
+const ORBIT_FRAME: Duration = Duration::from_millis(100);
 
 /// A five-second orbit with a pause on each side, for compaction in progress.
 #[track_caller]

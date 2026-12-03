@@ -99,11 +99,28 @@ impl Workspace {
             return;
         };
         self.zterm_link.start(&config);
+        // zanagsu (#14): the link's threads ring when they reported
+        // something, and the tick runs then; the timer is only the net for
+        // what waits here (a focus to send, a tab to show), 50 ms while
+        // something does and 1 s otherwise.
+        let mut woken = self.zterm_link.woken();
         self.zterm_link.poll = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut wait = Duration::from_millis(50);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
+                let timer = cx.background_executor().timer(wait);
+                match woken.clone() {
+                    Some(ring) => {
+                        let rang = smol::future::or(async { ring.recv().await.is_ok() }, async {
+                            timer.await;
+                            true
+                        })
+                        .await;
+                        if !rang {
+                            woken = None;
+                        }
+                    }
+                    None => timer.await,
+                }
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     this.zterm_link.user_nav = false;
                     this.zterm_adopt_kept(window, cx);
@@ -126,11 +143,25 @@ impl Workspace {
                     this.zterm_commands(window, cx);
                     this.zterm_send_shown();
                     this.zterm_dump();
+                    wait = this.zterm_tick_wait();
                 }) else {
                     break;
                 };
             }
         }));
+    }
+
+    /// zanagsu (#14): how long the tick may sleep with no ring from the
+    /// link: short while something here waits on time or on the screen.
+    fn zterm_tick_wait(&self) -> Duration {
+        let link = &self.zterm_link;
+        let waiting = link.want_focus.is_some()
+            || link.host_focus.is_some()
+            || link.user_nav
+            || !link.kept_terminals.is_empty()
+            || !link.listed()
+            || std::env::var_os("GSG_LINK_CMD").is_some();
+        Duration::from_millis(if waiting { 50 } else { 1000 })
     }
 
     /// zanagsu: the terminals a hot reload left attached to the host's panes
