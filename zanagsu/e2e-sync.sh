@@ -378,7 +378,7 @@ if grep -q 'working | ask | done | idle) want_stdin' "$AGENT_STATE"; then
     sleep 0.5
     t0=$(date +%s%3N)
     z send "$pa2" "CLEAR clear-b" --submit --force >/dev/null
-    ms=$(rwait "$tmp/clear-b.jsonl" "$LIMIT_MS" dump_tp "$pa2") || fail "the desktop rail still names $(dump_tp "$pa2") for $pa2 after /clear"
+    ms=$(rwait "$tmp/clear-b.jsonl" "$LIMIT_MS" dump_tp "$pa2") || fail "the desktop rail named clear-b.jsonl for $pa2 ${ms} ms after /clear (limit $LIMIT_MS; now: $(dump_tp "$pa2"))"
     ev=$(grep '"ev":"state"' "$tmp/clear.ev" | grep 'clear-b.jsonl' | head -n1 | cut -d' ' -f1)
     [ -n "$ev" ] || fail "zterm events gave no state with clear-b.jsonl after /clear in idle (the bridge needs it to switch)"
     echo "   zterm ev state with the new .jsonl: $((ev - t0)) ms (send included); rail: ${ms} ms"
