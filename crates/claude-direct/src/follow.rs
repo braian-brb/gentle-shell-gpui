@@ -1254,9 +1254,10 @@ impl Follow {
             && record["origin"]["kind"]
                 .as_str()
                 .is_none_or(|kind| kind == "human")
-            && let Some(text) = record["message"]["content"].as_str()
+            && !is_tool_result(record)
         {
-            self.delivered(text, out)?;
+            // zanagsu: a prompt with an image is blocks, not a string.
+            self.delivered(&text_of(&record["message"]["content"]), out)?;
         }
         // The same records are what the app asks about in its Desktop channel:
         // the subagents it opened and the commands it sent to the background.
@@ -1848,11 +1849,14 @@ fn is_typed_prompt(record: &Value) -> bool {
             .is_none_or(|kind| kind == "human")
         && record["isCompactSummary"] != true
         && record["isVisibleInTranscriptOnly"] != true
-        && record["isCompactSummary"] != true
-        && record["isVisibleInTranscriptOnly"] != true
-        && record["message"]["content"].as_str().is_some_and(|text| {
-            !text.trim_start().starts_with('<') && !text.starts_with("[Request interrupted")
-        })
+        && !is_tool_result(record)
+        && {
+            // zanagsu: a prompt with an image is blocks: its text is the prompt.
+            let text = text_of(&record["message"]["content"]);
+            !text.trim().is_empty()
+                && !text.trim_start().starts_with('<')
+                && !text.starts_with("[Request interrupted")
+        }
 }
 
 /// The model a session record says the pane runs, against `current`, as the
