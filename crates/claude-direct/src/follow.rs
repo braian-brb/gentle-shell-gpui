@@ -3307,14 +3307,18 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         let first = lines[..end].iter().position(|line| {
             line.starts_with("  ") && !line.trim().is_empty() && !line.trim_end().ends_with('»')
         })?;
-        // zanagsu: a code block of the answer is drawn with a bar (`  ▎ L28-11:
-        // …`): those rows are its text. Only a tool card in there is no answer;
-        // taking every `▎` row as one gave no item once a fenced answer's `●`
-        // scrolled off, the live block closed (kept) a second later and its
-        // record ended it again (e2e-live #28, twice with a code fence).
-        if lines[first..end].iter().any(|line| {
-            !line.is_empty() && (!line.starts_with("  ") || is_card(line.trim_start()))
-        }) {
+        // zanagsu: a code block of the answer is drawn with a bar, indented
+        // under the answer like the rest of its text (`  ▎ L28-11: …`, `  ▎ -
+        // item`, `  ▎ $ cmd`, `  ▎     return x`): those rows are its text,
+        // whatever follows the bar. A tool card is no answer, but Claude Code
+        // 2.1.336 draws it at column 0 (`▎ • Write {}`, `▎ $ echo hola`, `▎
+        // read a.txt  ✓ 0.2s`: cc-tools' ToolUse rows sit beside the answer,
+        // not inside it), and any row at column 0 already ends the answer
+        // here. Reading an indented `▎ - item` or `▎  code` as a card gave no
+        // item once a fenced answer's `●` scrolled off, the live block closed
+        // (kept) a second later and its record ended it again (e2e-live #28,
+        // twice with a code fence).
+        if lines[first..end].iter().any(|line| !line.is_empty() && !line.starts_with("  ")) {
             return None;
         }
         let rest: Vec<String> = lines[first..end]
@@ -3557,9 +3561,21 @@ mod tests {
         assert!(text.starts_with("▎ L28-9: Una cafetera"), "{text}");
         assert!(text.ends_with("▎ L28-11: El viento mueve las cortinas de la ventana abierta"), "{text}");
         assert!(!text.contains("MSG-28"), "{text}");
-        // A tool card in those rows is still no answer.
-        let card = scr.replace("  ▎ silencio.", "  ▎  read a.txt  ✓ 0.2s");
-        assert_eq!(live_item(&card), None);
+        // Fence rows that start with a symbol and a space (a list, a
+        // heading, a prompt, a quote, a table) or with code's own indent are
+        // still the answer's text, not tool cards.
+        for row in ["- item", "# x", "$ cmd", "> cita", "* x", "| a | b |", "    return x", "• punto"] {
+            let fenced = scr.replace("  ▎ silencio.", &format!("  ▎ {row}"));
+            let (_, text) = live_item(&fenced).unwrap_or_else(|| panic!("no item with `  ▎ {row}`"));
+            assert!(text.contains(&format!("▎ {row}")), "{row}: {text}");
+            assert!(text.ends_with("▎ L28-11: El viento mueve las cortinas de la ventana abierta"), "{text}");
+        }
+        // A tool card (Claude Code draws it at column 0) in those rows is
+        // still no answer.
+        for card in ["▎  read a.txt  ✓ 0.2s", "▎ • Write {}", "▎ $ echo hola", "▎ \u{f15c} read a.txt  ✓ 0.2s"] {
+            let card = scr.replace("  ▎ silencio.", card);
+            assert_eq!(live_item(&card), None, "{card}");
+        }
     }
 
     #[test]
