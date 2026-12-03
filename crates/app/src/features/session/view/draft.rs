@@ -145,6 +145,8 @@ pub(in crate::features::session) struct DraftShare {
     /// prompt in the box as a draft and put it back in the composer (sent
     /// twice with another Enter).
     kept_sent: Option<(u64, Vec<String>, Option<Instant>)>,
+    /// zanagsu: the box as the newest read found it, whoever owns the draft.
+    last_read: Option<String>,
     /// The prompts sent while a push was on its way, in order: they go when
     /// the push lands, so the bridge never types into a box the push is still
     /// filling, or when the share stops (never dropped with it).
@@ -514,6 +516,7 @@ impl SessionView {
         {
             let busy = self.busy();
             self.draft.sent_settles(draft.as_deref(), busy);
+            self.draft.last_read = draft.clone();
             self.draft_box_images(draft.is_some(), images, window, cx);
             self.draft_apply(draft, window, cx);
         }
@@ -651,6 +654,43 @@ impl SessionView {
         // zanagsu: a long paste's token included (see `draft_apply`).
         self.draft_replaces(&composer, &text, cx);
         self.set_composer(&text, window, cx);
+    }
+
+    /// zanagsu: before a prompt goes from a composer holding images, pastes
+    /// or files (the draft lives only here then, and the box is not pushed
+    /// nor read into the composer): text written in the box meanwhile, in
+    /// zterm, would be emptied by the bridge with nobody seeing it. It goes
+    /// at the end of the composer instead, with a line saying so, and that
+    /// Enter sends nothing: `true` when so.
+    pub(in crate::features::session) fn draft_box_unseen(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.draft.pane.is_none() || !self.has_local_tokens() {
+            return false;
+        }
+        let Some(text) = self.draft.last_read.clone() else {
+            return false;
+        };
+        if text.trim().is_empty() || self.draft.knew(&text) || shows_sent(&self.draft.sent, &text) {
+            return false;
+        }
+        let composer = self.composer.read(cx).value().to_string();
+        if composer.contains(text.trim()) {
+            self.draft.know(text);
+            return false;
+        }
+        let joined = format!("{}\n\n{}", composer.trim_end(), text.trim());
+        let end = joined.len();
+        self.set_composer_text(joined, end, window, cx);
+        self.draft.know(text);
+        self.note(
+            "The pane's box had text written in zterm: it is now at the end of your message. Enter again to send."
+                .into(),
+            cx,
+        );
+        true
     }
 
     /// zanagsu: the box's `text` is about to replace the composer's own
