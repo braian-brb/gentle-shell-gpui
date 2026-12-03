@@ -158,21 +158,23 @@ wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane 
 sleep 3
 is_box "" || fail "the box is not empty at the start: '$(box)'"
 shot 0-up
-# Groups b and c start typing on a desktop that just came up: under load (the
-# gate's lanes) its first keys went nowhere (c: 'desde zterm' never left the
-# box, no draft-trace at all; a: case 1 typed into nothing). A probe char
-# first, until the box shows it, so their first case starts on a composer that
-# already pushes. Not for a: case 0 reopens the desktop and checks exactly that
-# the first keys arrive.
+# A desktop that just came up (or was reopened) under load (the gate's lanes)
+# dropped its first keys: no draft-trace at all, the box untouched (c: case 9
+# 'desde zterm' never erased; a: case 1 typed into nothing). A probe char
+# first, again every 4 s until the box shows it, so each group's first case
+# starts on a composer that already pushes. Six misses (24 s) fail: the bug
+# of case 0 (03/12 15:55) was keys that NEVER reached the box.
 starts_x() { case "$(box)" in x*) return 0 ;; esac; return 1; }
-if [ "$G" = b ] || [ "$G" = c ]; then
+warm_up() {
     i=0
     until wtype -s 300 x && wait_for 4 starts_x; do
-        i=$((i + 1)); [ $i -ge 6 ] && fail "warm-up: 6 probe chars never reached the box"
+        i=$((i + 1)); [ $i -ge 6 ] && fail "$1: 6 probe chars never reached the box"
     done
+    [ $i = 0 ] || echo "note: $1: the box took the probe char at try $((i + 1))"
     n_bs=8; bs
-    box_settles "" "warm-up erased"
-fi
+    box_settles "" "$1: probe erased"
+}
+case $G in b | c) warm_up "warm-up" ;; esac
 
 # The most image blocks one user message of the pane's session carries.
 proj="$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
@@ -215,6 +217,7 @@ wait_for 20 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane 
 sleep 3
 is_box "" || fail "the box is not empty after reopening: '$(box)'"
 z read "$pane" --visible | grep -q "Claude Code v" || fail "the pane is not on Claude Code's welcome screen"
+warm_up "0. reopened desktop"
 
 echo "== 1. typed in the composer -> the box"
 wtype -s 300 "hola desde el desktop"
