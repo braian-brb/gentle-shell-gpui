@@ -40,7 +40,9 @@ cat >"$tmp/bin/claude" <<EOF
 echo \$\$ >>"$tmp/fake.pids"
 echo "FAKE-CLAUDE \$*"
 [ -e "$tmp/state-on" ] && ZTERM_AGENT_PID=\$\$ "$HOME/.local/bin/zterm-agent-state" claude idle </dev/null
-exec sleep 600
+sleep 600 &
+echo \$! >>"$tmp/fake.pids"
+wait
 EOF
 chmod +x "$tmp/bin/claude"
 export PATH="$tmp/bin:$PATH"

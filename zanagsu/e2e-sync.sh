@@ -52,7 +52,9 @@ while read line; do
     # "CLEAR id": Claude Code's /clear, SessionStart (idle) with a new session.
     case \$line in "CLEAR "*) printf '{"hook_event_name":"SessionStart","source":"clear","session_id":"%s","transcript_path":"$tmp/%s.jsonl"}' "\${line#CLEAR }" "\${line#CLEAR }" | ZTERM_AGENT_PID=\$\$ "$AGENT_STATE" claude idle ;; esac
 done
-exec sleep 600
+sleep 600 &
+echo \$! >>"$tmp/fake.pids"
+wait
 EOF
 chmod +x "$tmp/bin/claude"
 export PATH="$tmp/bin:$PATH"
