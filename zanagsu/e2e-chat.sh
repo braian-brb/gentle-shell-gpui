@@ -600,9 +600,32 @@ T
     out_expect 'map(select(.type == "agent_end")) | length == 1' "the turn stayed open while the subagent's clock ticked"
 }
 
+# ⚡2 with nothing running: two gates stopped with TaskStop read `running`.
+# Three background commands: one finished (its task-notification), one
+# stopped (TaskStop's own result, no notification), one still running. The
+# last jobs list the app gets has 1 running (the chip's ⚡1, the card's
+# «Running») and 2 ended (the card's «Finished»).
+bg_bash() { rec "$(msg "m$1" "{\"type\":\"tool_use\",\"id\":\"t$1\",\"name\":\"Bash\",\"input\":{\"command\":\"sleep 99\",\"description\":\"Gate $1\",\"run_in_background\":true}}")"; rec "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t$1\",\"content\":\"Command running in background with ID: j$1. Output is being written to: /tmp/j$1.output\"}]}}"; }
+case_jobs_running_finished() {
+    u_prompt "gates"; bg_bash done; bg_bash stop; bg_bash live
+    rec '{"type":"user","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>\n<task-id>jdone</task-id>\n<tool-use-id>tdone</tool-use-id>\n<status>completed</status>\n<summary>Background command \"Gate done\" completed (exit code 0)</summary>\n</task-notification>"}}'
+    a_text m1 "listo"; turn_done; cmd STATE done "$J"; start_bridge
+    # Live: the stop comes after the tab opened.
+    u_prompt "pará el gate"; cmd STATE working "$J"
+    rec "$(msg mk '{"type":"tool_use","id":"tkill","name":"TaskStop","input":{"task_id":"jstop"}}')"
+    rec '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tkill","content":"{\"message\":\"Successfully stopped task: jstop (sleep 99)\",\"task_id\":\"jstop\"}"}]},"toolUseResult":{"message":"Successfully stopped task: jstop (sleep 99)","task_id":"jstop","task_type":"local_bash"}}'
+    a_text m2 "parado"; turn_done; cmd STATE done "$J"
+    finish 1
+    jobs='[.[] | select(.method == "setWidget") | .widgetLines[0] | fromjson? | select(.event == "jobs_update") | .data.jobs] | last'
+    out_expect "$jobs | length == 3" "the jobs list does not have the three gates"
+    out_expect "$jobs | map(select(.status == \"running\")) | length == 1" "running is not 1 (⚡1)"
+    out_expect "$jobs | map(select(.status == \"running\") | .id) == [\"jlive\"]" "the running one is not the live gate"
+    out_expect "$jobs | map(select(.status != \"running\")) | length == 2" "finished is not 2 (done + stopped)"
+}
+
 all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
  stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
- record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short background_agent_idle"
+ record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short background_agent_idle jobs_running_finished"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi
