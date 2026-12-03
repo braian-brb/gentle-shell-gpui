@@ -474,9 +474,18 @@ impl Follow {
         match command["type"].as_str().unwrap_or_default() {
             "prompt" => self.prompt(command, id, out),
             "abort" => self.abort(id, out),
+            // zanagsu: written straight from the messages: a big session's
+            // were cloned whole into the answer first.
             "get_messages" => {
-                let messages = self.messages.clone();
-                self.respond(out, id, "get_messages", json!({"messages": messages}), true)
+                trace_event(&json!({"type": "response", "command": "get_messages"}));
+                write!(
+                    out,
+                    r#"{{"id":{id},"type":"response","command":"get_messages","success":true,"data":{{"messages":"#
+                )?;
+                serde_json::to_writer(&mut *out, &self.messages)?;
+                writeln!(out, "}}}}")?;
+                out.flush()?;
+                Ok(())
             }
             // `gentle:desktop` is what the app's gate reads to open the
             // Desktop channel (see `desktop::commands`).
@@ -1009,12 +1018,21 @@ impl Follow {
             self.live_gone = None;
             self.stopping = None;
         }
-        self.messages = resume::load_file(&path);
+        // The tab opens on this session's history and follows the records
+        // written from here on; its subagents are read from their own files.
+        // zanagsu: the file is read once: the same records are the history
+        // (`get_messages`) and the Desktop lists' past (it was read twice and
+        // the messages cloned, ~40 % of opening a big session).
+        self.transcript_tail = Tail::default();
+        let records = self.transcript_tail.read(&path).unwrap_or_default();
+        let mut messages = Vec::new();
+        for record in &records {
+            resume::append(&mut messages, record);
+        }
         // zanagsu: the token use the opening history already says, so the tab
         // starts with the context it has (the stats read below).
-        let history = self.messages.clone();
         self.summed.clear();
-        for message in &history {
+        for message in &messages {
             if message["role"] == "assistant" && message["usage"].is_object() {
                 self.saw_usage(
                     &message["usage"],
@@ -1022,10 +1040,8 @@ impl Follow {
                 );
             }
         }
-        // The tab opens on this session's history and follows the records
-        // written from here on; its subagents are read from their own files.
-        self.transcript_tail = Tail::default();
-        self.history = Some(self.transcript_tail.read(&path).unwrap_or_default());
+        self.messages = messages;
+        self.history = Some(records);
         self.subagents = Some(path.with_extension("").join("subagents"));
         self.subagent_tails.clear();
         self.known_subagents.clear();

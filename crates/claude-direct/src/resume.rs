@@ -145,7 +145,9 @@ pub fn load_transcript(cwd: &Path, session: &str) -> Vec<Value> {
 
 /// Claude Code's transcript records as Pi messages: the session's own
 /// messages only (a subagent's sidechain is not the conversation) and in the
-/// order they were written.
+/// order they were written. (A followed pane reads its file through its own
+/// tail instead, once: `follow.rs`.)
+#[cfg(test)]
 pub fn load_file(path: &Path) -> Vec<Value> {
     let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();
@@ -160,35 +162,42 @@ pub fn load_file(path: &Path) -> Vec<Value> {
 pub fn messages_in(records: impl IntoIterator<Item = Value>) -> Vec<Value> {
     let mut messages: Vec<Value> = Vec::new();
     for record in records {
-        if record["isSidechain"] == true || record["isMeta"] == true {
-            continue;
-        }
-        // zanagsu: every message keeps its record's time (Unix ms), and
-        // Claude Code's `turn_duration` marks the last one as its turn's end,
-        // so the chat shows when each prompt went and how long its reply took.
-        let at = record["timestamp"]
-            .as_str()
-            .and_then(crate::desktop::iso_ms);
-        if record["type"] == "system" && record["subtype"] == "turn_duration" {
-            if let Some(last) = messages.last_mut() {
-                last["turnDurationMs"] = record["durationMs"].clone();
-                if let Some(at) = at {
-                    last["turnEndAt"] = json!(at);
-                }
+        append(&mut messages, &record);
+    }
+    messages
+}
+
+/// zanagsu: one more record of the transcript into its messages, as
+/// [`messages_in`] reads them: a followed pane keeps its conversation whole
+/// as it grows (`get_messages`), reading each record once.
+pub(crate) fn append(messages: &mut Vec<Value>, record: &Value) {
+    if record["isSidechain"] == true || record["isMeta"] == true {
+        return;
+    }
+    // zanagsu: every message keeps its record's time (Unix ms), and
+    // Claude Code's `turn_duration` marks the last one as its turn's end,
+    // so the chat shows when each prompt went and how long its reply took.
+    let at = record["timestamp"]
+        .as_str()
+        .and_then(crate::desktop::iso_ms);
+    if record["type"] == "system" && record["subtype"] == "turn_duration" {
+        if let Some(last) = messages.last_mut() {
+            last["turnDurationMs"] = record["durationMs"].clone();
+            if let Some(at) = at {
+                last["turnEndAt"] = json!(at);
             }
-            continue;
         }
-        let before = messages.len();
-        push_messages(&record, &mut messages);
-        if let Some(at) = at {
-            for message in messages.iter_mut().skip(before) {
-                if !message["timestamp"].is_u64() {
-                    message["timestamp"] = json!(at);
-                }
+        return;
+    }
+    let before = messages.len();
+    push_messages(record, messages);
+    if let Some(at) = at {
+        for message in messages.iter_mut().skip(before) {
+            if !message["timestamp"].is_u64() {
+                message["timestamp"] = json!(at);
             }
         }
     }
-    messages
 }
 
 fn push_messages(record: &Value, messages: &mut Vec<Value>) {
