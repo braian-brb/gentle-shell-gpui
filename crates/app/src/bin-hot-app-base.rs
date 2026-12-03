@@ -53,12 +53,37 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
+/// zanagsu: where each load's copy of the .so goes: `hot-loaded` beside the
+/// app's folder (target/hot-daily/hot-loaded), on the build's disk. In /tmp
+/// (tmpfs) a deleted copy that stays mapped keeps all its pages in RAM: 87 MB
+/// more per reload, for the life of the desktop. On disk they are page cache
+/// the kernel can drop (and btrfs copies by reflink). Copies a dead base left
+/// (killed between copy and delete) go at start.
+fn load_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = app_path().parent().and_then(Path::parent).map(|d| d.join("hot-loaded"));
+        let Some(dir) = dir.filter(|d| std::fs::create_dir_all(d).is_ok()) else {
+            return std::env::temp_dir();
+        };
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let pid = name.strip_prefix("hot-app-").and_then(|r| r.split('-').next());
+            if pid.is_some_and(|p| !Path::new("/proc").join(p).exists()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        dir
+    })
+    .clone()
+}
+
 /// Copies the .so to a fresh name (dlopen caches by path), loads it and checks
 /// its `HOT_UI_BASE_ID` before running any of its code. A failing dlopen (the
 /// new build wants symbols of another libhot_deps.so) also means relaunch.
 fn load(libs: &mut Vec<libloading::Library>) -> Result<Build, LoadErr> {
     let src = app_path();
-    let dst = std::env::temp_dir().join(format!("hot-app-{}-{}.so", std::process::id(), libs.len() + 1));
+    let dst = load_dir().join(format!("hot-app-{}-{}.so", std::process::id(), libs.len() + 1));
     std::fs::copy(&src, &dst).map_err(|e| LoadErr::Copy(format!("copy {}: {e}", src.display())))?;
     let lib = unsafe { libloading::Library::new(&dst) }.map_err(|e| LoadErr::Open(e.to_string()));
     let _ = std::fs::remove_file(&dst);
