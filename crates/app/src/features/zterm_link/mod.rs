@@ -358,6 +358,7 @@ impl Link {
                     backoff = (backoff * 2).min(Duration::from_secs(5));
                     continue;
                 };
+                let opened = Instant::now();
                 while let Some(event) = stream.next_event() {
                     let Ok(event) = event else { break };
                     events_dirty.store(true, Ordering::Relaxed);
@@ -378,8 +379,15 @@ impl Link {
                     }
                 }
                 // The stream ends when the host goes away: reopen shortly.
-                backoff = Duration::from_millis(200);
+                // zanagsu (#44): one that ends at once (no server for the
+                // session: `zterm events` starts and quits) waits longer each
+                // time, up to 5 s, instead of a new process every 200 ms; one
+                // that ran a while (the server swapped itself) starts over.
+                if opened.elapsed() > Duration::from_secs(5) {
+                    backoff = Duration::from_millis(200);
+                }
                 std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(5));
             }
         });
 
