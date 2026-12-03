@@ -3409,14 +3409,20 @@ fn queued_top(lines: &[&str]) -> Option<usize> {
                 if words.peek().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())) {
                     words.next();
                 }
-                let time = |w: &str| {
+                // after the word: its time (`6s`, `1m 4s`), the sent time and
+                // date (`20:33`, `03/12/2026`) and the pane's scrollbar
+                // (`█`, `│`, `━`) at the row's end
+                let tail = |w: &str| {
                     let digits = w.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-                    !digits.is_empty() && digits.len() < w.len() && digits.chars().all(|c| c.is_ascii_digit())
+                    let time = !digits.is_empty() && digits.len() < w.len() && digits.chars().all(|c| c.is_ascii_digit());
+                    let clock = w.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '/') && w.contains([':', '/']);
+                    let bar = w.chars().count() == 1 && w.chars().all(|c| ('\u{2500}'..='\u{259f}').contains(&c));
+                    time || clock || bar
                 };
                 glyph.chars().count() == 1
                     && !glyph.chars().all(char::is_alphanumeric)
                     && words.next() == Some("queued")
-                    && words.all(time)
+                    && words.all(tail)
             })
     };
     let mut top = lines.iter().position(|line| queued(line))?;
@@ -3584,6 +3590,12 @@ mod tests {
         // "queued" is not where the waiting messages start.
         assert_eq!(queued_top(&["▎ ✿ queued · 1m 4s"]), Some(0));
         assert_eq!(queued_top(&["▎ ✿ 2 queued 6s"]), Some(0));
+        // the pane's scrollbar closes the row (e2e-live #28 on 03/12)
+        assert_eq!(queued_top(&["▎ ✿ queued · 1s                                                    █"]), Some(0));
+        assert_eq!(queued_top(&["▎ ✿ queued · 1s          20:33 · 03/12/2026  │"]), Some(0));
+        let barred = screen("queued-mid-answer.txt").replace("▎ ✿ queued\n", "▎ ✿ queued · 1s                 █\n");
+        let (_, text) = live_item(&barred).unwrap();
+        assert!(text.ends_with("L28-12: El soporte técnico resp") && !text.contains("MSG-28"), "{text}");
         assert_eq!(queued_top(&["▎ ⌘ grep -rn queued src/  ✓ 0.2s"]), None);
         assert_eq!(queued_top(&["▎ > los jobs quedan queued y no arrancan   04:28 · 03/12/2026"]), None);
         // The head of an answer streaming in, no spinner (just the rule).
