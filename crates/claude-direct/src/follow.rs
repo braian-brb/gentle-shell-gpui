@@ -2771,8 +2771,12 @@ fn trace_event(record: &Value) {
         .filter_map(|block| block["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let text = record["assistantMessageEvent"]["content"]
+    // A `text_delta` carries only its new part (`delta`), the others the
+    // whole text (`content`).
+    let update = &record["assistantMessageEvent"];
+    let text = update["content"]
         .as_str()
+        .or_else(|| update["delta"].as_str())
         .unwrap_or(ended.as_str());
     let _ = writeln!(
         file,
