@@ -14,6 +14,11 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 GS=$(realpath "${GS_BIN:-$here/target/debug/gentle-shell-gpui}")
 ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
+# The hook script of that zterm's checkout (target/release/zterm ->
+# scripts/), else the installed one.
+AGENT_STATE=$(dirname "$(realpath "$(command -v "$ZTERM")")")/../../scripts/zterm-agent-state
+[ -x "$AGENT_STATE" ] || AGENT_STATE=$HOME/.local/bin/zterm-agent-state
+AGENT_STATE=${ZTERM_AGENT_STATE:-$AGENT_STATE}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-e2e-sync.XXXXXX")
 # Its own session name per run: pgrep below matches by it, and another
 # worktree may be running this same e2e at once.
@@ -37,11 +42,13 @@ mkdir -p "$tmp/bin"
 cat >"$tmp/bin/claude" <<EOF
 #!/bin/sh
 echo "FAKE-CLAUDE \$*"
-[ -e "$tmp/state-on" ] && ZTERM_AGENT_PID=\$\$ "$HOME/.local/bin/zterm-agent-state" claude idle </dev/null
+[ -e "$tmp/state-on" ] && ZTERM_AGENT_PID=\$\$ "$AGENT_STATE" claude idle </dev/null
 # "STATE x" typed into the pane sets its agent state, like the hooks would.
 while read line; do
     echo "GOT \$line"
-    case \$line in "STATE "*) ZTERM_AGENT_PID=\$\$ "$HOME/.local/bin/zterm-agent-state" claude "\${line#STATE }" </dev/null ;; esac
+    case \$line in "STATE "*) ZTERM_AGENT_PID=\$\$ "$AGENT_STATE" claude "\${line#STATE }" </dev/null ;; esac
+    # "CLEAR id": Claude Code's /clear, SessionStart (idle) with a new session.
+    case \$line in "CLEAR "*) printf '{"hook_event_name":"SessionStart","source":"clear","session_id":"%s","transcript_path":"$tmp/%s.jsonl"}' "\${line#CLEAR }" "\${line#CLEAR }" | ZTERM_AGENT_PID=\$\$ "$AGENT_STATE" claude idle ;; esac
 done
 sleep 600
 EOF
@@ -252,9 +259,13 @@ echo "   desktop still sane after external close (checked $(( ($(date +%s%N) - t
 shot 5-external-close
 
 echo "== 6. zterm space move renumbers; Alt+U (space 1) lands in the pane that is now first"
+# A zterm before fix/chat-4-zterm has no `ev move`: the rail sees the move at
+# its next read (500 ms), so the limit is that for it.
+MOVE_MS=$LIMIT_MS
+"$ZTERM" --help 2>&1 | grep -q "ev move" || { MOVE_MS=650; echo "   (this zterm has no ev move: limit ${MOVE_MS} ms)"; }
 z space move "$(space_of "$p3")" 1 >/dev/null || fail "zterm space move failed"
 until_is 1 space_of "$p3" || fail "pane $p3 is in space $(space_of "$p3") after the move, wanted 1"
-ms=$(rwait "1" "$LIMIT_MS" sh -c "jq -r --argjson p $p3 '.rows[] | select(.pane == \$p) | .space' '$tmp/link.json'") || fail "the desktop rail has pane $p3 out of space 1 ${ms} ms after the move"
+ms=$(rwait "1" "$MOVE_MS" sh -c "jq -r --argjson p $p3 '.rows[] | select(.pane == \$p) | .space' '$tmp/link.json'") || fail "the desktop rail has pane $p3 out of space 1 ${ms} ms after the move (limit $MOVE_MS)"
 echo "   rail renumbered: ${ms} ms"
 key -M alt u -m alt
 key -M alt 1 -m alt
@@ -357,4 +368,23 @@ alive "$pa2" || fail "the working agent $pa2 is gone in zterm after Cancel"
 [ "$(follow_pids "$pa2")" = 1 ] || fail "the chat of $pa2 closed after Cancel"
 echo "   working agent kept while asking and after Cancel"
 
-echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once, rename both ways, focus both ways, no focus by itself, focus of a new tab, closing a working agent asks first"
+echo "== 13. /clear in the agent (SessionStart idle, new session): zterm and the rail name the new .jsonl in <= ${LIMIT_MS} ms"
+if grep -q 'working | ask | done | idle) want_stdin' "$AGENT_STATE"; then
+    dump_tp() { jq -r --argjson p "$1" '.rows[] | select(.pane == $p) | .transcript // "none"' "$tmp/link.json" 2>/dev/null; }
+    z send "$pa2" "CLEAR clear-a" --submit --force >/dev/null
+    until_is "$tmp/clear-a.jsonl" dump_tp "$pa2" || fail "the desktop rail never named clear-a.jsonl for $pa2 ($(dump_tp "$pa2"))"
+    "$ZTERM" events --pane "$pa2" --session "$S" | perl -MTime::HiRes=time -ne '$|=1; printf "%d %s", time()*1000, $_' >"$tmp/clear.ev" &
+    pids="$pids $!"
+    sleep 0.5
+    t0=$(date +%s%3N)
+    z send "$pa2" "CLEAR clear-b" --submit --force >/dev/null
+    ms=$(rwait "$tmp/clear-b.jsonl" "$LIMIT_MS" dump_tp "$pa2") || fail "the desktop rail still names $(dump_tp "$pa2") for $pa2 after /clear"
+    ev=$(grep '"ev":"state"' "$tmp/clear.ev" | grep 'clear-b.jsonl' | head -n1 | cut -d' ' -f1)
+    [ -n "$ev" ] || fail "zterm events gave no state with clear-b.jsonl after /clear in idle (the bridge needs it to switch)"
+    echo "   zterm ev state with the new .jsonl: $((ev - t0)) ms (send included); rail: ${ms} ms"
+    [ $((ev - t0)) -le "$LIMIT_MS" ] || fail "zterm's ev state for /clear came $((ev - t0)) ms after (limit $LIMIT_MS)"
+else
+    echo "   skipped: $AGENT_STATE does not read the idle hook's session (zterm before fix/chat-4-zterm)"
+fi
+
+echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once, rename both ways, focus both ways, no focus by itself, focus of a new tab, closing a working agent asks first, /clear names the new session"

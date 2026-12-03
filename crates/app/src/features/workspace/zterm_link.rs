@@ -200,6 +200,7 @@ impl Workspace {
                     "pane": row.id, "space": row.space, "space_name": row.space_name,
                     "tab": row.tab, "name": crate::features::zterm_link::pane_name(row),
                     "agent": row.agent, "state": row.state,
+                    "transcript": row.transcript,
                     "follow": self.zterm_link.panes.contains_key(&row.id),
                 })
             })
