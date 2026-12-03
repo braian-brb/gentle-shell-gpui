@@ -199,6 +199,11 @@ pub struct Link {
     /// zanagsu: terminals a hot reload left to find again by their key in
     /// the restored tabs (the workspace adopts them once they are there).
     pub kept_terminals: HashMap<u64, String>,
+    /// zanagsu (#90): where each follow tab was (desktop space, tab index)
+    /// when a hot reload dropped the workspace. Follow tabs are not saved
+    /// and open again with the first read; there they go back to their
+    /// place, not to the end of the current space.
+    pub follow_slots: HashMap<u64, (usize, usize)>,
 }
 
 /// zanagsu: what a hot reload keeps of the link (stable types only, see
@@ -215,6 +220,9 @@ type KeptLink = (
     bool,
 );
 pub(crate) const KEEP: &str = "zterm-link";
+/// zanagsu (#90): [`Link::follow_slots`] across a hot reload, apart from
+/// [`KeptLink`] so a build before it still takes that back.
+const KEEP_SLOTS: &str = "zterm-link-follow-slots";
 
 /// zanagsu: what the host worker sends.
 enum Op {
@@ -285,11 +293,18 @@ impl Link {
             self.seeded,
         );
         gentle_keep::park(KEEP, kept);
+        gentle_keep::park(KEEP_SLOTS, (self.session.clone(), self.follow_slots.clone()));
     }
 
     /// zanagsu: take back what the last build's link parked, when it was for
     /// this session.
     fn unpark(&mut self, session: &str) {
+        if let Some((Some(was), slots)) =
+            gentle_keep::take::<(Option<String>, HashMap<u64, (usize, usize)>)>(KEEP_SLOTS)
+            && was == session
+        {
+            self.follow_slots = slots;
+        }
         let Some((was, dismissed, open, selected, manual, keys, seeded)) =
             gentle_keep::take::<KeptLink>(KEEP)
         else {

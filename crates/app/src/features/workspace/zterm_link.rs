@@ -72,6 +72,22 @@ fn mark(row: Option<&PaneInfo>) -> (Option<char>, Hsla) {
 /// person did with the mirror for the next build (`Link::park`).
 impl Drop for Workspace {
     fn drop(&mut self) {
+        // #90: where each follow tab is, for the next build to put it back.
+        let host_of: HashMap<PaneId, u64> =
+            self.zterm_link.panes.iter().map(|(host, pane)| (*pane, *host)).collect();
+        let mut slots = HashMap::new();
+        for (s, space) in self.spaces.iter().enumerate() {
+            for (t, tab) in space.tabs.iter().enumerate() {
+                for leaf in tab.leaves() {
+                    if let Some(host) = host_of.get(&leaf)
+                        && self.panes.get(&leaf).is_some_and(|pane| pane.follow)
+                    {
+                        slots.insert(*host, (s, t));
+                    }
+                }
+            }
+        }
+        self.zterm_link.follow_slots = slots;
         self.zterm_link.park();
     }
 }
@@ -1341,7 +1357,13 @@ impl Workspace {
             pane.follow = true;
         }
         self.zterm_link.panes.insert(row.id, id);
-        self.push_pane_tab(id, true, window, cx);
+        // #90: back where it was before a hot reload.
+        match self.zterm_link.follow_slots.remove(&row.id) {
+            Some((space, index)) if space < self.spaces.len() => {
+                self.insert_pane_tab(space, index, id, window, cx)
+            }
+            _ => self.push_pane_tab(id, true, window, cx),
+        }
     }
 
     /// zanagsu: ⌘⇧U -- the other side of a zterm pane: from its chat to the
@@ -1553,7 +1575,7 @@ impl Workspace {
     /// sits in stays, the chat appears in the sidebar and the rail as zterm
     /// lists the pane. Panes the person sent away are not opened again.
     fn zterm_autoopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows: Vec<PaneInfo> = self
+        let mut rows: Vec<PaneInfo> = self
             .zterm_link
             .rows()
             .iter()
@@ -1565,6 +1587,10 @@ impl Workspace {
         if rows.is_empty() {
             return;
         }
+        // #90: tabs that had a place go back to it in order, so each lands
+        // between the same neighbours; the rest go to the end after them.
+        let slots = &self.zterm_link.follow_slots;
+        rows.sort_by_key(|row| slots.get(&row.id).copied().unwrap_or((usize::MAX, usize::MAX)));
         let person = self.focused_pane();
         for row in rows {
             let cwd = PathBuf::from(&row.cwd);

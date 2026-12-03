@@ -100,6 +100,39 @@ impl Workspace {
         }
     }
 
+    /// zanagsu (#90): a tab for `pane` at `index` of space `space` (a follow
+    /// tab going back to its place after a hot reload), not shown: the
+    /// person keeps looking where they were.
+    pub(super) fn insert_pane_tab(
+        &mut self,
+        space: usize,
+        index: usize,
+        pane: PaneId,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.alloc_id();
+        let Some(space) = self.spaces.get_mut(space) else {
+            return;
+        };
+        let index = index.min(space.tabs.len());
+        space.tabs.insert(
+            index,
+            Tab {
+                id,
+                pinned: false,
+                state: TabState::Built {
+                    tree: PaneTree::Leaf(pane),
+                    focused: pane,
+                },
+            },
+        );
+        if space.tabs.len() > 1 && space.active >= index {
+            space.active += 1;
+        }
+        self.schedule_save(cx);
+    }
+
     /// Approximate on-screen size of each pane in the current tab.
     pub(super) fn pane_sizes(&self, window: &Window) -> Vec<(PaneId, f32, f32)> {
         let (w, h) = self.pane_area(window);
