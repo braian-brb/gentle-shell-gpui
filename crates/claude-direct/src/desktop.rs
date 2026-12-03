@@ -463,7 +463,9 @@ impl Desktop {
         if let Some(agent) = self.agents.get_mut(&agent_id) {
             agent.status = status.to_string();
             agent.active_tool = None;
-            agent.ended_at = ended_at;
+            // zanagsu: a second closing record that names no end (read again
+            // when a tab opens) keeps the end the first one gave.
+            agent.ended_at = ended.or(agent.ended_at).or(ended_at);
             moved = true;
         }
         // zanagsu: a job opened under the same id (a notification read before

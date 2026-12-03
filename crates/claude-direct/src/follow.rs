@@ -1304,6 +1304,9 @@ impl Follow {
                 "status": note.status,
                 "output_file": note.output_file,
                 "summary": note.summary,
+                // zanagsu: its end; without it `close` took "now" and every
+                // background subagent of the past looked just finished.
+                "timestamp": record["timestamp"],
             }));
             return records;
         }
@@ -4152,6 +4155,20 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
         meta["finished"] = json!(true);
         std::fs::write(&meta_path, meta.to_string()).unwrap();
+        // A background subagent also leaves its end in the session's own
+        // transcript: the task-notification Claude Code absorbed into a turn.
+        let note = format!(
+            "<task-notification>\n<task-id>a1b2c3d4e5f6</task-id>\n<tool-use-id>{}</tool-use-id>\n<status>completed</status>\n<summary>Agent finished</summary>\n</task-notification>",
+            meta["toolUseId"].as_str().unwrap()
+        );
+        let absorbed = json!({
+            "type": "attachment",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "attachment": {"type": "queued_command", "commandMode": "task-notification", "prompt": note},
+        });
+        let mut history = std::fs::read_to_string(&transcript).unwrap();
+        history.push_str(&format!("{absorbed}\n"));
+        std::fs::write(&transcript, history).unwrap();
         let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
         for name in ["agent-a1b2c3d4e5f6.jsonl", "agent-a1b2c3d4e5f6.meta.json"] {
             std::fs::File::options()
@@ -4174,6 +4191,7 @@ mod tests {
             .unwrap()
             .as_millis() as u64;
         assert!(now - ended > 3_600_000, "ended {} s ago: {agents}", (now - ended) / 1000);
+        let _ = std::fs::remove_dir_all(transcript.parent().unwrap());
     }
 
     #[test]
