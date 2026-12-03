@@ -875,8 +875,25 @@ impl Workspace {
         }
     }
 
+    /// zanagsu: the shown tab's «Background jobs» cards close as it leaves
+    /// the screen (another tab or workspace), like the other popups.
+    pub(super) fn close_shown_cards(&self, cx: &mut App) {
+        let Some(tab) = self.tab() else { return };
+        let sessions: Vec<_> = tab
+            .leaves()
+            .into_iter()
+            .filter_map(|id| self.panes.get(&id).and_then(|p| p.session.clone()))
+            .collect();
+        for session in sessions {
+            session.update(cx, |s, cx| s.close_jobs_card(cx));
+        }
+    }
+
     pub(super) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.zoom = None; // zanagsu: another tab's panes, nothing filled in view
+        if self.space().is_some_and(|space| space.active != index) {
+            self.close_shown_cards(cx);
+        }
         let space_index = self.current;
         let Some(space) = self.space_mut() else {
             return;

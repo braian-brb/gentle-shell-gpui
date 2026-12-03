@@ -118,6 +118,9 @@ impl Workspace {
             return;
         }
         self.close_popups(window, cx);
+        if index != self.current {
+            self.close_shown_cards(cx);
+        }
         // Selection belongs to the shown workspace; it does not survive a switch.
         self.clear_tab_selection(cx);
         // A rename left by switching keeps its name, like a blur.

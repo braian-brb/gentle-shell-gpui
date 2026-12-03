@@ -861,6 +861,20 @@ fn a_jobs_card_row_opens_that_jobs_output_in_the_jobs_tab(cx: &mut TestAppContex
     assert!(drawn(cx, "job-output"));
 }
 
+/// zanagsu: a tab that leaves the screen closes its «Background jobs» card
+/// (`close_jobs_card`), as the other popups close; showing it again does not
+/// bring the card back.
+#[gpui::test]
+fn the_jobs_card_closes_when_its_tab_leaves(cx: &mut TestAppContext) {
+    let (view, cx) = three_jobs(cx);
+    click(cx, "jobs-chip");
+    assert!(drawn(cx, "jobs-card-row-job-mid"));
+    view.update(cx, |view, cx| view.close_jobs_card(cx));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.live.jobs_open));
+    assert!(!drawn(cx, "jobs-card-row-job-mid"), "the card stayed open as its tab left");
+}
+
 /// ↑/↓ move through the Jobs card and Enter opens the highlighted job.
 #[gpui::test]
 fn the_jobs_card_takes_arrows_and_enter(cx: &mut TestAppContext) {

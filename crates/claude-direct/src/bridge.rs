@@ -100,6 +100,10 @@ pub struct Bridge {
     output_tokens: u64,
     cache_read: u64,
     cache_write: u64,
+    /// zanagsu: the context the last session message used (its input plus
+    /// the cache on both sides), not a sum: what «N% until auto-compact»
+    /// counts.
+    context_tokens: u64,
     cost: f64,
     context_window: u64,
     user_messages: u64,
@@ -198,6 +202,7 @@ impl Bridge {
             last_text: String::new(),
             session_name: None,
             input_tokens: 0,
+            context_tokens: 0,
             output_tokens: 0,
             cache_read: 0,
             cache_write: 0,
@@ -375,6 +380,13 @@ impl Bridge {
             // Kept per folder, so the next launch resumes this conversation.
             let _ = resume::remember(&self.cwd, id);
         }
+        if record["type"] == "assistant"
+            && !record["parent_tool_use_id"].is_string()
+            && !record["agent_id"].is_string()
+            && let Some(used) = context_used(&record["message"]["usage"])
+        {
+            self.context_tokens = used;
+        }
         if self.desktop.observe(record) {
             self.publish_lists(out)?;
         }
@@ -467,6 +479,13 @@ impl Bridge {
                         "tokens": self.input_tokens + self.cache_read,
                         "contextWindow": self.context_window,
                         "percent": null,
+                        // zanagsu: Claude Code's «N% until auto-compact», from
+                        // the last message's context (the sums above are the
+                        // whole run's).
+                        "autoCompactLeft": crate::catalog::auto_compact_left(
+                            self.context_tokens,
+                            self.context_window,
+                        ),
                     },
                 }),
                 true,
@@ -996,6 +1015,21 @@ impl Bridge {
 
 /// The model a `set_model` command asks for, as `claude --model` takes it:
 /// the app sends `provider` and `modelId`, and either may carry the prefix.
+/// zanagsu: the context a Claude Code message used, from its raw `usage`
+/// (`input_tokens` plus `cache_read_input_tokens` and
+/// `cache_creation_input_tokens`); `None` when it says nothing.
+fn context_used(usage: &Value) -> Option<u64> {
+    let used: u64 = [
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .filter_map(|key| usage[key].as_u64())
+    .sum();
+    (used > 0).then_some(used)
+}
+
 fn requested_model(command: &Value) -> Option<String> {
     let id = command["modelId"].as_str().filter(|id| !id.is_empty())?;
     let provider = command["provider"].as_str().unwrap_or_default();
@@ -1010,6 +1044,37 @@ fn requested_model(command: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// zanagsu: «N% until auto-compact» counts the last message's context,
+    /// not the run's sums (two 150k turns are 150k used: 10% left of the
+    /// 167k threshold, not 0%).
+    #[test]
+    fn auto_compact_left_counts_the_last_message() {
+        let options = Options {
+            cwd: Some(std::env::temp_dir().join("gsg-compact-test")),
+            ..Options::default()
+        };
+        let mut bridge = Bridge::new(options, mpsc::channel().0);
+        let mut out = Vec::new();
+        for id in ["m1", "m2"] {
+            let record = json!({"type": "assistant", "message": {"id": id, "role": "assistant",
+                "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 1000, "cache_read_input_tokens": 145_000,
+                    "cache_creation_input_tokens": 4000, "output_tokens": 10}}});
+            bridge.record(&record, &mut out).unwrap();
+        }
+        // A subagent's message is its own context, not the session's.
+        let sub = json!({"type": "assistant", "parent_tool_use_id": "tsub", "message": {"id": "s1",
+            "role": "assistant", "content": [], "usage": {"input_tokens": 5}}});
+        bridge.record(&sub, &mut out).unwrap();
+        out.clear();
+        bridge
+            .command(&json!({"id": "st", "type": "get_session_stats"}), &mut out)
+            .unwrap();
+        let reply: Value =
+            serde_json::from_str(String::from_utf8_lossy(&out).lines().last().unwrap()).unwrap();
+        assert_eq!(reply["data"]["contextUsage"]["autoCompactLeft"], 10, "{reply}");
+    }
 
     /// zanagsu: a direct tab asks every question of an `AskUserQuestion`
     /// (not "allow / deny") and answers with the tool's input plus `answers`.

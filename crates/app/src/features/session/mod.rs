@@ -978,6 +978,12 @@ impl SessionView {
         } else if self.agents_panel.open {
             self.close_agents(cx);
             true
+        } else if self.live.jobs_open {
+            // zanagsu: the «Background jobs» card closes like the others.
+            self.live.jobs_open = false;
+            self.focus_composer(window, cx);
+            cx.notify();
+            true
         } else if !self.extension.dialogs.is_empty() {
             self.answer_dialog(UiAnswer::Cancelled, window, cx);
             true

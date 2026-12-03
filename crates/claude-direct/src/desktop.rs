@@ -287,6 +287,9 @@ pub struct Desktop {
     /// The tool calls a top-level message opened, by id, so their results find
     /// their way back to what they started.
     started: HashMap<String, String>,
+    /// zanagsu: a session `TaskStop` (`KillShell` before it) call -> the task
+    /// it names, so its tool result ends that job.
+    stops: HashMap<String, String>,
 }
 
 impl Desktop {
@@ -304,19 +307,9 @@ impl Desktop {
                 Some("system") => self.system(record),
                 Some("assistant") => self.assistant(record),
                 Some("user") => self.result(record),
-                // The turn closed around these: nothing is still writing.
-                Some("result") => {
-                    let mut changed = false;
-                    for job in self.jobs.values_mut() {
-                        if job.status == "running" {
-                            let now = now();
-                            job.status = "done".to_string();
-                            job.ended_at = Some(now);
-                            changed = true;
-                        }
-                    }
-                    changed
-                }
+                // zanagsu: a turn's `result` ends no job: a background command
+                // outlives the turn and ends with its `task_notification` or
+                // the tool result of the `TaskStop` that stopped it.
                 _ => false,
             }
     }
@@ -496,6 +489,21 @@ impl Desktop {
         let Some(blocks) = content.as_array() else {
             return false;
         };
+        if parent.is_none() {
+            for block in blocks.iter().filter(|block| block["type"] == "tool_use") {
+                let name = block["name"].as_str().unwrap_or_default();
+                if !matches!(name, "TaskStop" | "KillShell" | "KillBash") {
+                    continue;
+                }
+                let input = &block["input"];
+                if let (Some(call), Some(task)) = (
+                    block["id"].as_str(),
+                    input["task_id"].as_str().or(input["shell_id"].as_str()),
+                ) {
+                    self.stops.insert(call.to_string(), task.to_string());
+                }
+            }
+        }
         let Some(id) = parent.filter(|id| self.agents.contains_key(id)) else {
             return false;
         };
@@ -616,6 +624,17 @@ impl Desktop {
                             .or_else(|| Some(now()));
                     }
                     changed = true;
+                }
+                // zanagsu: the stop's own result ends the job it names.
+                if let Some(task) = self.stops.remove(call)
+                    && !failed
+                {
+                    let task = ["toolUseResult", "tool_use_result"]
+                        .iter()
+                        .find_map(|key| record[key]["task_id"].as_str())
+                        .map_or(task, str::to_string);
+                    let ended = record["timestamp"].as_str().and_then(iso_ms);
+                    changed |= self.close(&task, "killed", ended);
                 }
                 if let Some(id) = self.job_of_tool.get(call).cloned()
                     && let Some(job) = self.jobs.get_mut(&id)
@@ -925,6 +944,32 @@ mod tests {
         assert_eq!(jobs[0]["exitCode"], 0);
         assert!(jobs[0]["startedAt"].as_u64().unwrap() > 0);
         assert!(jobs[0]["endedAt"].as_u64().is_some());
+    }
+
+    /// zanagsu: in the bridge (`stream-json`) a turn's `result` left every
+    /// background job `done` while it still ran; it ends with its
+    /// notification or with the tool result of the `TaskStop` that names it.
+    #[test]
+    fn a_job_outlives_its_turn_until_its_notification_or_its_stop() {
+        let mut desktop = Desktop::default();
+        for id in ["ja", "jb"] {
+            desktop.observe(&json!({"type": "system", "subtype": "task_started",
+                "task_type": "local_bash", "task_id": id, "tool_use_id": format!("t{id}"),
+                "description": id}));
+        }
+        desktop.observe(&json!({"type": "result", "subtype": "success"}));
+        let status = |desktop: &Desktop, id: &str| desktop.jobs.get(id).unwrap().status.clone();
+        assert_eq!(status(&desktop, "ja"), "running");
+        assert_eq!(status(&desktop, "jb"), "running");
+        desktop.observe(&json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "tstop", "name": "TaskStop", "input": {"task_id": "ja"}}]}}));
+        desktop.observe(&json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "tstop", "content": "Successfully stopped task: ja"}]}}));
+        assert_eq!(status(&desktop, "ja"), "cancelled");
+        assert_eq!(status(&desktop, "jb"), "running");
+        desktop.observe(&json!({"type": "system", "subtype": "task_notification",
+            "task_id": "jb", "status": "completed", "summary": "done (exit code 0)"}));
+        assert_eq!(status(&desktop, "jb"), "done");
     }
 
     #[test]

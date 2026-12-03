@@ -2757,6 +2757,11 @@ impl Render for SessionView {
         // A tab starts its backend once shown.
         self.ensure_started(window, cx);
         self.sync_view(cx);
+        // zanagsu: with no job left the chip is gone, and the card with it:
+        // the flag would open it by itself with the next job.
+        if self.live.jobs_open && !self.job_tally().shows() {
+            self.live.jobs_open = false;
+        }
         // An `@` reference searches this tab's folder: its files are read once
         // the composer holds one (see `path_menu`).
         self.ensure_path_files(cx);
