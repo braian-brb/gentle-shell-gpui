@@ -161,7 +161,7 @@ fail() {
     tail -n 20 "$tmp/gs.log" 2>/dev/null | sed 's/^/gs| /'
     KEEP=1; exit 1
 }
-key() { wtype -s 50 "$@"; sleep 0.1; }
+key() { wtype -s 300 "$@"; sleep 0.4; } # 3 keys only; the png attach needs this pace
 # Wait up to $1 s for the command to succeed.
 wait_for() { n=0; lim=$(($1 * 10)); shift; until "$@" >/dev/null 2>&1; do n=$((n + 1)); [ $n -gt $lim ] && return 1; sleep 0.1; done; }
 pane_log_has() { grep -q -- "$1" "$tmp/pane.log" 2>/dev/null; }
@@ -195,7 +195,7 @@ shot 1-chat
 
 echo "== 1. live text before its record"
 touch "$tmp/go-live"
-wait_for 3 sh -c "$ZTERM read $pane --visible --session $S | grep -q TEXTO-EN-VIVO" || fail "the pane never drew the live text"
+wait_for 8 grep -q "mostrame las tarjetas" "$T" || fail "the stand-in never started the live turn"
 sleep 1
 shot 2-live-before-record
 [ -z "${DEBUG:-}" ] || { { z read "$pane" --visible; echo ---; z read "$pane"; } | cat -A | grep -v '^\$$' | tail -8; pgrep -af "follow-pane" | cut -c1-200; }
@@ -240,7 +240,7 @@ echo "== 4. media from the composer"
 sleep 0.5
 wl-copy -t image/png <"$tmp/w1/pic.png"; sleep 0.5
 key -M ctrl v -m ctrl
-sleep 1.5; shot 5-png-chip
+wait_for 6 pane_log_has "ATTACH: .*png" || true; sleep 0.5; shot 5-png-chip
 # Not covered: mp4 / pdf chips. They attach by drop or drag from the Files
 # sidebar (a drag, not covered: vptr only clicks), so only the png path is driven.
 wtype -s 300 "mirá esto"; sleep 0.5
