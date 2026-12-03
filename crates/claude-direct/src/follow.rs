@@ -1138,6 +1138,13 @@ impl Follow {
         self.queued.clear();
         self.transcript = Some(path);
         self.stream = Stream::default();
+        // zanagsu: what this file holds is the turn in course's (its prompt
+        // read as history, the first transcript after a `/clear`), and the
+        // last file's end records never land here: a `turn_duration` from now
+        // on is this turn's. Without this it was taken for the old turn's and
+        // the turn ended on done + CLOSE_WAIT, its footer with no duration.
+        self.turn_seen = self.busy;
+        self.end_unread = false;
         // zanagsu: the first transcript too once the app asked: a pane whose
         // list did not name it yet when the bridge started (the desktop opens
         // the tab on zterm's first event, before `ls` says the file) answered
@@ -4150,6 +4157,45 @@ mod tests {
         assert_eq!(of_type(&events, "agent_start").len(), 1);
         assert_eq!(of_type(&events, "agent_end").len(), 1);
         assert_eq!(of_type(&events, "agent_settled")[0]["aborted"], false);
+        assert!(!follow.busy);
+    }
+
+    /// zanagsu: a turn whose prompt came as the history of a new transcript
+    /// (the first one after a `/clear`), after a turn that ended without its
+    /// `turn_duration` (CLOSE_WAIT, Esc): its own `turn_duration` ends it,
+    /// with its duration, instead of being taken for the old turn's.
+    #[test]
+    fn a_turn_read_as_a_new_transcripts_history_takes_its_turn_duration() {
+        let (mut follow, _) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        let working =
+            pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"working"}"#).unwrap();
+        let done = pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"done"}"#).unwrap();
+        follow.on_event(&working, &mut out).unwrap();
+        follow.on_event(&done, &mut out).unwrap();
+        follow.closing = Some(Instant::now() - CLOSE_WAIT - Duration::from_millis(100));
+        follow.tick(&mut out).unwrap();
+        assert!(!follow.busy);
+        // `/clear`, a prompt: the pane works on a new transcript that already
+        // holds the prompt when the bridge opens it.
+        follow.on_event(&working, &mut out).unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("follow-after-clear.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let prompt = json!({"type": "user", "message": {"role": "user", "content": "hola"}});
+        std::fs::write(&path, format!("{prompt}\n")).unwrap();
+        follow.open_transcript(path, &mut out).unwrap();
+        let mut out = Vec::new();
+        follow
+            .record(
+                &json!({"type": "system", "subtype": "turn_duration", "durationMs": 4321}),
+                &mut out,
+            )
+            .unwrap();
+        let events = events_from(&out);
+        assert_eq!(of_type(&events, "agent_settled").len(), 1, "{events:?}");
+        assert_eq!(of_type(&events, "agent_settled")[0]["durationMs"], 4321);
         assert!(!follow.busy);
     }
 
