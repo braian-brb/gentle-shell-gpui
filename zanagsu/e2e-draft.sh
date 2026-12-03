@@ -20,6 +20,15 @@
 #      with an image block, not the text `[Image #1]` alone
 #   8. an image pasted in zterm + one pasted in the composer, sent: two image
 #      blocks in one user message (numbers never collide, none is lost)
+#   9. typed in the composer and in zterm within one push -> zterm's text stays
+#      (bug: the push after BoxWins wiped it with the composer)
+#  10. typed here while a dialog hides the box (Ctrl+R), then text written in
+#      zterm as it closes -> zterm's text stays (bug: pushed over)
+#  11. /copy sent from the composer runs here and empties the box; the
+#      composer mirrors again after it (bug: /copy stayed in the box for good)
+#  12. !echo sent from the composer runs in the pane's own box (bash mode):
+#      the transcript has it and the box is back to normal (bug: "bash is not
+#      supported by a followed pane")
 #
 # USES THE REAL CLAUDE ACCOUNT (haiku): cases 7 and 8 send two short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
@@ -220,4 +229,46 @@ n=0; until [ "$(images_sent)" -ge 2 ]; do n=$((n + 1)); [ $n -gt 400 ] && break;
 [ "$(images_sent)" -ge 2 ] || fail "no message carries both images: $(cat "$proj"/*.jsonl 2>/dev/null | jq -c 'select(.type == "user") | .message.content | if type == "array" then map(.type) else . end' | tail -n3)"
 wait_for 60 turn_over || fail "the second turn did not end"
 
-echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together)"
+echo "== 9. typed in the composer and in zterm within one push"
+wtype -s 1 "abc" & wp=$!
+z send "$pane" "desde zterm" >/dev/null
+wait $wp
+sleep 3
+case "$(box)" in *"desde zterm"*) ;; *) fail "9: zterm's text was wiped: '$(box)'" ;; esac
+n_bs=30; bs
+box_settles "" "9 erased from the composer"
+
+echo "== 10. typed here behind a dialog, then zterm writes as it closes"
+wtype -s 300 "previo"
+box_settles "previo" "10 typed"
+z keys "$pane" ctrl+r >/dev/null
+wait_for 3 sh -c "! $ZTERM read $pane --visible --session $S | grep -q '^›'" || fail "10: ctrl+r did not hide the box"
+wtype -s 300 " xyz"
+sleep 1
+z keys "$pane" Escape >/dev/null
+z send "$pane" " zz" >/dev/null
+sleep 3
+case "$(box)" in *zz*) ;; *) fail "10: zterm's text was replaced: '$(box)'" ;; esac
+n_bs=20; bs
+box_settles "" "10 erased from the composer"
+
+echo "== 11. /copy runs here and empties the box"
+wtype -s 300 "/copy"
+box_settles "/copy" "11 typed"
+wtype -s 300 -k Return
+box_settles "" "11 /copy ran here"
+wtype -s 300 "sigue"
+box_settles "sigue" "11 mirrored after /copy"
+n_bs=5; bs
+box_settles "" "11 erased"
+
+echo "== 12. !echo runs in the pane's box"
+wtype -s 300 "!echo e2e-bang" -k Return
+bang() { cat "$proj"/*.jsonl 2>/dev/null | grep -q 'bash-input>echo e2e-bang<'; }
+wait_for 20 bang || fail "12: the pane never ran !echo: $(cat "$proj"/*.jsonl | jq -c 'select(.type == "user") | .message.content' | tail -n2)"
+wait_for 10 sh -c "$ZTERM read $pane --visible --session $S | grep -q '^›'" || fail "12: the box stayed in bash mode"
+grep -aq "not supported by a followed pane" "$tmp/gs.log" && fail "12: the bridge refused bash"
+wtype -s 300 "otra"
+box_settles "otra" "12 mirrored after !echo"
+
+echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane)"
