@@ -52,10 +52,18 @@
 #  18. a draft ending in a space, typed on and erased: one space between the
 #      words, never two nor none (bug #74: zterm reads the box trimmed)
 #
+# Groups (each its own process, its own scaffold, starting on an empty box):
+#   sh zanagsu/e2e-draft.sh a    cases 0-6 (no turns)
+#   sh zanagsu/e2e-draft.sh b    cases 7-8 (pastes its own image chip first)
+#   sh zanagsu/e2e-draft.sh c    cases 9-18
+#   sh zanagsu/e2e-draft.sh      all of them, in series, in one scaffold
 # USES THE REAL CLAUDE ACCOUNT (haiku): cases 7 and 8 send two short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
 # Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 when it passes.
 set -eu
+G=${1:-all}
+case $G in all|a|b|c) ;; *) echo "usage: $0 [a|b|c]"; exit 2 ;; esac
+run() { [ "$G" = all ] || [ "$G" = "$1" ]; }
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 GS=$(realpath "${GS_BIN:-$here/target/dist/gentle-shell-gpui}")
@@ -115,10 +123,11 @@ box() {
         END { print t }' | tr -s ' ' | sed 's/^ *//; s/ *$//'
 }
 is_box() { [ "$(box)" = "$1" ]; }
-# The box must hold $1 within 4 s and still hold it 2 s later (nothing comes back).
+# The box must hold $1 within 4 s and still hold it $3 s later (default 1: the
+# push cycle is 700 ms, draft.rs; 2 right after a message was sent).
 box_settles() {
     wait_for 4 is_box "$1" || fail "$2: the box holds '$(box)', wanted '$1'"
-    sleep 2
+    sleep "${3:-1}"
     is_box "$1" || fail "$2: the box went back to '$(box)' after holding '$1'"
 }
 bs() { i=0; set --; while [ $i -lt "$n_bs" ]; do set -- "$@" -k BackSpace; i=$((i + 1)); done; wtype -s 30 "$@"; }
@@ -150,6 +159,32 @@ sleep 3
 is_box "" || fail "the box is not empty at the start: '$(box)'"
 shot 0-up
 
+# The most image blocks one user message of the pane's session carries.
+proj="$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
+images_sent() {
+    cat "$proj"/*.jsonl 2>/dev/null | jq -s '[.[] | select(.type == "user") | .message.content
+        | select(type == "array") | map(select(.type == "image")) | length] | max // 0'
+}
+turn_over() { z read "$pane" --visible | grep -q 'waiting for input' && is_box ""; }
+has_chip() { box | grep -q "^\[Image #1\]"; }
+# The composer took the box as the chip over the image file, with no caps.
+has_image() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -q '"\[Image #1\]" images 1$'; }
+# An image pasted in zterm's box (Claude Code reads the headless sway's
+# clipboard), the composer taking it: case 6's start, group b's setup.
+paste_chip() {
+    swaymsg -q 'workspace 2'
+    grim "$tmp/img.png"
+    wl-copy --type image/png <"$tmp/img.png"
+    z keys "$pane" ctrl+v >/dev/null
+    wait_for 8 has_chip || fail "the image did not paste in the box: '$(box)'"
+    chip=$(box)
+    sleep 2
+    swaymsg -q 'workspace 1'
+    sleep 1
+    wait_for 6 has_image || fail "the composer did not take the image: $(grep -a draft-trace "$tmp/gs.log" | tail -n3)"
+}
+
+if run a; then
 echo "== 0. desktop reopened on the pane's welcome screen (no transcript yet)"
 # Bug 03/12 15:55: the desktop reopened while its tab's pane showed a Claude
 # Code just started (the welcome, «Waiting for the first message»); nothing
@@ -216,19 +251,7 @@ echo "== 6. an image pasted in zterm's box, then typed and erased from the compo
 # sway's clipboard: it was started with its WAYLAND_DISPLAY.)
 n_bs=20; bs
 box_settles "" "case 5 erased"
-swaymsg -q 'workspace 2'
-grim "$tmp/img.png"
-wl-copy --type image/png <"$tmp/img.png"
-z keys "$pane" ctrl+v >/dev/null
-has_chip() { box | grep -q "^\[Image #1\]"; }
-wait_for 8 has_chip || fail "the image did not paste in the box: '$(box)'"
-chip=$(box)
-sleep 2
-swaymsg -q 'workspace 1'
-sleep 1
-# The composer took the box as the chip over the image file, with no caps.
-has_image() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -q '"\[Image #1\]" images 1$'; }
-wait_for 6 has_image || fail "the composer did not take the image: $(grep -a draft-trace "$tmp/gs.log" | tail -n3)"
+paste_chip
 caps=$(printf '\356\202\266\|\356\202\264')
 ! grep -a "draft-trace: composer" "$tmp/gs.log" | grep -q "$caps" || fail "the composer shows zterm's caps around the chip"
 shot 6-image
@@ -237,15 +260,10 @@ box_settles "$chip hola desde el desktop" "typed after the chip"
 n_bs=8; bs
 box_settles "$chip hola desde el" "8 backspaces after the chip"
 shot 6-chip
+fi
 
-# The most image blocks one user message of the pane's session carries.
-proj="$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
-images_sent() {
-    cat "$proj"/*.jsonl 2>/dev/null | jq -s '[.[] | select(.type == "user") | .message.content
-        | select(type == "array") | map(select(.type == "image")) | length] | max // 0'
-}
-turn_over() { z read "$pane" --visible | grep -q 'waiting for input' && is_box ""; }
-
+if run b; then
+[ "$G" = b ] && paste_chip
 echo "== 7. the box's image + composer text, sent from the desktop with a fast Enter"
 wtype -s 20 " responde solo ok" -k Return
 n=0; until [ "$(images_sent)" -ge 1 ]; do n=$((n + 1)); [ $n -gt 400 ] && break; sleep 0.1; done
@@ -271,6 +289,9 @@ n=0; until [ "$(images_sent)" -ge 2 ]; do n=$((n + 1)); [ $n -gt 400 ] && break;
 [ "$(images_sent)" -ge 2 ] || fail "no message carries both images: $(cat "$proj"/*.jsonl 2>/dev/null | jq -c 'select(.type == "user") | .message.content | if type == "array" then map(.type) else . end' | tail -n3)"
 wait_for 60 turn_over || fail "the second turn did not end"
 
+fi
+
+if run c; then
 echo "== 9. typed in the composer and in zterm within one push"
 # zterm writes first and the composer, which has the keyboard (so no read
 # touches what this side knows), types right after: the push finds the box
@@ -301,7 +322,7 @@ echo "== 11. /copy runs here and empties the box"
 wtype -s 300 "/copy"
 box_settles "/copy" "11 typed"
 wtype -s 300 -k Return
-box_settles "" "11 /copy ran here"
+box_settles "" "11 /copy ran here" 2
 wtype -s 300 "sigue"
 box_settles "sigue" "11 mirrored after /copy"
 n_bs=5; bs
@@ -401,4 +422,6 @@ wait_for 4 is_row_x || fail "18: after erasing the space the box row is '$(row)'
 n_bs=12; bs
 box_settles "" "18 erased"
 
-echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt, a long paste in the box kept, a stopped prompt back in the composer, a draft ending in a space typed on)"
+fi
+
+echo "OK ($G): composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt, a long paste in the box kept, a stopped prompt back in the composer, a draft ending in a space typed on)"
