@@ -28,11 +28,105 @@ enum LoadErr {
     OtherBase(String),
 }
 
+/// zanagsu: what the window holds between two builds. It paints the theme's
+/// background (a frame of it, if one is ever shown, is never black), though a
+/// reload never presents it: the swap draws it off screen (`swap_root`).
 struct Placeholder;
 impl Render for Placeholder {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use hot_deps::gpui_kit::component::ActiveTheme as _;
+        div().size_full().bg(cx.theme().background)
     }
+}
+
+/// zanagsu: the old build's root goes and the views its last frame held are
+/// let go now: one draw of the placeholder, never presented, takes the old
+/// frame's place (the screen keeps showing the old build until the new one
+/// draws). It waited 200 ms for a presented placeholder frame instead: a black
+/// frame of 130-270 ms in every reload (fluidez #30).
+fn swap_root(window: &mut Window, cx: &mut App) {
+    window.replace_root(cx, |_, _| Placeholder);
+    window.draw(cx).clear(cx);
+}
+
+/// zanagsu: the app .so watched with inotify on a thread of its own (its
+/// folder, and the folder above for update.sh's swap of the whole `live`
+/// folder). Each event says whether the .so came in by rename (whole: load
+/// it now) or was written in place (a dev build: wait until it is quiet).
+/// `None` if inotify can't start: the caller polls as before.
+fn watch_app(path: &Path) -> Option<async_channel::Receiver<bool>> {
+    use std::ffi::CString;
+    use std::io::Read as _;
+    use std::os::fd::FromRawFd as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    unsafe extern "C" {
+        fn inotify_init1(flags: i32) -> i32;
+        fn inotify_add_watch(fd: i32, path: *const std::ffi::c_char, mask: u32) -> i32;
+    }
+    const IN_CLOSE_WRITE: u32 = 0x8;
+    const IN_MOVED_TO: u32 = 0x80;
+    const IN_CREATE: u32 = 0x100;
+    const IN_DELETE_SELF: u32 = 0x400;
+    const IN_MOVE_SELF: u32 = 0x800;
+    const IN_IGNORED: u32 = 0x8000;
+    const IN_CLOEXEC: i32 = 0o2000000;
+    let dir = path.parent()?.to_path_buf();
+    let up = dir.parent()?.to_path_buf();
+    let file = path.file_name()?.to_os_string();
+    let dir_name = dir.file_name()?.to_os_string();
+    let fd = unsafe { inotify_init1(IN_CLOEXEC) };
+    if fd < 0 {
+        return None;
+    }
+    let add = move |p: &Path, mask: u32| -> i32 {
+        let c = CString::new(p.as_os_str().as_bytes()).unwrap_or_default();
+        unsafe { inotify_add_watch(fd, c.as_ptr(), mask) }
+    };
+    let mut wd = add(&dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE_SELF | IN_MOVE_SELF);
+    let up_wd = add(&up, IN_MOVED_TO | IN_CREATE);
+    if wd < 0 {
+        unsafe { drop(std::fs::File::from_raw_fd(fd)) };
+        return None;
+    }
+    let (tx, rx) = async_channel::unbounded();
+    std::thread::Builder::new()
+        .name("hot-watch".into())
+        .spawn(move || {
+            let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let Ok(n) = f.read(&mut buf) else { return };
+                let mut i = 0;
+                while i + 16 <= n {
+                    let w = i32::from_ne_bytes(buf[i..i + 4].try_into().unwrap());
+                    let mask = u32::from_ne_bytes(buf[i + 4..i + 8].try_into().unwrap());
+                    let len = u32::from_ne_bytes(buf[i + 12..i + 16].try_into().unwrap()) as usize;
+                    let raw = &buf[i + 16..(i + 16 + len).min(n)];
+                    let name = std::ffi::OsStr::from_bytes(&raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())]);
+                    i += 16 + len;
+                    let event = if w == wd && mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED) != 0 {
+                        // The folder itself went (update.sh's exchange): watch
+                        // the one that has its name now.
+                        wd = add(&dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE_SELF | IN_MOVE_SELF);
+                        Some(true)
+                    } else if w == wd && name == file {
+                        Some(mask & IN_MOVED_TO != 0)
+                    } else if w == up_wd && name == dir_name {
+                        wd = add(&dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE_SELF | IN_MOVE_SELF);
+                        Some(true)
+                    } else {
+                        None
+                    };
+                    if let Some(whole) = event
+                        && tx.send_blocking(whole).is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        })
+        .ok()?;
+    Some(rx)
 }
 
 /// The app .so next to this base, worked out once at start. update.sh's
@@ -416,12 +510,47 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
             let mut seen = mtime(&path);
             let mut current = first;
             let tick = Duration::from_millis(300);
+            // zanagsu: inotify instead of a look every 300 ms and 500 ms more
+            // once it changed (~650 ms of fixed waits per reload, fluidez #35).
+            // A rename (update.sh, the e2e) loads at once; a write in place
+            // waits until 150 ms pass without another event. A look every 5 s
+            // stays for an event that never came.
+            let events = watch_app(&path);
             loop {
-                cx.background_executor().timer(tick).await;
-                if mtime(&path) == seen {
-                    continue;
+                match &events {
+                    Some(rx) => {
+                        let ev = smol::future::or(async { rx.recv().await.ok() }, async {
+                            cx.background_executor().timer(Duration::from_secs(5)).await;
+                            None
+                        })
+                        .await;
+                        if ev == Some(false) {
+                            loop {
+                                let more = smol::future::or(async { rx.recv().await.ok() }, async {
+                                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                                    None
+                                })
+                                .await;
+                                match more {
+                                    Some(true) => break,
+                                    Some(false) => continue,
+                                    None => break,
+                                }
+                            }
+                        }
+                        while rx.try_recv().is_ok() {}
+                        if mtime(&path) == seen {
+                            continue;
+                        }
+                    }
+                    None => {
+                        cx.background_executor().timer(tick).await;
+                        if mtime(&path) == seen {
+                            continue;
+                        }
+                        cx.background_executor().timer(Duration::from_millis(500)).await;
+                    }
                 }
-                cx.background_executor().timer(Duration::from_millis(500)).await;
                 seen = mtime(&path);
                 let (reason, want) = match load(&mut libs) {
                     Ok(next) => {
@@ -437,12 +566,12 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                                 unmount(cx);
                             }
                             hot_deps::gentle_keep::set_reloading(true);
-                            window.replace_root(cx, |_, _| Placeholder);
-                            window.refresh();
+                            // The last frame drawn still holds the shown views:
+                            // one draw of the placeholder releases them (and they
+                            // park at this update's end), with no frame shown and
+                            // no wait (no await from here to the new mount).
+                            swap_root(window, cx);
                         }));
-                        // The last frame drawn still holds the shown views: one
-                        // frame of the placeholder releases them (and they park).
-                        cx.background_executor().timer(Duration::from_millis(200)).await;
                         // Every view of the old build is gone (parked, with the old
                         // globals still there): gpui forgets its tasks, callbacks,
                         // globals and frame state (outside any window update; it
@@ -572,10 +701,8 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                 // (its terminals and agents park and come back).
                 let _ = handle.update(cx, |_, window, cx| ui_mode(|| {
                     hot_deps::gentle_keep::set_reloading(true);
-                    window.replace_root(cx, |_, _| Placeholder);
-                    window.refresh();
+                    swap_root(window, cx);
                 }));
-                cx.background_executor().timer(Duration::from_millis(200)).await;
                 let _ = handle.update(cx, |_, window, cx| {
                     hot_deps::gentle_keep::set_reloading(false);
                     mount_ui(&current, window, cx);
