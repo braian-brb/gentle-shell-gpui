@@ -549,6 +549,11 @@ impl SessionView {
         if shows_sent(&self.draft.sent, &text) {
             return;
         }
+        // zanagsu: a paste token while a prompt just went is the bridge
+        // pasting it (a prompt of several lines): not a draft.
+        if !self.draft.sent.is_empty() && text.contains(PASTE_TOKEN) {
+            return;
+        }
         if self
             .draft
             .known
@@ -585,8 +590,13 @@ impl SessionView {
                 .is_some_and(|known| same(known, &composer))
             || (self.draft.known.is_none() && !text.is_empty());
         self.draft.know(text.clone());
-        // A box holding a long paste shows its token, not its text.
-        if untouched && !same(&composer, &text) && !text.contains(PASTE_TOKEN) {
+        // zanagsu: a box holding a long paste shows its token, and the
+        // composer shows that token as text, as the box does: kept out, the
+        // next push typed the composer over the box with Ctrl+U and the paste
+        // written in zterm was gone. Sent as is, the bridge finds the box
+        // holding the prompt and only presses Enter: the paste goes whole.
+        if untouched && !same(&composer, &text) {
+            self.draft_replaces(&composer, &text, cx);
             self.set_composer(&text, window, cx);
         }
     }
@@ -603,7 +613,9 @@ impl SessionView {
         };
         // The box still shows the prompt just sent (the bridge has not pressed
         // Enter yet): that is no draft to take. The push is tried again later.
-        if shows_sent(&self.draft.sent, &text) {
+        if shows_sent(&self.draft.sent, &text)
+            || (!self.draft.sent.is_empty() && text.contains(PASTE_TOKEN))
+        {
             self.draft.typed_at = Some(Instant::now());
             return;
         }
@@ -636,12 +648,26 @@ impl SessionView {
             return;
         }
         self.draft.know(text.clone());
-        // A box showing a long paste shows its token, not its text: the
-        // composer keeps what it had rather than a token for it.
-        if text.contains(PASTE_TOKEN) {
+        // zanagsu: a long paste's token included (see `draft_apply`).
+        self.draft_replaces(&composer, &text, cx);
+        self.set_composer(&text, window, cx);
+    }
+
+    /// zanagsu: the box's `text` is about to replace the composer's own
+    /// text: that goes to the prompt history first, where ↑ brings it back,
+    /// and a line says so (setting the composer clears its undo, and what the
+    /// person wrote here was gone without a trace).
+    fn draft_replaces(&mut self, composer: &str, text: &str, cx: &mut Context<Self>) {
+        let composer = composer.trim();
+        if composer.is_empty() || same(composer, text) || self.draft.knew(composer) {
             return;
         }
-        self.set_composer(&text, window, cx);
+        self.prompt_history.record(composer);
+        self.note(
+            "What you wrote here was replaced by the draft in the pane's box: ↑ brings it back."
+                .into(),
+            cx,
+        );
     }
 
     /// Type what the person wrote here into the pane, once they stopped.
