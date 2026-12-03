@@ -218,7 +218,7 @@ impl SessionView {
         self.list.scroll_to_end();
 
         if let Some(command) = text.strip_prefix('!').filter(|_| shell) {
-            self.draft_sent();
+            self.draft_sent(&text);
             // zanagsu: a followed Claude Code pane runs `!cmd` in its own box
             // (its bash mode) and writes it to the transcript; the bridge has
             // no shell of its own to run it in.
@@ -245,10 +245,10 @@ impl SessionView {
 
         let mut images = std::mem::take(&mut self.attachments);
         let files = std::mem::take(&mut self.files);
-        // zanagsu: the pane's box held this draft too, and it goes with it.
-        self.draft_sent();
         // What the prompt says: the text, then where the agent reads the files.
         let message = self.prompt_message(&text, &files);
+        // zanagsu: the pane's box held this draft too, and it goes with it.
+        self.draft_sent(&message);
         // zanagsu: a push still filling the pane's box goes first.
         if !self.draft_hold(&message, &mut images) {
             self.send_prompt_with(message, images, cx);
@@ -777,7 +777,14 @@ impl SessionView {
         for (kind, count) in [
             (Kind::Pasted, self.pasted.len()),
             // zanagsu: the box's tokens carry Claude Code's own numbers.
-            (Kind::Image, if self.box_images.is_empty() { self.attachments.len() } else { usize::MAX }),
+            (
+                Kind::Image,
+                if self.box_images.is_empty() {
+                    self.attachments.len()
+                } else {
+                    usize::MAX
+                },
+            ),
         ] {
             for (range, n) in attachments::find_tokens(&text, kind) {
                 if (1..=count).contains(&n) {

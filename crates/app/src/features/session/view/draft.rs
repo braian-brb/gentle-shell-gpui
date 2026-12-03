@@ -111,9 +111,11 @@ pub(in crate::features::session) struct DraftShare {
     task: Option<Task<()>>,
     /// The pane this share speaks to.
     pane: Option<u64>,
-    /// The last prompt sent from here: a read still showing it in the box is
-    /// the box before the bridge pressed Enter, not a draft to bring back.
-    sent: Option<String>,
+    /// The last prompt sent from here, as the box held it and as the bridge
+    /// types it (with the attached files' paths): a read still showing it in
+    /// the box is the box before the bridge pressed Enter, not a draft to
+    /// bring back.
+    sent: Vec<String>,
     /// The prompts sent while a push was on its way, in order: they go when
     /// the push lands, so the bridge never types into a box the push is still
     /// filling, or when the share stops (never dropped with it).
@@ -428,11 +430,11 @@ impl SessionView {
         let Some(text) = draft else {
             return;
         };
-        if let Some(sent) = self.draft.sent.as_deref() {
-            if sent.trim() == text.trim() {
+        if !self.draft.sent.is_empty() {
+            if shows_sent(&self.draft.sent, &text) {
                 return;
             }
-            self.draft.sent = None;
+            self.draft.sent.clear();
         }
         if self
             .draft
@@ -488,12 +490,7 @@ impl SessionView {
         };
         // The box still shows the prompt just sent (the bridge has not pressed
         // Enter yet): that is no draft to take. The push is tried again later.
-        if self
-            .draft
-            .sent
-            .as_deref()
-            .is_some_and(|sent| sent.trim() == text.trim())
-        {
+        if shows_sent(&self.draft.sent, &text) {
             self.draft.typed_at = Some(Instant::now());
             return;
         }
@@ -588,9 +585,10 @@ impl SessionView {
         (self.composer_focused && window.is_window_active()) || self.has_local_tokens()
     }
 
-    /// The composer holds images or long pastes only this side knows.
+    /// The composer holds images, long pastes or files only this side knows:
+    /// the box would get the text without them.
     fn has_local_tokens(&self) -> bool {
-        !self.attachments.is_empty() || !self.pasted.is_empty()
+        !self.attachments.is_empty() || !self.pasted.is_empty() || !self.files.is_empty()
     }
 
     /// zanagsu: the box's images become the composer's own, before the
@@ -676,17 +674,24 @@ impl SessionView {
 
     /// The composer was emptied by a send: nothing more is pushed for it. The
     /// bridge submits the box (or empties and types it), so a push of `""`
-    /// here would race it and could wipe or refill the box.
-    pub(in crate::features::session) fn draft_sent(&mut self) {
+    /// here would race it and could wipe or refill the box. `message` is the
+    /// prompt as it goes out (the attached files' paths after the text).
+    pub(in crate::features::session) fn draft_sent(&mut self, message: &str) {
         if self.draft.pane.is_none() {
             return;
         }
         self.draft.edited = false;
         self.draft.typed_at = None;
         self.box_images.clear();
-
         self.draft.box_numbers.clear();
-        self.draft.sent = self.draft.known.take().filter(|known| !known.is_empty());
+        self.draft.sent = self
+            .draft
+            .known
+            .take()
+            .into_iter()
+            .chain(Some(message.to_string()))
+            .filter(|sent| !sent.trim().is_empty())
+            .collect();
         self.draft.know(String::new());
     }
 
@@ -701,9 +706,8 @@ impl SessionView {
             return;
         }
         self.box_images.clear();
-
         self.draft.box_numbers.clear();
-        self.draft.sent = None;
+        self.draft.sent.clear();
         self.draft.edited = true;
         self.draft.typed_at = Some(Instant::now());
     }
@@ -718,13 +722,25 @@ impl SessionView {
         if self.draft.pane.is_none() || !self.draft.pushing {
             return false;
         }
-        self.draft.sent = Some(message.to_string());
         // A second Enter before the push lands queues behind the first.
         self.draft
             .held
             .push((message.to_string(), std::mem::take(images)));
         true
     }
+}
+
+/// Whether a box read as `read` still shows the prompt just `sent`: as the
+/// box held it or as the bridge types it, whitespace aside (the screen wraps
+/// a long path anywhere), or the start of it while the bridge is still typing.
+fn shows_sent(sent: &[String], read: &str) -> bool {
+    let flat = |text: &str| {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    let read = flat(read);
+    !read.is_empty() && sent.iter().any(|sent| flat(sent).starts_with(&read))
 }
 
 /// zanagsu: what the reader knows about paste-thumbs' files: each file's
@@ -827,7 +843,7 @@ fn find_pasted(
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftShare, box_order, takes_push};
+    use super::{DraftShare, box_order, shows_sent, takes_push};
 
     /// The person typed in the composer and somebody typed in zterm meanwhile:
     /// the box is not what this side last saw, so it wins and no push goes.
@@ -890,5 +906,26 @@ mod tests {
         // [Image #5]'s badge was not read: no image goes.
         assert!(box_order("[Image #2] [Image #5]", &found).is_empty());
         assert!(box_order("sin imágenes", &found).is_empty());
+    }
+
+    /// A prompt sent with a file goes out with the file's path after the
+    /// text: the box showing it (wrapped by the screen, or half typed by the
+    /// bridge) is the prompt just sent, not a draft to bring back to the
+    /// composer. This is the bug where it flashed back in the composer.
+    #[test]
+    fn the_box_showing_the_prompt_just_sent_is_no_draft() {
+        let sent = vec![
+            "mirá esto".to_string(),
+            "mirá esto\n\n/home/z/doc/informe-largo.pdf".to_string(),
+        ];
+        assert!(shows_sent(&sent, "mirá esto"));
+        assert!(shows_sent(&sent, "mirá esto /home/z/doc/informe-"));
+        assert!(shows_sent(
+            &sent,
+            "mirá esto /home/z/doc/inform e-largo.pdf"
+        ));
+        assert!(!shows_sent(&sent, ""));
+        assert!(!shows_sent(&sent, "otra cosa"));
+        assert!(!shows_sent(&[], "mirá esto"));
     }
 }
