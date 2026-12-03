@@ -101,6 +101,38 @@ fn load(libs: &mut Vec<libloading::Library>) -> Result<Build, LoadErr> {
     Ok(Build { mount, unmount })
 }
 
+/// zanagsu: the reload log the normal app's live reload writes too
+/// (`workspace/hot_reload.rs`): the daily desktop is launched by the
+/// compositor, so nobody reads the base's stderr.
+fn log_path() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join("gentle-shell-gpui-reload.log")
+}
+
+/// zanagsu: a line of the base for stderr and the reload log; `alert` (a
+/// reload that failed, a relaunch waiting) also goes to notify-send, so a
+/// build that never shows up says why instead of failing in silence.
+fn report(msg: &str, alert: bool) {
+    use std::io::Write as _;
+    eprintln!("hot-app-base: {msg}");
+    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path()) {
+        let _ = writeln!(f, "{secs} hot-app-base pid {}: {msg}", std::process::id());
+    }
+    // Spawned here (a fallback execs right after) and reaped off this thread.
+    if alert
+        && let Ok(mut child) = std::process::Command::new("notify-send")
+            .args(["--app-name=Gentle Shell", "Gentle Shell (hot)", msg])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
 fn exe_base_id(exe: &Path) -> Option<String> {
     let mut cmd = std::process::Command::new(exe);
     if let Some(ld) = lib_path() {
@@ -149,7 +181,7 @@ fn lib_path() -> Option<std::ffi::OsString> {
 /// zanagsu: the daily desktop's way out of hot mode: exec the normal binary.
 fn fallback(dist: Option<std::ffi::OsString>, why: &str) -> ! {
     let dist = dist.expect("daily");
-    eprintln!("hot-app-base: hot app not loaded ({why}); exec {} with GSG_HOT=0", PathBuf::from(&dist).display());
+    report(&format!("hot app not loaded ({why}); exec {} with GSG_HOT=0", PathBuf::from(&dist).display()), true);
     let err = std::process::Command::new(&dist)
         .args(std::env::args_os().skip(1))
         .env("GSG_HOT", "0")
@@ -366,11 +398,14 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                         });
                         hot_deps::gentle_keep::set_reloading(false);
                         current = next;
-                        eprintln!("hot-app-base: pid {} reloaded build {n} in the same window ({:?})", std::process::id(), r.is_ok());
+                        match r {
+                            Ok(()) => report(&format!("reloaded build {n} in the same window"), false),
+                            Err(e) => report(&format!("build {n} did not mount: {e}"), true),
+                        }
                         continue;
                     }
                     Err(LoadErr::Copy(e)) => {
-                        eprintln!("hot-app-base: reload failed, keeping the old app: {e}");
+                        report(&format!("reload failed, keeping the old app: {e}"), true);
                         continue;
                     }
                     Err(LoadErr::OtherBase(id)) => {
@@ -380,7 +415,7 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                 };
                 // Relaunch: wait (up to 10 min) for a base binary with the new
                 // fingerprint, then exec it (same pid, a new window).
-                eprintln!("hot-app-base: {reason}; waiting for the new hot-app-base to relaunch");
+                report(&format!("{reason}; waiting for the new hot-app-base to relaunch"), false);
                 let start = Instant::now();
                 loop {
                     let id = exe_base_id(&exe);
@@ -393,7 +428,7 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                         break;
                     }
                     if start.elapsed() > Duration::from_secs(600) {
-                        eprintln!("hot-app-base: no new base after 10 min, keeping the old app");
+                        report("no new base after 10 min, keeping the old app", true);
                         break;
                     }
                     cx.background_executor().timer(tick).await;
@@ -406,7 +441,7 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                         unmount(cx);
                     }
                 });
-                eprintln!("hot-app-base: pid {} relaunching: exec {}", std::process::id(), exe.display());
+                report(&format!("pid {} relaunching: exec {}", std::process::id(), exe.display()), false);
                 let mut cmd = std::process::Command::new(&exe);
                 if let Some(ld) = lib_path() {
                     cmd.env("LD_LIBRARY_PATH", ld);
@@ -415,7 +450,7 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                     cmd.env("GSG_HOT_DIST", dist);
                 }
                 let err = cmd.env("GSG_HOT_RELAUNCH", "1").args(std::env::args_os().skip(1)).exec();
-                eprintln!("hot-app-base: exec failed, keeping the old app: {err}");
+                report(&format!("exec failed, keeping the old app: {err}"), true);
                 // The unmount above saved the layout and let go of the
                 // launch requests: mount the same build again, as a reload
                 // (its terminals and agents park and come back).
