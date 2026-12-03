@@ -555,6 +555,10 @@ pub fn apply_theme(cx: &mut App) {
         theme.mono_font_size = px(code_size * scale);
         theme.radius = px(8. * scale);
         theme.radius_lg = px(12. * scale);
+        // zanagsu (#10): the caret blinks while the person types or moves
+        // it, and stays lit 5 s after: an idle window draws no frames.
+        theme.cursor_blink = gpui_kit::base::input::CursorBlink::blinking(std::time::Duration::from_millis(500))
+            .with_idle_timeout(std::time::Duration::from_secs(5));
     });
 }
 
