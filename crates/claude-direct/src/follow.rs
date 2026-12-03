@@ -45,6 +45,12 @@ use crate::resume::{self, Command};
 
 /// How often the transcript is checked for new records.
 pub(crate) const POLL: Duration = Duration::from_millis(250);
+/// zanagsu: the same while the pane works (or its turn closes, or an Esc
+/// waits): the host's events only say states, so the screen and the records
+/// Claude Code writes are looked at this often. At `POLL` a line drawn or a
+/// record written reached the desktop 0-250 ms late (~120 on average); at
+/// this it is within ~45 ms, for one `zterm read` per look while working.
+const POLL_BUSY: Duration = Duration::from_millis(40);
 /// zanagsu: how long the screen shows no live item before the live block
 /// goes (see `Follow::live_gone`).
 const LIVE_GONE_AFTER: Duration = Duration::from_millis(1000);
@@ -252,7 +258,7 @@ impl Follow {
         let mut out = stdout.lock();
         self.seed_from_list(&mut out)?;
         loop {
-            match receiver.recv_timeout(POLL) {
+            match receiver.recv_timeout(self.poll()) {
                 Ok(Incoming::Command(command)) => self.command(&command, &mut out)?,
                 Ok(Incoming::State(event)) => {
                     if pane_gone(&*self.host, self.pane, &event) {
@@ -277,6 +283,16 @@ impl Follow {
             }
         }
         Ok(())
+    }
+
+    /// zanagsu: how long the loop waits for a command or an event before it
+    /// looks at the pane again (see `POLL_BUSY`).
+    fn poll(&self) -> Duration {
+        if self.busy || self.closing.is_some() || self.stopping.is_some() {
+            POLL_BUSY
+        } else {
+            POLL
+        }
     }
 
     pub(crate) fn spawn_stdin_reader(sender: Sender<Incoming>) {
