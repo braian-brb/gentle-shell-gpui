@@ -59,8 +59,8 @@ const PASTE_TOKEN: &str = "[Pasted text #";
 /// What the share's threads report to the window.
 enum Msg {
     /// The pane's box, under the push count it was read with, and the images
-    /// pasted in it.
-    Read(Option<String>, u64, Vec<Attachment>),
+    /// pasted in it with their `[Image #N]` numbers, in the box's order.
+    Read(Option<String>, u64, Vec<(usize, Attachment)>),
     /// A push landed: reads asked for before it are stale. It carries the text
     /// the box holds now, `None` when the pane took nothing.
     Pushed(Option<String>),
@@ -126,6 +126,9 @@ pub(in crate::features::session) struct DraftShare {
     /// shows one of them (or a cut of one) is Claude Code drawing late, not
     /// somebody writing in the pane.
     seen: std::collections::VecDeque<String>,
+    /// The `[Image #N]` number of each of the box's images (`box_images`),
+    /// in the same order: what the composer's tokens are matched by.
+    box_numbers: Vec<usize>,
 }
 
 impl DraftShare {
@@ -218,7 +221,7 @@ impl SessionView {
                 };
                 let images = match (draft.as_deref(), screen.as_deref()) {
                     (Some(text), Some(screen)) if text.contains("[Image #") => {
-                        box_images(screen, &mut known)
+                        box_images(screen, text, &mut known)
                     }
                     _ => Vec::new(),
                 };
@@ -308,7 +311,7 @@ impl SessionView {
     fn draft_box_images(
         &mut self,
         is_box: bool,
-        images: Vec<Attachment>,
+        images: Vec<(usize, Attachment)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -317,16 +320,23 @@ impl SessionView {
         if !is_box || self.has_local_tokens() {
             return;
         }
+        let numbers: Vec<usize> = images.iter().map(|(n, _)| *n).collect();
         let keys = |list: &[Attachment]| list.iter().map(|image| image.key).collect::<Vec<_>>();
-        if keys(&images) == keys(&self.box_images) {
+        let images: Vec<Attachment> = images.into_iter().map(|(_, image)| image).collect();
+        if keys(&images) == keys(&self.box_images) && numbers == self.draft.box_numbers {
             return;
         }
         self.box_images = images;
+        self.draft.box_numbers = numbers;
         if std::env::var_os("GSG_DRAFT_TRACE").is_some() {
             eprintln!("draft-trace: box images {}", self.box_images.len());
         }
         let composer = self.composer.read(cx).value().to_string();
-        if self.draft.known.as_deref().is_some_and(|known| same(known, &composer))
+        if self
+            .draft
+            .known
+            .as_deref()
+            .is_some_and(|known| same(known, &composer))
             && !self.composer_owns(window)
         {
             self.set_composer(&composer, window, cx);
@@ -343,7 +353,7 @@ impl SessionView {
             self.draft_end(cx);
             return false;
         }
-        let mut reads: Vec<(Option<String>, u64, Vec<Attachment>)> = Vec::new();
+        let mut reads: Vec<(Option<String>, u64, Vec<(usize, Attachment)>)> = Vec::new();
         let mut pushed: Option<Option<String>> = None;
         let mut box_wins = None;
         let mut open = true;
@@ -405,7 +415,10 @@ impl SessionView {
     fn draft_apply(&mut self, draft: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.draft.pushing
             || self.draft.typing()
-            || self.draft.pushed_at.is_some_and(|at| at.elapsed() < PUSH_GRACE)
+            || self
+                .draft
+                .pushed_at
+                .is_some_and(|at| at.elapsed() < PUSH_GRACE)
             || self.composer_owns(window)
         {
             return;
@@ -421,7 +434,12 @@ impl SessionView {
             }
             self.draft.sent = None;
         }
-        if self.draft.known.as_deref().is_some_and(|known| same(known, &text)) {
+        if self
+            .draft
+            .known
+            .as_deref()
+            .is_some_and(|known| same(known, &text))
+        {
             return;
         }
         // The pane's box only replaces a composer this side has not changed
@@ -445,7 +463,11 @@ impl SessionView {
             return;
         }
         let untouched = composer.is_empty()
-            || self.draft.known.as_deref().is_some_and(|known| same(known, &composer))
+            || self
+                .draft
+                .known
+                .as_deref()
+                .is_some_and(|known| same(known, &composer))
             || (self.draft.known.is_none() && !text.is_empty());
         self.draft.know(text.clone());
         // A box holding a long paste shows its token, not its text.
@@ -466,11 +488,21 @@ impl SessionView {
         };
         // The box still shows the prompt just sent (the bridge has not pressed
         // Enter yet): that is no draft to take. The push is tried again later.
-        if self.draft.sent.as_deref().is_some_and(|sent| sent.trim() == text.trim()) {
+        if self
+            .draft
+            .sent
+            .as_deref()
+            .is_some_and(|sent| sent.trim() == text.trim())
+        {
             self.draft.typed_at = Some(Instant::now());
             return;
         }
-        if self.draft.known.as_deref().is_some_and(|known| same(known, &text)) {
+        if self
+            .draft
+            .known
+            .as_deref()
+            .is_some_and(|known| same(known, &text))
+        {
             return;
         }
         // The person is editing here (the composer has the keyboard, or holds
@@ -580,9 +612,11 @@ impl SessionView {
         images.append(&mut self.attachments);
         self.attachments = images;
         // Claude Code numbers its images over the whole session (the box's
-        // may be `[Image #3]`): here they are 1.., in the order they sit.
+        // may be `[Image #3]`): here they are 1.., in the box's order, each
+        // token going to the image that carries its number (the composer's
+        // text may sit in another order than the box's).
         let text = self.composer.read(cx).value().to_string();
-        let mut order: Vec<usize> = Vec::new();
+        let mut order: Vec<usize> = std::mem::take(&mut self.draft.box_numbers);
         let mut renumbered = String::with_capacity(text.len());
         let mut last = 0;
         for (range, n) in find_tokens(&text, Kind::Image) {
@@ -612,7 +646,10 @@ impl SessionView {
         self.draft.edited = false;
         let text = text.to_string();
         if std::env::var_os("GSG_DRAFT_TRACE").is_some() {
-            eprintln!("draft-trace: composer {text:?} images {}", self.box_images.len());
+            eprintln!(
+                "draft-trace: composer {text:?} images {}",
+                self.box_images.len()
+            );
         }
         // The box's `[Image #N]` are chips over its images, as the composer's own.
         if !self.box_images.is_empty() {
@@ -647,6 +684,8 @@ impl SessionView {
         self.draft.edited = false;
         self.draft.typed_at = None;
         self.box_images.clear();
+
+        self.draft.box_numbers.clear();
         self.draft.sent = self.draft.known.take().filter(|known| !known.is_empty());
         self.draft.know(String::new());
     }
@@ -662,6 +701,8 @@ impl SessionView {
             return;
         }
         self.box_images.clear();
+
+        self.draft.box_numbers.clear();
         self.draft.sent = None;
         self.draft.edited = true;
         self.draft.typed_at = Some(Instant::now());
@@ -679,7 +720,9 @@ impl SessionView {
         }
         self.draft.sent = Some(message.to_string());
         // A second Enter before the push lands queues behind the first.
-        self.draft.held.push((message.to_string(), std::mem::take(images)));
+        self.draft
+            .held
+            .push((message.to_string(), std::mem::take(images)));
         true
     }
 }
@@ -689,16 +732,18 @@ impl SessionView {
 #[derive(Default)]
 struct Pasted {
     hashes: std::collections::HashMap<std::path::PathBuf, String>,
-    images: std::collections::HashMap<String, Attachment>,
+    images: std::collections::HashMap<String, (usize, Attachment)>,
 }
 
-/// zanagsu: the images paste-thumbs shows over the box, by the hash on its
-/// badges: each is the `<n>.png` it saved under
-/// `/tmp/claude-<uid>/paste-thumbs/<session>/` with that sha256. All or
-/// none: with one file missing, the tiles' numbers would not match the
-/// box's `[Image #N]` (tried again on the next read).
-fn box_images(screen: &str, known: &mut Pasted) -> Vec<Attachment> {
-    let mut images = Vec::new();
+/// zanagsu: the images of the box `draft`, by the hash on paste-thumbs'
+/// badges over it: each is the `<n>.png` it saved under
+/// `/tmp/claude-<uid>/paste-thumbs/<session>/` with that sha256, `n` being
+/// the image's `[Image #n]`. In the order the box's tokens sit, each with its
+/// number. All or none: a token with no image (its badge cut by a narrow
+/// pane, its file not found) would leave the rest numbered wrong, and the
+/// prompt would go without it (tried again on the next read).
+fn box_images(screen: &str, draft: &str, known: &mut Pasted) -> Vec<(usize, Attachment)> {
+    let mut by_number = std::collections::HashMap::new();
     for hash in pane_host::image_hashes_from_screen(screen) {
         if !known.images.contains_key(&hash) {
             let Some(found) = find_pasted(&hash, &mut known.hashes) else {
@@ -706,17 +751,39 @@ fn box_images(screen: &str, known: &mut Pasted) -> Vec<Attachment> {
             };
             known.images.insert(hash.clone(), found);
         }
-        images.push(known.images[&hash].clone());
+        let (n, image) = &known.images[&hash];
+        by_number.insert(*n, image.clone());
+    }
+    box_order(draft, &by_number)
+}
+
+/// The images `by_number` holds for the box's `[Image #N]` tokens, in the
+/// order they first sit in `draft`; none when one of them has no image.
+fn box_order<T: Clone>(
+    draft: &str,
+    by_number: &std::collections::HashMap<usize, T>,
+) -> Vec<(usize, T)> {
+    use crate::features::session::attachments::{Kind, find_tokens};
+    let mut images: Vec<(usize, T)> = Vec::new();
+    for (_, n) in find_tokens(draft, Kind::Image) {
+        if images.iter().any(|(seen, _)| *seen == n) {
+            continue;
+        }
+        let Some(image) = by_number.get(&n) else {
+            return Vec::new();
+        };
+        images.push((n, image.clone()));
     }
     images
 }
 
-/// The image paste-thumbs saved whose sha256 starts with `hash`; the
+/// The image paste-thumbs saved whose sha256 starts with `hash`, with its
+/// number (the file's name); the
 /// newest session's first, and no file hashed twice.
 fn find_pasted(
     hash: &str,
     hashes: &mut std::collections::HashMap<std::path::PathBuf, String>,
-) -> Option<Attachment> {
+) -> Option<(usize, Attachment)> {
     use sha2::Digest;
     use std::os::unix::fs::MetadataExt;
     let uid = std::fs::metadata("/proc/self").ok()?.uid();
@@ -750,7 +817,8 @@ fn find_pasted(
             }
             if hashes[&path] == hash {
                 let bytes = std::fs::read(&path).ok()?;
-                return Attachment::from_bytes(&name, bytes).ok();
+                let n = stem.parse().ok()?;
+                return Some((n, Attachment::from_bytes(&name, bytes).ok()?));
             }
         }
     }
@@ -759,7 +827,7 @@ fn find_pasted(
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftShare, takes_push};
+    use super::{DraftShare, box_order, takes_push};
 
     /// The person typed in the composer and somebody typed in zterm meanwhile:
     /// the box is not what this side last saw, so it wins and no push goes.
@@ -767,9 +835,15 @@ mod tests {
     #[test]
     fn a_box_somebody_else_wrote_in_takes_no_push() {
         // The box still holds what this side read: the push goes.
-        assert!(takes_push(Some("lo que escribí acá"), Some("lo que escribí acá")));
+        assert!(takes_push(
+            Some("lo que escribí acá"),
+            Some("lo que escribí acá")
+        ));
         // Somebody wrote in the pane since that read: their text wins.
-        assert!(!takes_push(Some("lo que escribí en zterm"), Some("lo que escribí acá")));
+        assert!(!takes_push(
+            Some("lo que escribí en zterm"),
+            Some("lo que escribí acá")
+        ));
         assert!(!takes_push(Some("texto nuevo"), Some("")));
         // A box this side never read, or cannot read now (a dialog, the
         // welcome), takes no push: a share that just started types nothing.
@@ -797,5 +871,24 @@ mod tests {
         assert!(!share.knew(""));
         share.know(String::new());
         assert!(share.knew(""));
+    }
+
+    /// The box's images go in the order its tokens sit, each with its own
+    /// number, and all or none: a badge paste-thumbs drew cut (a narrow
+    /// pane) left a token with no image, and the prompt went without it or
+    /// with the images swapped.
+    #[test]
+    fn the_box_images_follow_its_tokens_all_or_none() {
+        let found: std::collections::HashMap<usize, &str> =
+            [(2, "b.png"), (3, "c.png"), (4, "d.png")]
+                .into_iter()
+                .collect();
+        assert_eq!(
+            box_order("mirá [Image #4] y [Image #2] otra vez [Image #4]", &found),
+            vec![(4, "d.png"), (2, "b.png")]
+        );
+        // [Image #5]'s badge was not read: no image goes.
+        assert!(box_order("[Image #2] [Image #5]", &found).is_empty());
+        assert!(box_order("sin imágenes", &found).is_empty());
     }
 }

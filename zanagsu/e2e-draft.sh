@@ -21,7 +21,10 @@
 #   8. an image pasted in zterm + one pasted in the composer, sent: two image
 #      blocks in one user message (numbers never collide, none is lost)
 #   9. typed in the composer and in zterm within one push -> zterm's text stays
-#      (bug: the push after BoxWins wiped it with the composer)
+#      (the bug wiped it only while the composer had the keyboard in the
+#      active window; a headless window never counts as active, so this case
+#      guards the path where the box wins and the unit test
+#      a_box_this_side_never_saw_is_somebody_elses the keyboard one)
 #  10. typed here while a dialog hides the box (Ctrl+R), then text written in
 #      zterm as it closes -> zterm's text stays (bug: pushed over)
 #  11. /copy sent from the composer runs here and empties the box; the
@@ -230,9 +233,12 @@ n=0; until [ "$(images_sent)" -ge 2 ]; do n=$((n + 1)); [ $n -gt 400 ] && break;
 wait_for 60 turn_over || fail "the second turn did not end"
 
 echo "== 9. typed in the composer and in zterm within one push"
-wtype -s 1 "abc" & wp=$!
+# zterm writes first and the composer, which has the keyboard (so no read
+# touches what this side knows), types right after: the push finds the box
+# changed (BoxWins).
 z send "$pane" "desde zterm" >/dev/null
-wait $wp
+sleep 0.3
+wtype -s 1 "abc"
 sleep 3
 case "$(box)" in *"desde zterm"*) ;; *) fail "9: zterm's text was wiped: '$(box)'" ;; esac
 n_bs=30; bs
