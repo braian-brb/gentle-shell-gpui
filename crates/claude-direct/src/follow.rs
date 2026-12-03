@@ -101,6 +101,9 @@ pub struct Follow {
     /// The pane's Claude Code session id, when the host says it.
     claude_session: Option<String>,
     transcript: Option<PathBuf>,
+    /// zanagsu: the app has the conversation (`get_messages` answered): a
+    /// transcript opened after that reaches it as `session_replaced`.
+    answered: bool,
     /// Where the last read of `transcript` stopped, and the bytes of a line
     /// not written whole yet.
     transcript_tail: Tail,
@@ -217,6 +220,7 @@ impl Follow {
             host,
             pane,
             claude_session: None,
+            answered: false,
             transcript: None,
             transcript_tail: Tail::default(),
             stream: Stream::default(),
@@ -521,6 +525,7 @@ impl Follow {
             // were cloned whole into the answer first.
             "get_messages" => {
                 trace_event(&json!({"type": "response", "command": "get_messages"}));
+                self.answered = true;
                 write!(
                     out,
                     r#"{{"id":{id},"type":"response","command":"get_messages","success":true,"data":{{"messages":"#
@@ -1121,7 +1126,11 @@ impl Follow {
         self.queued.clear();
         self.transcript = Some(path);
         self.stream = Stream::default();
-        if switched {
+        // zanagsu: the first transcript too once the app asked: a pane whose
+        // list did not name it yet when the bridge started (the desktop opens
+        // the tab on zterm's first event, before `ls` says the file) answered
+        // `get_messages` with nothing, and the conversation never came.
+        if switched || self.answered {
             let messages = self.messages.clone();
             self.emit(
                 &[json!({"type": "session_replaced", "messages": messages})],
@@ -3549,6 +3558,30 @@ mod tests {
         assert_eq!(messages[0]["content"], "¿Seguís?");
         assert_eq!(messages[4]["toolCallId"], "t1");
         assert!(messages[4]["isError"] == true);
+    }
+
+    /// The pane's list named no transcript when the bridge started and the
+    /// app already asked for the conversation: the transcript named later
+    /// reaches it as `session_replaced` (the app's tab stayed empty).
+    #[test]
+    fn a_transcript_named_after_get_messages_replaces_the_empty_chat() {
+        let path = copy("follow-switch-a.jsonl");
+        let (mut follow, _) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        follow
+            .command(&json!({"id": 1, "type": "get_messages"}), &mut out)
+            .unwrap();
+        assert!(events_from(&out)[0]["data"]["messages"] == json!([]));
+        out.clear();
+        follow
+            .follow_transcript(Some(path.display().to_string()), None, &mut out)
+            .unwrap();
+        let replaced: Vec<Value> = events_from(&out)
+            .into_iter()
+            .filter(|event| event["type"] == "session_replaced")
+            .collect();
+        assert_eq!(replaced.len(), 1, "{out:?}");
+        assert!(!replaced[0]["messages"].as_array().unwrap().is_empty());
     }
 
     /// #38b: zterm restarted (`ready`) and renumbered its restored panes:
