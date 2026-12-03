@@ -183,7 +183,7 @@ pub struct SessionView {
     /// Rendered Markdown per (item, block): the state, the byte length of
     /// the shown text already pushed and how many Mermaid diagrams it showed
     /// drawn (a new drawing replaces source, so the text is set again).
-    markdown: HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
+    markdown: HashMap<(usize, usize), (Entity<TextViewState>, String, usize)>,
     /// Source and segmentation plan for rendered blocks, discarded on transcript changes.
     segment_plans:
         std::cell::RefCell<HashMap<(usize, usize), (String, gentle_core::markdown::MarkdownPlan)>>,
