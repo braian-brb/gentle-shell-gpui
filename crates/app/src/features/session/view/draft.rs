@@ -49,6 +49,16 @@ const SETTLE_READS: u32 = 6;
 const SETTLE_STEP: Duration = Duration::from_millis(25);
 /// How many of the boxes this side knew it remembers ([`DraftShare::knew`]).
 const SEEN: usize = 16;
+/// zanagsu: how long the prompt just sent still hides the box once the tab
+/// is idle: a box showing it later is Claude Code giving it back (the turn
+/// was stopped before it answered), a draft again. While the prompt is in
+/// flight it hides the box up to [`SENT_HOLD`].
+const SENT_GRACE: Duration = Duration::from_millis(1500);
+const SENT_HOLD: Duration = Duration::from_secs(30);
+/// zanagsu: how many reads in a row must find the box empty before the
+/// bridge counts as done with it (it empties the box before typing a prompt
+/// that is not there, and a read may fall right in between).
+const SENT_EMPTY_READS: u32 = 2;
 
 /// The box and a text as one draft: the box is read off the screen, where a
 /// trailing space does not show, so it never counts as a difference.
@@ -122,6 +132,15 @@ pub(in crate::features::session) struct DraftShare {
     /// the box is the box before the bridge pressed Enter, not a draft to
     /// bring back.
     sent: Vec<String>,
+    /// zanagsu: when `sent` was last filled, and how many reads in a row
+    /// found the box empty since.
+    sent_at: Option<Instant>,
+    sent_empty_reads: u32,
+    /// zanagsu: `sent` and when, kept for the pane when the share stops: a
+    /// tab hidden and shown again before the bridge pressed Enter read the
+    /// prompt in the box as a draft and put it back in the composer (sent
+    /// twice with another Enter).
+    kept_sent: Option<(u64, Vec<String>, Option<Instant>)>,
     /// The prompts sent while a push was on its way, in order: they go when
     /// the push lands, so the bridge never types into a box the push is still
     /// filling, or when the share stops (never dropped with it).
@@ -155,6 +174,53 @@ impl DraftShare {
             self.seen.push_back(text.clone());
         }
         self.known = Some(text);
+    }
+
+    /// zanagsu: the prompts held for a push, taken out (a reload parks them
+    /// and the new build sends them, [`SessionView::send_held`]).
+    pub(in crate::features::session) fn take_held(&mut self) -> Vec<(String, Vec<Attachment>)> {
+        std::mem::take(&mut self.held)
+    }
+
+    /// zanagsu: the share stops: `sent` stays with the pane it went to.
+    fn reset(&mut self, task: Option<Task<()>>) {
+        let kept = match self.pane {
+            Some(pane) if !self.sent.is_empty() => {
+                Some((pane, std::mem::take(&mut self.sent), self.sent_at))
+            }
+            _ => self.kept_sent.take(),
+        };
+        *self = DraftShare {
+            task,
+            kept_sent: kept,
+            ..DraftShare::default()
+        };
+    }
+
+    /// zanagsu: whether the prompt just sent still hides the box, after the
+    /// read `draft`: until the bridge is done with the box (it reads empty a
+    /// few times in a row) or the tab went idle without it (Claude Code
+    /// gave the prompt back to its box: a draft again). Pushes wait for it
+    /// meanwhile: one typed into the box while the bridge empties and types
+    /// it mixed the two, or was wiped.
+    fn sent_settles(&mut self, draft: Option<&str>, busy: bool) {
+        if self.sent.is_empty() {
+            return;
+        }
+        match draft {
+            Some(text) if text.trim().is_empty() => self.sent_empty_reads += 1,
+            Some(_) => self.sent_empty_reads = 0,
+            None => {}
+        }
+        let age = self.sent_at.map_or(SENT_HOLD, |at| at.elapsed());
+        if self.sent_empty_reads >= SENT_EMPTY_READS
+            || age >= SENT_HOLD
+            || (!busy && age >= SENT_GRACE)
+        {
+            self.sent.clear();
+            self.sent_at = None;
+            self.sent_empty_reads = 0;
+        }
     }
 
     /// Whether a box showing `text` is one this side knew (or one Claude Code
@@ -207,6 +273,12 @@ impl SessionView {
         self.draft.rx = Some(rx);
         self.draft.pushes = Some(pushes);
         self.draft.pane = Some(pane);
+        if let Some((kept, sent, at)) = self.draft.kept_sent.take()
+            && kept == pane
+        {
+            self.draft.sent = sent;
+            self.draft.sent_at = at;
+        }
         self.draft.epoch = Arc::new(AtomicU64::new(0));
         let epoch = self.draft.epoch.clone();
         // The reads.
@@ -288,7 +360,7 @@ impl SessionView {
     /// the threads go with it.
     fn draft_stop(&mut self, cx: &mut Context<Self>) {
         self.draft_release(cx);
-        self.draft = DraftShare::default();
+        self.draft.reset(None);
         self.box_images.clear();
     }
 
@@ -297,10 +369,8 @@ impl SessionView {
     /// the loop instead and only the task handle stays.
     fn draft_end(&mut self, cx: &mut Context<Self>) {
         self.draft_release(cx);
-        self.draft = DraftShare {
-            task: self.draft.task.take(),
-            ..DraftShare::default()
-        };
+        let task = self.draft.task.take();
+        self.draft.reset(task);
         self.box_images.clear();
     }
 
@@ -332,7 +402,7 @@ impl SessionView {
     }
 
     /// Send the prompts that were held, in order.
-    fn send_held(&mut self, held: Vec<(String, Vec<Attachment>)>, cx: &mut Context<Self>) {
+    pub(in crate::features::session) fn send_held(&mut self, held: Vec<(String, Vec<Attachment>)>, cx: &mut Context<Self>) {
         for (message, images) in held {
             // A held `!cmd`: no images, and Claude Code takes a leading `!` as
             // its bash mode however it was typed.
@@ -438,6 +508,8 @@ impl SessionView {
             .filter(|(_, seen, _)| *seen >= epoch)
             .next_back()
         {
+            let busy = self.busy();
+            self.draft.sent_settles(draft.as_deref(), busy);
             self.draft_box_images(draft.is_some(), images, window, cx);
             self.draft_apply(draft, window, cx);
         }
@@ -467,11 +539,8 @@ impl SessionView {
         let Some(text) = draft else {
             return;
         };
-        if !self.draft.sent.is_empty() {
-            if shows_sent(&self.draft.sent, &text) {
-                return;
-            }
-            self.draft.sent.clear();
+        if shows_sent(&self.draft.sent, &text) {
+            return;
         }
         if self
             .draft
@@ -574,6 +643,11 @@ impl SessionView {
             return;
         };
         if at.elapsed() < TYPING_PAUSE || self.draft.pushing {
+            return;
+        }
+        // zanagsu: the bridge is still on the prompt just sent: the push goes
+        // once it is done with the box (`sent_settles`).
+        if !self.draft.sent.is_empty() {
             return;
         }
         self.draft.typed_at = None;
@@ -733,6 +807,12 @@ impl SessionView {
                 .chain(Some(message.to_string()))
                 .filter(|sent| !sent.trim().is_empty()),
         );
+        self.draft.sent_at = Some(Instant::now());
+        self.draft.sent_empty_reads = 0;
+        // zanagsu: the boxes known before are gone with the send: one that
+        // shows up again is Claude Code giving the prompt back, not a late
+        // draw of this side's text.
+        self.draft.seen.clear();
         self.draft.know(String::new());
     }
 
