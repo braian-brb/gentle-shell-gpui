@@ -185,7 +185,12 @@ until wtype -s 300 x && wait_for 4 starts_x; do
     i=$((i + 1)); [ $i -ge 6 ] && fail "1: 6 probe chars never reached the box"
 done
 [ $i = 0 ] || echo "note: 1: the box took the probe char at try $((i + 1))"
-n_bs=8; bs
+# The erase is still the warm-up: its backspaces were dropped too once (the
+# box kept 'x'), so up to three tries before it counts.
+i=0
+until n_bs=8 && bs && wait_for 4 is_box ""; do
+    i=$((i + 1)); [ $i -ge 3 ] && break
+done
 box_settles "" "1: probe erased"
 wtype -s 300 "hola hot"
 box_settles "hola hot" "1 typed"
