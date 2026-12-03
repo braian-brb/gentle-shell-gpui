@@ -2969,10 +2969,12 @@ fn live_item(screen: &str) -> Option<(String, String)> {
     // An answer longer than the screen: its `●` scrolled off the top, and
     // every line left is its indented rest.
     let Some(start) = start else {
-        // (The row above it, if any, is Claude Code's own header.)
-        let first = lines[..end]
-            .iter()
-            .position(|line| line.starts_with("  ") && !line.trim().is_empty())?;
+        // (The rows above it, if any, are Claude Code's own header; zterm's
+        // pane header can take two, the second one indented too: both end in
+        // its `»`, and read as text they went out live and broke the merge.)
+        let first = lines[..end].iter().position(|line| {
+            line.starts_with("  ") && !line.trim().is_empty() && !line.trim_end().ends_with('»')
+        })?;
         if lines[first..end].iter().any(|line| {
             !line.is_empty() && (!line.starts_with("  ") || line.trim_start().starts_with('▎'))
         }) {

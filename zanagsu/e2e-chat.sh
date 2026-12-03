@@ -433,16 +433,19 @@ case_two_row_header() {
   LARGA-1 primera linea
   LARGA-2 segunda linea
   LARGA-3 tercera linea
+  LARGA-4 cuarta linea
 T
     sleep 0.7
     screen 2 <<'T'
  ✿ w  /tmp/lv0/w                                                    rail »
    k                                        »
+  LARGA-3 tercera linea
   LARGA-4 cuarta linea
   LARGA-5 quinta linea
+  LARGA-6 sexta linea
 T
     sleep 0.7
-    a_text m1 "LARGA-1 LARGA-2 LARGA-3 LARGA-4 LARGA-5"
+    a_text m1 "LARGA-1 LARGA-2 LARGA-3 LARGA-4 LARGA-5 LARGA-6"
     sleep 0.4
     turn_done; cmd STATE done "$J"
     finish 1 LARGA-1
