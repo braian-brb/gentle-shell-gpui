@@ -175,6 +175,18 @@ wait_for 15 bridge_pid || fail "the desktop never followed pane $pane"
 old_bridge=$(bridge_pid)
 sleep 3
 is_box "" || fail "the box is not empty at the start: '$(box)'"
+# Under load (the gate's lanes, with the hot builds made ahead this case
+# starts with the rest) a desktop that just came up dropped its first keys
+# (e2e-draft.sh's warm_up): a probe char, again every 4 s until the box shows
+# it; six misses fail (keys that never arrive are the bug).
+starts_x() { case "$(box)" in x*) return 0 ;; esac; return 1; }
+i=0
+until wtype -s 300 x && wait_for 4 starts_x; do
+    i=$((i + 1)); [ $i -ge 6 ] && fail "1: 6 probe chars never reached the box"
+done
+[ $i = 0 ] || echo "note: 1: the box took the probe char at try $((i + 1))"
+n_bs=8; bs
+box_settles "" "1: probe erased"
 wtype -s 300 "hola hot"
 box_settles "hola hot" "1 typed"
 shot 1-typed
