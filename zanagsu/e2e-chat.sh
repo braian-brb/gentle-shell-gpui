@@ -499,9 +499,24 @@ T
     return 0
 }
 
+# #37: a prompt with an image from the app while zterm's box holds what the
+# person typed there: that text is not emptied (nor glued to the prompt).
+case_image_keeps_box() {
+    u_prompt "hola"; a_text m0 "hola!"; turn_done; cmd STATE done "$J"
+    { echo " ✿ work  ~/w  rail"; echo; echo "● hola!"; echo; echo "─ ✿ done ──────────────────────────────────────────────────"; echo; echo "› ESCRITO37 en la caja"; } >"$D/scr/1"
+    cmd SCREEN "$D/scr/1"
+    sleep 0.4
+    start_bridge
+    rpc '{"id":"p37","type":"prompt","message":"mira esto","images":[{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==","mimeType":"image/png"}]}'
+    sleep 1.5
+    finish 0.3 ESCRITO37
+    out_expect 'map(select(.type == "response" and .id == "p37")) | length == 1 and .[0].success == false' "the prompt went over the person's text in the box"
+    out_expect 'map(select(.type == "agent_start")) | length == 0' "a turn opened for a prompt not sent"
+}
+
 all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
  stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
- record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer"
+ record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi

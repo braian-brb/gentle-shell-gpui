@@ -824,6 +824,16 @@ impl Follow {
                 return self.host.send(self.pane, "", true);
             }
             Some(draft) if !draft.is_empty() => {
+                // zanagsu: with images the app pushes nothing to the box (its
+                // tokens are its own), so a box that is not this message (or
+                // its start, pushed before the image came) holds what the
+                // person typed in the pane: emptying it lost that text, and
+                // failing to empty it glued it to this prompt.
+                if !images.is_empty() && !message.trim().starts_with(draft.trim()) {
+                    anyhow::bail!(
+                        "zterm's box holds text that was not sent: send or clear it there first"
+                    );
+                }
                 // Not emptied (a long paste, a box it cannot read): typed anyway.
                 let _ = self.host.set_draft(self.pane, "");
                 // Clearing drops any [Image #N] already in the box: paste them again.
