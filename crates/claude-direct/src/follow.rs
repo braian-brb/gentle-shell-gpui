@@ -2798,6 +2798,25 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         let text = rest.join("\n").trim_end().to_string();
         return Some((lines[first].trim_end().to_string(), text));
     };
+    // zanagsu: a tool card under the answer (`▎ • Write {}` while Claude Code
+    // writes its arguments, `▎  read a.txt  ✓ 0.2s` once done) is no item to
+    // show live: the `●` above it is, the text before the tool, whose record
+    // Claude Code writes only with the tool call, seconds later. Reading the
+    // card as the item took that text away (the card replaced it, or no item
+    // for a second emptied the message).
+    let (start, end) = match is_card(lines[start]) {
+        false => (start, end),
+        true => {
+            let head = (1..start).rev().find(|&at| {
+                let line = lines[at];
+                !line.is_empty() && !line.starts_with(' ') && !line.starts_with('─') && !is_card(line)
+            })?;
+            let below = (head + 1..start)
+                .find(|&at| is_card(lines[at]))
+                .unwrap_or(start);
+            (head, below)
+        }
+    };
     let head = lines[start].trim_end();
     if let Some(first) = head.strip_prefix("● ") {
         let mut text = vec![first.to_string()];
@@ -2812,14 +2831,26 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         let text = text.join("\n").trim_end().to_string();
         return (!text.is_empty()).then(|| (head.to_string(), text));
     }
-    // A tool card is `▎  read a.txt   ✓ 0.2s` (two spaces after the bar). The
-    // person's prompt and the `▎ ❀ Working… 4s` status above the spinner use
-    // one space and are not an item of the answer.
-    if let Some(tool) = head.strip_prefix("▎  ") {
-        let tool = tool.trim();
-        return (!tool.is_empty()).then(|| (head.to_string(), format!("`▸ {tool}`")));
-    }
     None
+}
+
+/// zanagsu: a tool card of the pane: the bar and two spaces (`▎  read a.txt
+/// ✓ 0.2s`) or the bar, a glyph and a space (`▎ • Write {}`, `▎ <icon> read
+/// a.txt`). The person's prompt (`▎ hola`) and the status above the spinner
+/// (`▎ ❀ Working… 4s`) are not cards.
+fn is_card(line: &str) -> bool {
+    let Some(rest) = line.trim_end().strip_prefix("▎ ") else {
+        return false;
+    };
+    if elapsed_status(line) || line.contains("… (") || line.trim_end().ends_with('…') || rest.trim().is_empty() {
+        return false;
+    }
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(' ') => true,
+        Some(glyph) => !glyph.is_alphanumeric() && chars.next() == Some(' '),
+        None => false,
+    }
 }
 
 // zanagsu: the same reading as the direct path (a loaded tool as a line, error
@@ -2953,6 +2984,18 @@ mod tests {
         assert!(text.ends_with("2. El"), "{text}");
         let (_, text) = live_item(&screen("answer-streaming-after-tool.txt")).unwrap();
         assert!(text.ends_with("15. El número"), "{text}");
+        // zanagsu: a tool card under the text (its arguments being written,
+        // or done) is not the item: the text before the tool still is.
+        for card in ["▎ • Write {}", "▎  write big.txt   ✓ 0.1s", "▎ \u{f15c} read a.txt  ✓ 0.2s"] {
+            let scr = format!("▎ hola\n\n● PASO: voy a escribir\n  big.txt\n{card}\n\n─ ✿ working ─\n› \n");
+            assert_eq!(
+                live_item(&scr),
+                Some(("● PASO: voy a escribir".to_string(), "PASO: voy a escribir\nbig.txt".to_string())),
+                "{card}"
+            );
+        }
+        // Only a card since the prompt: nothing to show.
+        assert_eq!(live_item("▎ hola\n\n▎ • Write {}\n\n─ ✿ working ─\n› \n"), None);
     }
 
     /// A host in memory: nobody runs anything, and what the caller did shows
@@ -3335,7 +3378,8 @@ mod tests {
         );
         assert_eq!(events.last().unwrap()["type"], "message_end");
 
-        // A tool drawn before its record: live, then the call in its place.
+        // A tool card drawn before its record is no live text (the answer
+        // above it is already the chat's): the call opens its own message.
         show("● Miro los videos\n  uno por uno.\n\n▎  Bash ls");
         let mut out = Vec::new();
         follow.live(&mut out).unwrap();
@@ -3352,13 +3396,7 @@ mod tests {
             .collect();
         assert_eq!(
             updates,
-            [
-                "text_start",
-                "text_end",
-                "toolcall_start",
-                "toolcall_delta",
-                "toolcall_end"
-            ]
+            ["toolcall_start", "toolcall_delta", "toolcall_end"]
         );
 
         // The screen moving on to something that is not an item (thinking)
