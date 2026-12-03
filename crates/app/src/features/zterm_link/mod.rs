@@ -122,6 +122,7 @@ enum Msg {
 struct Place {
     space_name: Option<String>,
     label: Option<String>,
+    title: Option<String>,
     cwd: Option<String>,
     transcript: Option<String>,
     session_id: Option<String>,
@@ -134,6 +135,9 @@ impl Place {
             space_name: said(&event.info.space_name),
             // A `rename` always names the label: none is a label cleared.
             label: (event.ev == "rename").then(|| event.info.label.clone()),
+            // zterm names the title in a `rename` since it sends one when the
+            // title changes; an older zterm leaves it out (the reread brings it).
+            title: said(&event.info.title),
             cwd: said(&event.info.cwd),
             transcript: event.info.transcript.clone(),
             session_id: event.info.session_id.clone(),
@@ -150,6 +154,7 @@ impl Place {
         };
         put(&mut row.space_name, &self.space_name);
         put(&mut row.label, &self.label);
+        put(&mut row.title, &self.title);
         put(&mut row.cwd, &self.cwd);
         if self.transcript.is_some() {
             row.transcript.clone_from(&self.transcript);
