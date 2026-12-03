@@ -339,4 +339,22 @@ echo "   desktop shows the new focused tab: ${ms} ms"
 sleep 1
 [ "$(focused)" = "$pf" ] || fail "zterm focus moved to $(focused) after following $pf"
 
-echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once, rename both ways, focus both ways, no focus by itself, focus of a new tab"
+echo "== 12. Alt+X on a working agent's chat asks first: zterm keeps it until confirmed (#47)"
+key -M alt i -m alt
+key -M alt "$(z ls | jq -r --argjson p "$pa2" 'select(.pane == $p) | .tab')" -m alt
+until_is "$pa2" dump_shown || fail "the desktop shows pane $(dump_shown), wanted the agent $pa2"
+z send "$pa2" "STATE working" --submit --force >/dev/null
+until_is working zterm_state "$pa2" || fail "zterm never said working for $pa2"
+until_is working dump_state "$pa2" || fail "the desktop rail never said working for $pa2"
+sleep 1.5
+key -M alt x -m alt
+sleep 1.5
+shot 12-close-working
+alive "$pa2" || fail "Alt+X closed the working agent $pa2 in zterm before the person confirmed"
+key -k Escape
+sleep 1
+alive "$pa2" || fail "the working agent $pa2 is gone in zterm after Cancel"
+[ "$(follow_pids "$pa2")" = 1 ] || fail "the chat of $pa2 closed after Cancel"
+echo "   working agent kept while asking and after Cancel"
+
+echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once, rename both ways, focus both ways, no focus by itself, focus of a new tab, closing a working agent asks first"
