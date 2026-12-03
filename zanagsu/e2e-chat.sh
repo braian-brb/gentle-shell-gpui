@@ -467,9 +467,21 @@ case_image_prompt() {
     out_expect 'map(select(.type == "agent_start")) | length == 1' "the image prompt opened no turn"
 }
 
+# #59: a queue removal that names no waiting prompt (Claude Code takes back
+# a reminder of its own) leaves the person's prompt counted.
+case_queue_keeps_prompt() {
+    u_prompt "hola"; cmd STATE working "$J"; start_bridge
+    rec '{"type":"queue-operation","operation":"enqueue","content":"ESPERA59"}'
+    sleep 0.3
+    rec '{"type":"queue-operation","operation":"remove","content":"Current todo list:\n1. [done] algo"}'
+    sleep 0.4
+    finish 0.5 ESPERA59
+    out_expect 'map(select(.type == "queue_update")) | last | .steering == ["ESPERA59"]' "the waiting prompt left the queue label"
+}
+
 all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
  stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
- record_before_screen open_with_card two_row_header image_prompt"
+ record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi

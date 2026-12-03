@@ -1309,13 +1309,19 @@ impl Follow {
                 if self.queued.is_empty() {
                     return Ok(());
                 }
-                // The queued text names it; one that does not (a prompt this
-                // bridge never saw queued) is the oldest waiting.
-                let ix = self
+                // The queued text names it. zanagsu: Claude Code also queues
+                // with no text (a notification, a reminder it takes back by
+                // its own text): one that names none waiting takes such an
+                // entry, never the person's prompt that still waits (the
+                // label dropped it; its `user` record fixes the count).
+                let Some(ix) = self
                     .queued
                     .iter()
                     .position(|text| *text == content)
-                    .unwrap_or(0);
+                    .or_else(|| self.queued.iter().position(String::is_empty))
+                else {
+                    return Ok(());
+                };
                 self.queued.remove(ix);
             }
             _ => return Ok(()),
