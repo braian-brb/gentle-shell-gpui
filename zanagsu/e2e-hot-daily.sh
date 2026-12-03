@@ -32,10 +32,17 @@ export HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib
 repo=$tmp/repo
 live=$repo/target/hot-daily/live
 dev=$here/target/hot/hot
-# The app goes into the copy as update.sh's install does: temp name + rename.
+# The app goes into the copy as update.sh's install does (hot-app.sh
+# install): a copy of live beside it, swapped in with one exchange, and the
+# old folder deleted. The running base's /proc/self/exe then points into the
+# deleted folder: a base that asked it again for the .so never reloaded.
 install_app() {
-    cp "$dev/libgentle_shell_gpui.so" "$live/.app.new"
-    mv -f "$live/.app.new" "$live/libgentle_shell_gpui.so"
+    rm -rf "$live.next"
+    cp -a "$live" "$live.next"
+    cp "$dev/libgentle_shell_gpui.so" "$live.next/.app.new"
+    mv -f "$live.next/.app.new" "$live.next/libgentle_shell_gpui.so"
+    mv --exchange -T "$live.next" "$live"
+    rm -rf "$live.next"
 }
 
 echo "== build (dev dir target/hot, mark: hot-daily d1)"

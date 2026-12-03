@@ -35,10 +35,18 @@ impl Render for Placeholder {
     }
 }
 
+/// The app .so next to this base, worked out once at start. update.sh's
+/// install swaps live.next with live and deletes live.next: from then on
+/// /proc/self/exe says ".../live.next/hot-app-base (deleted)", and asking it
+/// again sent every reload to a folder that no longer exists.
 fn app_path() -> PathBuf {
-    std::env::var_os("HOT_APP_LIB").map(PathBuf::from).unwrap_or_else(|| {
-        std::env::current_exe().unwrap().with_file_name("libgentle_shell_gpui.so")
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        std::env::var_os("HOT_APP_LIB").map(PathBuf::from).unwrap_or_else(|| {
+            std::env::current_exe().unwrap().with_file_name("libgentle_shell_gpui.so")
+        })
     })
+    .clone()
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
