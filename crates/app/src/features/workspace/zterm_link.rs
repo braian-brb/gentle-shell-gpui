@@ -107,6 +107,7 @@ impl Workspace {
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     this.zterm_link.user_nav = false;
                     this.zterm_adopt_kept(window, cx);
+                    this.zterm_save_if_moved(cx);
                     if this.zterm_link.poll_once() {
                         // zanagsu: what zterm refused (Alt+C, Alt+A) is said,
                         // not dropped.

@@ -116,6 +116,27 @@ impl Workspace {
         })
     }
 
+    /// zanagsu (#76): the zterm pane whose follow tab is in front.
+    pub(super) fn zterm_front(&self) -> Option<u64> {
+        let pane = self.focused_pane()?;
+        self.zterm_link
+            .panes
+            .iter()
+            .find(|(_, shown)| **shown == pane)
+            .map(|(host, _)| *host)
+    }
+
+    /// zanagsu (#76): the layout is saved when the zterm mirror's part of it
+    /// changed (a space chosen on the rail, a chat closed, another pane in
+    /// front), which no tab change saves by itself.
+    pub(super) fn zterm_save_if_moved(&mut self, cx: &mut Context<Self>) {
+        let saved = self.zterm_link.saved(self.zterm_front());
+        if saved != self.zterm_link.last_saved {
+            self.zterm_link.last_saved = saved;
+            self.schedule_save(cx);
+        }
+    }
+
     pub(super) fn snapshot(&self, cx: &App) -> SavedState {
         let workspaces = self
             .spaces
@@ -146,14 +167,7 @@ impl Workspace {
             tabs_sidebar_hidden: self.tabs_sidebar_hidden,
             presentation: Some(self.presentation_snapshot(cx)),
             recent_folders: self.recent_folders.clone(),
-            // #76: the zterm pane whose follow tab is in front.
-            zterm: self.zterm_link.saved(self.focused_pane().and_then(|pane| {
-                self.zterm_link
-                    .panes
-                    .iter()
-                    .find(|(_, shown)| **shown == pane)
-                    .map(|(host, _)| *host)
-            })),
+            zterm: self.zterm_link.saved(self.zterm_front()),
         }
     }
 

@@ -218,6 +218,9 @@ pub struct Link {
     pub restored: Option<crate::features::workspaces::SavedZterm>,
     /// zanagsu (#76): the pane whose follow tab goes in front when it opens.
     pub front: Option<u64>,
+    /// zanagsu (#76): the mirror as the layout last saved it: choosing a
+    /// space or closing a chat saves the layout when it differs.
+    pub last_saved: Option<crate::features::workspaces::SavedZterm>,
 }
 
 /// zanagsu: what a hot reload keeps of the link (stable types only, see
