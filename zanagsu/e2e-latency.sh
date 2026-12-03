@@ -27,14 +27,17 @@
 # Fails (exit 1) when the p95 of 1 or 2 is over LIMIT_MS (100), when the
 # median of 4 is over OPEN_LIMIT_MS (200), or when an event never comes.
 #
-#   sh zanagsu/e2e-latency.sh            (target/dist/gsg-claude-direct)
+#   sh zanagsu/e2e-latency.sh            (target/dist/gsg-claude-direct, or
+#                                         the one beside GS_BIN)
 #   BR=/path/gsg-claude-direct  ZTERM_BIN=/path/zterm  N=30  KEEP=1
 #
 # Run outside Claude Code's sandbox (zterm --server).
 set -u
 
 here=$(cd "$(dirname "$0")/.." && pwd)
-BR=$(realpath "${BR:-$here/target/dist/gsg-claude-direct}")
+# The bridge beside GS_BIN when the gate names one, else this tree's dist.
+if [ -n "${GS_BIN:-}" ]; then dist=$(dirname "$GS_BIN"); else dist=$here/target/dist; fi
+BR=$(realpath "${BR:-$dist/gsg-claude-direct}")
 ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
 AGENT_STATE=${ZTERM_AGENT_STATE:-$HOME/.local/bin/zterm-agent-state}
 LIMIT_MS=${LIMIT_MS:-100}
