@@ -60,7 +60,7 @@ chmod +x "$tmp/bin/claude"
 export PATH="$tmp/bin:$PATH"
 echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
 cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOF
-{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" } } } }
+{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "default" } } } }
 EOF
 
 pids=""
@@ -142,7 +142,9 @@ done
 WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
 export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
 windows() { swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length'; }
-(cd "$tmp/w1" && exec "$GS") >"$tmp/gs.log" 2>&1 &
+# #91: the profile says "default"; the session is the one zterm gave the
+# desktop's environment, as when it is started from one of its panes.
+(cd "$tmp/w1" && ZTERM_SESSION=$S exec "$GS") >"$tmp/gs.log" 2>&1 &
 pids="$pids $!"
 n=0
 while [ "$(windows)" = 0 ]; do

@@ -242,6 +242,19 @@ fn event_state(state: &str) -> Option<String> {
     (state != "gone").then(|| state.to_string())
 }
 
+/// zanagsu (#91): the session to watch. A profile that leaves zterm's
+/// default one takes the session zterm gave the desktop's environment
+/// (`ZTERM_SESSION`, set in every zterm pane): a desktop started from a pane
+/// of `zterm --session work` shows `work`, not an empty default.
+fn host_session(config: &PaneHostConfig, env: Option<String>) -> String {
+    match env.as_deref().map(str::trim) {
+        Some(env) if config.kind == "zterm" && config.session == "default" && !env.is_empty() => {
+            env.to_string()
+        }
+        _ => config.session.clone(),
+    }
+}
+
 impl Link {
     /// zanagsu: a hot reload is dropping the workspace: what the person did
     /// with the mirror (closed chats, open and chosen spaces, attached
@@ -321,9 +334,10 @@ impl Link {
     /// it ends) only says there is news, and the reader lists the panes then;
     /// it also re-reads every few seconds in case a change was missed.
     pub fn start(&mut self, config: &PaneHostConfig) {
-        self.session = Some(config.session.clone());
-        self.unpark(&config.session);
-        let host = match from_config(&config.kind, &config.session) {
+        let session = host_session(config, std::env::var("ZTERM_SESSION").ok());
+        self.session = Some(session.clone());
+        self.unpark(&session);
+        let host = match from_config(&config.kind, &session) {
             Ok(host) => Arc::<dyn PaneHost>::from(host),
             Err(error) => {
                 self.host = None;
@@ -1294,5 +1308,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(pane_name(&pane), "zterm");
+    }
+
+    #[test]
+    fn a_default_profile_watches_the_session_zterm_gave_the_desktop() {
+        let config = |session: &str| PaneHostConfig { kind: "zterm".into(), session: session.into() };
+        let env = |s: &str| Some(s.to_string());
+        assert_eq!(host_session(&config("default"), env("work")), "work");
+        assert_eq!(host_session(&config("default"), None), "default");
+        assert_eq!(host_session(&config("default"), env(" ")), "default");
+        // A profile that names its session keeps it.
+        assert_eq!(host_session(&config("mine"), env("work")), "mine");
     }
 }
