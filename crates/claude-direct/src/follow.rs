@@ -3173,10 +3173,15 @@ fn live_item(screen: &str) -> Option<(String, String)> {
             && (line.contains("… (") || elapsed_status(line))
     };
     let rule = |line: &str| line.starts_with('─') || line.starts_with("› ") || line == "›";
+    // zanagsu: with no spinner (Claude Code draws `✻ Elucidating…` with no
+    // `(…)` for the turn's first seconds) the box is the LAST rule-like row:
+    // a `› Message from @agent (ctrl+o to expand)` row higher up is part of
+    // the transcript, and taking it as the box made the answer above it, a
+    // turn old, the new turn's live text.
     let end = lines
         .iter()
         .position(|line| spinner(line))
-        .or_else(|| lines.iter().position(|line| rule(line)))?;
+        .or_else(|| lines.iter().rposition(|line| rule(line)))?;
     // zanagsu: a message sent mid-turn waits under the answer as its own
     // block (`▎ the message`, `▎ ✿ queued`, `⎿  Queued · …`): it is not the
     // item, and reading it as one left the answer without live text (frozen
@@ -3401,6 +3406,16 @@ mod tests {
         assert_eq!(live_item(&screen("thinking.txt")), None);
         // Prompt just sent: nothing to show yet.
         assert_eq!(live_item(&screen("prompt-sent.txt")), None);
+        // Prompt just sent under a short answer and a `› Message from …` row
+        // (a subagent's message): that row is no box, and the spinner has
+        // no `(…)` yet; the old answer is not the new turn's text.
+        let scr = screen("prompt-after-message-row.txt");
+        assert_eq!(live_item(&scr), None);
+        let scr = scr.replace(
+            "✻ Elucidating…",
+            "✻ Elucidating… (4s · ↓ 36 tokens · thinking with high effort)",
+        );
+        assert_eq!(live_item(&scr), None);
         // A message sent mid-answer waits under it: the answer is the item.
         let (_, text) = live_item(&screen("queued-mid-answer.txt")).unwrap();
         assert!(text.ends_with("L28-12: El soporte técnico resp"), "{text}");
@@ -4170,6 +4185,64 @@ mod tests {
         follow.tail(&mut out).unwrap();
         let events = events_from(&out);
         assert!(of_type(&events, "message_start").is_empty(), "{events:?}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_typed_prompt_after_a_short_answer_does_not_open_with_it() {
+        // zanagsu: a short answer, its turn closed; a subagent's message and
+        // tools under it; then a prompt with images typed in the pane. The
+        // turn's first seconds draw `✻ Elucidating…` with no `(…)`: the old
+        // answer above the `› Message from …` row is not the new turn's text.
+        let path = copy("follow-typed-after-short.jsonl");
+        let host = FakeHost::watch(&path);
+        let shown = host.screen.clone();
+        let (mut follow, _) = follow(host);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let old = "Dale, te aviso. Espero el arreglo de la tanda 4, mergeo, corro el gate, instalo y te cuento con la tabla final.";
+        for record in [
+            json!({"type": "user", "message": {"role": "user", "content": "avisame cuando termine todo"}}),
+            json!({"type": "assistant", "message": {"id": "m7", "content": [{"type": "text", "text": old}]}}),
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": 3000}),
+        ] {
+            writeln!(file, "{record}").unwrap();
+        }
+        file.flush().unwrap();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        follow.closing = Some(Instant::now() - CLOSE_WAIT - Duration::from_millis(100));
+        follow.tick(&mut out).unwrap();
+        assert!(!follow.busy);
+
+        let prompt = json!([
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "BBBB"}},
+            {"type": "text", "text": "en donde corre? [Image #3] [Image #4]"}
+        ]);
+        writeln!(file, "{}", json!({"type": "user", "message": {"role": "user", "content": prompt}})).unwrap();
+        file.flush().unwrap();
+        let working =
+            pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"working"}"#).unwrap();
+        let mut out = Vec::new();
+        follow.on_event(&working, &mut out).unwrap();
+        follow.tail(&mut out).unwrap();
+        *shown.lock().unwrap() = screen("prompt-after-message-row.txt");
+        follow.live(&mut out).unwrap();
+        follow.tick(&mut out).unwrap();
+        let events = events_from(&out);
+        assert!(follow.busy, "{events:?}");
+        let texts = live_texts(&events);
+        assert!(
+            !texts.iter().any(|text| text.contains("Dale")),
+            "{texts:?}"
+        );
+        assert!(
+            !of_type(&events, "message_end").iter().any(|end| end["message"]["role"] == "assistant"),
+            "{events:?}"
+        );
         let _ = std::fs::remove_file(path);
     }
 

@@ -514,9 +514,70 @@ case_image_keeps_box() {
     out_expect 'map(select(.type == "agent_start")) | length == 0' "a turn opened for a prompt not sent"
 }
 
+# Bug del vivo (captura 14:52 del 03/12): a short answer, its turn closed,
+# a `› Message from @agent (ctrl+o to expand)` row under it; then a prompt
+# with images typed in zterm. The turn's first seconds draw `✻ Elucidating…`
+# with no `(…)`, so the box is the last `›`/rule row: the old answer is not
+# the new turn's live text.
+case_typed_after_short() {
+    u_prompt "hola"; a_text m0 "hola!"; turn_done; cmd STATE done "$J"; start_bridge
+    u_prompt "avisame"; cmd STATE working "$J"
+    a_text m1 "DALE90 te aviso cuando termine."; turn_done; cmd STATE done "$J"
+    sleep 0.4
+    # A subagent's message opens a turn of its own: tools, another answer.
+    u_prompt "SUBAG90 terminó"; cmd STATE working "$J"
+    a_tool m2 t2 a.txt; u_result t2
+    a_text m3 "MIENTRAS90 corre el gate final."; turn_done; cmd STATE done "$J"
+    screen 1 <<'T'
+▎ avisame
+▎ ✿ done · 3s
+
+● DALE90 te aviso cuando termine.
+
+› Message from @general-purpose (ctrl+o to expand)
+
+▎  read a.txt                                                   ✓ 0.1s
+
+● MIENTRAS90 corre el gate final.
+T
+    sleep 0.4
+    # The read when the turn opens catches Claude Code's repaint in course:
+    # no item on it, so nothing old is remembered as settled.
+    screen 2 <<'T'
+▎ PREG90 en donde corre? [Image #3] [Image #4]
+T
+    sleep 0.3
+    rec '{"type":"user","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}},{"type":"text","text":"PREG90 en donde corre? [Image #3] [Image #4]"}]}}'
+    cmd STATE working "$J"
+    sleep 0.4
+    screen 3 <<'T'
+▎ avisame
+▎ ✿ done · 3s
+
+● DALE90 te aviso cuando termine.
+
+› Message from @general-purpose (ctrl+o to expand)
+
+▎  read a.txt                                                   ✓ 0.1s
+
+● MIENTRAS90 corre el gate final.
+
+▎ imagen 94889bc0  imagen ce27239a                    14:52 · 03/12/2026
+▎ 
+▎ PREG90 en donde corre? [Image #3] [Image #4]
+▎ ✿ Working… 3s
+
+✻ Elucidating…
+T
+    sleep 1.5
+    finish 0.3 DALE90 MIENTRAS90
+    expect '.needles["DALE90"].most == 1' "the old answer showed again as the new turn's live text"
+    expect '.needles["MIENTRAS90"].most == 1' "the last answer showed again as the new turn's live text"
+}
+
 all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
  stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
- record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box"
+ record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi
