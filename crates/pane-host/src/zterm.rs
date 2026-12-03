@@ -94,7 +94,15 @@ impl ZtermHost {
     /// [`PaneHost::draft`] has no room for it.
     fn screen_draft(&self, pane: u64) -> Result<Option<String>> {
         let pane = pane.to_string();
-        let screen = self.output(&["read", pane.as_str(), "--visible"])?;
+        // zanagsu: `--exact` keeps the cursor row up to the cursor, its
+        // trailing spaces too: a draft ending in a space reads with it (#74;
+        // plain `--visible` trims every row). A zterm without it (an old
+        // client says "unknown option", an old server ignores it) reads as
+        // before.
+        let screen = match self.output(&["read", pane.as_str(), "--visible", "--exact"]) {
+            Ok(screen) => screen,
+            Err(_) => self.output(&["read", pane.as_str(), "--visible"])?,
+        };
         Ok(draft_from_screen(&screen))
     }
 
