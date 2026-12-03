@@ -239,7 +239,7 @@ type KeptLink = (
 pub(crate) const KEEP: &str = "zterm-link";
 /// zanagsu (#90): [`Link::follow_slots`] across a hot reload, apart from
 /// [`KeptLink`] so a build before it still takes that back.
-const KEEP_SLOTS: &str = "zterm-link-follow-slots";
+pub(crate) const KEEP_SLOTS: &str = "zterm-link-follow-slots";
 
 /// zanagsu: what the host worker sends.
 enum Op {
