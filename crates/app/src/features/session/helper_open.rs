@@ -65,3 +65,26 @@ pub fn set_choice(choice: HelperOpen, cx: &mut App) {
         eprintln!("gentle-shell-gpui: could not save where helpers open: {err}");
     }
 }
+
+/// zanagsu: whether the zterm pane named `pane` runs the helper whose Agent
+/// description is `description`. zterm-sigue.sh names a subagent's tab
+/// `ag <description>`; a bare description also counts. Without this the
+/// helper tab's own row had no dot and every row of the strip opened the
+/// first child pane (recording 03/12 16:41).
+pub fn pane_runs_helper(pane: &str, description: &str) -> bool {
+    !description.is_empty() && (pane == description || pane.strip_prefix("ag ") == Some(description))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pane_runs_helper;
+
+    #[test]
+    fn a_helper_tab_is_found_by_its_description_with_or_without_the_ag_prefix() {
+        let desc = "Desktop jobs row + autocompact";
+        assert!(pane_runs_helper("ag Desktop jobs row + autocompact", desc));
+        assert!(pane_runs_helper(desc, desc));
+        assert!(!pane_runs_helper("ag CC mod: background jobs on rule", desc));
+        assert!(!pane_runs_helper("ag ", ""));
+    }
+}

@@ -19,6 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
+use crate::features::session::helper_open;
 use crate::features::session::agents::{now_ms, status_color};
 use crate::shared::ui;
 use gentle_core::transcript::format_tokens;
@@ -157,7 +158,12 @@ impl SessionView {
         let is_agent = |r: &StripRow| matches!(r.target, StripTarget::Agent(_));
         let mine = rows
             .iter()
-            .position(|r| is_agent(r) && r.label.as_deref() == label)
+            .position(|r| {
+                is_agent(r)
+                    && label
+                        .zip(r.label.as_deref())
+                        .is_some_and(|(pane, desc)| helper_open::pane_runs_helper(pane, desc))
+            })
             .or_else(|| match rows.iter().filter(|r| is_agent(r)).count() {
                 1 => rows.iter().position(is_agent),
                 _ => None,
