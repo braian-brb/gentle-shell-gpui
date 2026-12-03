@@ -306,13 +306,7 @@ impl PaneHost for ZtermHost {
 
     fn screen(&self, pane: u64) -> Option<String> {
         let pane = pane.to_string();
-        // zanagsu: `--exact` keeps the cursor row's trailing spaces, as in
-        // screen_draft (#74): the draft thread reads the box from here, and a
-        // space Claude Code leaves after an image chip (`[Image #1] `) or one
-        // typed in zterm is the box's. A zterm without it falls back.
-        self.output(&["read", pane.as_str(), "--visible", "--exact"])
-            .or_else(|_| self.output(&["read", pane.as_str(), "--visible"]))
-            .ok()
+        self.output(&["read", pane.as_str(), "--visible"]).ok()
     }
 
     fn set_draft(&self, pane: u64, text: &str) -> Result<()> {

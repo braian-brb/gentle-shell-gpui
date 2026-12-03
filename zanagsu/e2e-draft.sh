@@ -227,9 +227,7 @@ sleep 2
 swaymsg -q 'workspace 1'
 sleep 1
 # The composer took the box as the chip over the image file, with no caps.
-# With the box read `--exact` (#74) the space Claude Code leaves after the
-# chip, the cursor's, comes along: it is the box's, so typing on needs none.
-has_image() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -q '"\[Image #1\] \?" images 1$'; }
+has_image() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -q '"\[Image #1\]" images 1$'; }
 wait_for 6 has_image || fail "the composer did not take the image: $(grep -a draft-trace "$tmp/gs.log" | tail -n3)"
 caps=$(printf '\356\202\266\|\356\202\264')
 ! grep -a "draft-trace: composer" "$tmp/gs.log" | grep -q "$caps" || fail "the composer shows zterm's caps around the chip"
