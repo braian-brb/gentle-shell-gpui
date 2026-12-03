@@ -88,6 +88,8 @@ impl Drop for Workspace {
             }
         }
         self.zterm_link.follow_slots = slots;
+        // #90: and the one in front, for the next build to show it again.
+        self.zterm_link.front = self.zterm_front();
         self.zterm_link.park();
     }
 }
@@ -1600,6 +1602,23 @@ impl Workspace {
         let listed: std::collections::HashSet<u64> =
             self.zterm_link.rows().iter().map(|row| row.id).collect();
         let link = &mut self.zterm_link;
+        // #44: a follow tab whose pane moved to another number lets go of
+        // its old one: its bridge exits (it finds its session there too) and
+        // the pane opens again under its new number, so the tab never shows
+        // the chat that took the old number. Not dismissed: it moved.
+        let keys: HashMap<u64, String> = link
+            .rows()
+            .iter()
+            .map(|row| (row.id, crate::features::zterm_link::row_key(row)))
+            .collect();
+        for moved in crate::features::zterm_link::moved_follows(&link.follow_keys, &keys) {
+            link.panes.remove(&moved);
+        }
+        link.follow_keys = link
+            .panes
+            .keys()
+            .filter_map(|pane| Some((*pane, keys.get(pane)?.clone())))
+            .collect();
         link.panes.retain(|pane, _| listed.contains(pane));
         link.terminals.retain(|pane, _| listed.contains(pane));
         link.terminal_keys.retain(|pane, _| listed.contains(pane));
