@@ -292,6 +292,7 @@ echo "== 5. /clear in the pane, then a prompt"
 transcript() { z ls | jq -r --argjson p "$pane" 'select(.pane == $p) | .transcript // empty'; }
 before=$(transcript)
 start=$(( $(lines) + 1 ))
+base_start=$(( $(wc -l <"$tmp/base.log") + 1 ))
 z send "$pane" "/clear" >/dev/null
 sleep 0.5
 z keys "$pane" Enter >/dev/null
@@ -305,6 +306,18 @@ if wait_for 5 replaced; then
 else
     echo "NOTE  5: no session_replaced within 5 s of /clear (zterm ls transcript: '$before' -> '$(transcript)'); it comes with the next prompt"
 fi
+# The composer mirrors the box (draft.rs): it held "/clear" while the box
+# did, and its read of the emptied box can come late under load. Typed into
+# a composer still holding it, the prompt went as "/clearresponde solo
+# OK-E2E" (Claude Code: "Args from unknown skill: solo OK-E2E"; seen only on
+# gate runs that rebuilt the hot prebuild). Wait for the composer to empty
+# (its draft-trace), and fail if it keeps a draft the box no longer has.
+composer_now() {
+    since_base=$(sed -n "$base_start,\$p" "$tmp/base.log" 2>/dev/null | grep -a '^draft-trace: composer ' | tail -n1)
+    printf '%s' "$since_base" | sed 's/^draft-trace: composer "\(.*\)" images [0-9]*$/\1/'
+}
+composer_empty() { [ -z "$(composer_now)" ]; }
+wait_for 5 composer_empty || fail "5: the box is empty but the composer still holds '$(composer_now)' 5 s later (the box->composer mirror kept the old draft)"
 wtype -s 20 "responde solo OK-E2E" -k Return
 ok_answer() { since "$start" | grep -aq ' message_end chars=[0-9]* OK-E2E'; }
 wait_for 60 ok_answer || fail "5: the prompt after /clear got no answer in the chat"
