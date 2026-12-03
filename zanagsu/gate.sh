@@ -182,6 +182,11 @@ export BRIDGE_BIN BR
 # tree's own hot build (target/hot) in a throwaway copy of the daily layout.
 export GSG_HOT=0
 
+# A red e2e keeps its tmp dir (290-420 MB each, on tmpfs): 75 of them filled
+# /tmp and the hot e2e then failed for lack of space. Drop those over 2 h old.
+find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -mmin +120 \( -name 'gs-hotf.*' -o -name 'gs-draft.*' \
+    -o -name 'gs-live.*' -o -name 'gs-chat.*' -o -name 'hot-daily-e2e.*' -o -name 'gate.??????' \) \
+    -exec rm -rf {} + 2>/dev/null
 run=$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX")
 ln -sfn "$run" "${TMPDIR:-/tmp}/gate-last"
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
