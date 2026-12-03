@@ -424,8 +424,15 @@ impl SessionView {
         // text: what was written in zterm wins over a stale composer.
         // This side lost track of the box (a push found it hidden or unread)
         // while the person was typing here: their text is the draft. The box
-        // is only what this side knows now, and the composer goes to it.
-        if self.draft.known.is_none() && self.draft.edited && !same(&composer, &text) {
+        // is only what this side knows now, and the composer goes to it —
+        // when the box came back empty or as this side knew it. Text this
+        // side never saw was written in zterm meanwhile (the person answered
+        // the dialog there and typed on): it wins below, as any box does.
+        if self.draft.known.is_none()
+            && self.draft.edited
+            && !same(&composer, &text)
+            && (text.trim().is_empty() || self.draft.knew(&text))
+        {
             self.draft.know(text);
             self.draft.typed_at = Some(Instant::now());
             return;
