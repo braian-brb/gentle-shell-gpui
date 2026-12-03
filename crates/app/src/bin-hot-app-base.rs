@@ -195,6 +195,28 @@ fn load(libs: &mut Vec<libloading::Library>) -> Result<Build, LoadErr> {
     Ok(Build { mount, unmount })
 }
 
+/// zanagsu: the pages of load `k` (its copy, deleted but still mapped) go back
+/// to the kernel (`MADV_PAGEOUT`): an old build is never unloaded and its
+/// ~30 MB stayed in the desktop's Pss after every reload (fluidez #41). Its
+/// code is still there if something of it runs again (read back from the
+/// copy). Build 1 stays: the assets come from it.
+fn page_out(k: usize) {
+    unsafe extern "C" {
+        fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
+    }
+    const MADV_PAGEOUT: i32 = 21;
+    if k <= 1 {
+        return;
+    }
+    let name = format!("/hot-app-{}-{k}.so", std::process::id());
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else { return };
+    for line in maps.lines().filter(|l| l.contains(&name)) {
+        let Some((a, b)) = line.split_whitespace().next().and_then(|r| r.split_once('-')) else { continue };
+        let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16)) else { continue };
+        unsafe { madvise(a as *mut _, b - a, MADV_PAGEOUT) };
+    }
+}
+
 /// zanagsu: the reload log the normal app's live reload writes too
 /// (`workspace/hot_reload.rs`): the daily desktop is launched by the
 /// compositor, so nobody reads the base's stderr.
@@ -593,6 +615,9 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                         });
                         hot_deps::gentle_keep::set_reloading(false);
                         current = next;
+                        if r.is_ok() {
+                            cx.background_executor().spawn(async move { page_out(n - 1) }).detach();
+                        }
                         match r {
                             Ok(()) => report(&format!("reloaded build {n} in the same window"), false),
                             Err(e) => report(&format!("build {n} did not mount: {e}"), true),
