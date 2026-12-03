@@ -114,9 +114,10 @@ pub(in crate::features::session) struct DraftShare {
     /// The last prompt sent from here: a read still showing it in the box is
     /// the box before the bridge pressed Enter, not a draft to bring back.
     sent: Option<String>,
-    /// A prompt sent while a push was on its way: it goes when the push lands,
-    /// so the bridge never types into a box the push is still filling.
-    held: Option<(String, Vec<Attachment>)>,
+    /// The prompts sent while a push was on its way, in order: they go when
+    /// the push lands, so the bridge never types into a box the push is still
+    /// filling, or when the share stops (never dropped with it).
+    held: Vec<(String, Vec<Attachment>)>,
     /// The person changed the composer by hand since a push last carried it
     /// to the box (reset with the share: a share that just started lets the
     /// box win over a stale composer).
@@ -164,7 +165,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         if !shown {
-            self.draft_stop();
+            self.draft_stop(cx);
             return;
         }
         let Some(follow) = self.follow.clone().filter(|follow| follow.share_draft) else {
@@ -274,7 +275,8 @@ impl SessionView {
 
     /// Stop sharing: the tab left the screen, or the pane is gone. The task and
     /// the threads go with it.
-    fn draft_stop(&mut self) {
+    fn draft_stop(&mut self, cx: &mut Context<Self>) {
+        self.draft_release(cx);
         self.draft = DraftShare::default();
         self.box_images.clear();
     }
@@ -282,12 +284,22 @@ impl SessionView {
     /// The same, from inside the task that applies the share: dropping that
     /// task there would cancel it while it runs, so `draft_tick`'s `false` ends
     /// the loop instead and only the task handle stays.
-    fn draft_end(&mut self) {
+    fn draft_end(&mut self, cx: &mut Context<Self>) {
+        self.draft_release(cx);
         self.draft = DraftShare {
             task: self.draft.task.take(),
             ..DraftShare::default()
         };
         self.box_images.clear();
+    }
+
+    /// The prompts held for a push go now: the push landed, or the share is
+    /// stopping (the tab left the screen, the pane changed) and nothing else
+    /// would send them.
+    fn draft_release(&mut self, cx: &mut Context<Self>) {
+        for (message, images) in std::mem::take(&mut self.draft.held) {
+            self.send_prompt_with(message, images, cx);
+        }
     }
 
     /// zanagsu: the images the box holds now. A composer that is the box
@@ -328,7 +340,7 @@ impl SessionView {
             return false;
         };
         if !self.web_shown || self.follow.as_ref().map(|follow| follow.pane) != Some(pane) {
-            self.draft_end();
+            self.draft_end(cx);
             return false;
         }
         let mut reads: Vec<(Option<String>, u64, Vec<Attachment>)> = Vec::new();
@@ -363,9 +375,7 @@ impl SessionView {
                 }
                 None => self.draft.known = None,
             }
-            if let Some((message, images)) = self.draft.held.take() {
-                self.send_prompt_with(message, images, cx);
-            }
+            self.draft_release(cx);
         }
         if let Some(draft) = box_wins {
             // The person's text in the pane is the draft: the composer takes
@@ -385,10 +395,7 @@ impl SessionView {
         self.draft_push(cx);
         if !open {
             // The push thread is gone: a held prompt still goes.
-            if let Some((message, images)) = self.draft.held.take() {
-                self.send_prompt_with(message, images, cx);
-            }
-            self.draft_end();
+            self.draft_end(cx);
         }
         open
     }
@@ -521,13 +528,13 @@ impl SessionView {
         if self.draft.known.is_none() {
             return;
         }
-        self.draft_push_text(text);
+        self.draft_push_text(text, cx);
     }
 
     /// Hand `text` to the thread that types it into the pane's box, with the
     /// box this side last saw: the thread reads the box and only types when it
     /// still holds that.
-    fn draft_push_text(&mut self, text: String) {
+    fn draft_push_text(&mut self, text: String, cx: &mut Context<Self>) {
         let Some(pushes) = self.draft.pushes.clone() else {
             return;
         };
@@ -537,7 +544,7 @@ impl SessionView {
         };
         self.draft.pushing = true;
         if pushes.send(push).is_err() {
-            self.draft_stop();
+            self.draft_stop(cx);
         }
     }
 
@@ -671,7 +678,8 @@ impl SessionView {
             return false;
         }
         self.draft.sent = Some(message.to_string());
-        self.draft.held = Some((message.to_string(), std::mem::take(images)));
+        // A second Enter before the push lands queues behind the first.
+        self.draft.held.push((message.to_string(), std::mem::take(images)));
         true
     }
 }
