@@ -303,7 +303,13 @@ impl SessionView {
     /// would send them.
     fn draft_release(&mut self, cx: &mut Context<Self>) {
         for (message, images) in std::mem::take(&mut self.draft.held) {
-            self.send_prompt_with(message, images, cx);
+            // A held `!cmd`: no images, and Claude Code takes a leading `!` as
+            // its bash mode however it was typed.
+            if images.is_empty() && message.starts_with('!') {
+                self.send_bang(message, cx);
+            } else {
+                self.send_prompt_with(message, images, cx);
+            }
         }
     }
 

@@ -223,11 +223,11 @@ impl SessionView {
             // (its bash mode) and writes it to the transcript; the bridge has
             // no shell of its own to run it in.
             // It is no prompt waiting for a reply, so no bubble waits for it.
+            // A push still filling the box goes first, as for a prompt.
             if self.follow.is_some() {
-                let command = attachments::prompt_command(&text, &[], false);
-                self.request(command, cx, |this, result, _| {
-                    this.report(result);
-                });
+                if !self.draft_hold(&text, &mut Vec::new()) {
+                    self.send_bang(text, cx);
+                }
                 cx.notify();
                 return;
             }
@@ -258,6 +258,15 @@ impl SessionView {
             self.send_prompt_with(message, images, cx);
         }
         cx.notify();
+    }
+
+    /// zanagsu: `!cmd` to the followed pane, typed in its box: no prompt
+    /// waiting for a reply, so no bubble waits for it.
+    pub(super) fn send_bang(&mut self, text: String, cx: &mut Context<Self>) {
+        let command = attachments::prompt_command(&text, &[], false);
+        self.request(command, cx, |this, result, _| {
+            this.report(result);
+        });
     }
 
     /// What the prompt's `message` says: the text, then the attached files as
