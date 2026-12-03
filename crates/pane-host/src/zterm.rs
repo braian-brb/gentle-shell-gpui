@@ -19,6 +19,9 @@ pub const DEFAULT_SESSION: &str = "default";
 /// own key clears one row of a wrapped draft per press.
 const CLEAR_PRESSES: usize = 4;
 const CLEAR_ROUNDS: usize = 2;
+/// zanagsu: Claude Code's key for the end of the draft's line (`end` only
+/// goes to the end of the screen row a wrapped draft's cursor sits on).
+const END: &str = "ctrl+e";
 
 pub struct ZtermHost {
     bin: String,
@@ -272,16 +275,19 @@ impl PaneHost for ZtermHost {
                     return Ok(());
                 }
                 // The cursor goes to the end first: the person may have left
-                // it mid-text in zterm.
+                // it mid-text in zterm. zanagsu: Claude Code's `ctrl+e`, the
+                // end of the line; its `end` is the end of the screen row, and
+                // with the cursor on a wrapped draft's first row the tail
+                // landed mid-text.
                 let number = pane.to_string();
-                self.output(&["keys", number.as_str(), "end"])?;
+                self.output(&["keys", number.as_str(), END])?;
                 return self.send(pane, tail, false);
             }
             if let Some(gone) = from.strip_prefix(to) {
                 let presses = gone.chars().count();
                 if presses <= 64 {
                     let number = pane.to_string();
-                    let mut args = vec!["keys", number.as_str(), "end"];
+                    let mut args = vec!["keys", number.as_str(), END];
                     args.extend(std::iter::repeat_n("backspace", presses));
                     return self.output(&args).map(|_| ());
                 }
