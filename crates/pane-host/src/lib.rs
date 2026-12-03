@@ -195,6 +195,10 @@ const HINTS: &[&str] = &[
     "for shortcuts",
     "Update installed",
     "Transcript saving is off",
+    // Over the prompt line while a draft of several lines is open.
+    "to edit in ",
+    // The permission mode line (`⏵⏵ accept edits on`) of the default footer.
+    "⏵",
 ];
 /// The two columns a box's wrapped and continued rows keep as padding.
 const BOX_PAD: &str = "  ";
@@ -282,25 +286,34 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // whether it continues the row above.
     let mut rows: Vec<(&str, bool)> = vec![(prompt_text(lines[marker])?, false)];
     let mut last = lines[marker];
-    // A box with a closing rule (older Claude Code) bounds the draft itself;
-    // without one, only a row that wraps the one above continues it: under
-    // the draft's last row come the hints and the footer.
-    let closed = lines[marker + 1..].iter().any(|line| is_rule(line));
-    for line in &lines[marker + 1..] {
-        if is_rule(line) {
-            break;
-        }
-        let Some(row) = line.strip_prefix(BOX_PAD) else {
+    // Every row of the draft under the prompt line keeps the box's two-column
+    // padding, a wrapped one and a row the person broke (Shift+Enter) alike;
+    // the footer under the box starts one column in, and the hints Claude
+    // Code shows there are skipped by name. (Asking a row to wrap the one
+    // above, as this did for boxes without a closing rule, cut a draft of
+    // several lines down to its first one.) A blank row is the person's empty
+    // line when draft rows come after it.
+    let below = &lines[marker + 1..];
+    let is_draft_row = |line: &str| {
+        !is_rule(line)
+            && line
+                .strip_prefix(BOX_PAD)
+                .is_some_and(|row| !HINTS.iter().any(|hint| row.contains(hint)))
+    };
+    for (ix, line) in below.iter().enumerate() {
+        let row = if is_draft_row(line) {
+            &line[BOX_PAD.len()..]
+        } else if is_blank(line)
+            && below[ix + 1..]
+                .iter()
+                .find(|line| !is_blank(line))
+                .is_some_and(|line| is_draft_row(line))
+        {
+            ""
+        } else {
             break;
         };
-        // Claude Code's hints under the box look like rows; they are not text.
-        if HINTS.iter().any(|hint| row.contains(hint)) {
-            break;
-        }
         let wrapped = !last.trim().is_empty() && wraps(last, line);
-        if !closed && !wrapped {
-            break;
-        }
         rows.push((row, wrapped));
         last = line;
     }
@@ -584,7 +597,7 @@ mod tests {
     fn a_box_with_a_thumbnail_is_still_the_box() {
         let rule = "\u{2500}".repeat(40);
         let thumb = "\u{10EEEE}\u{0305}\u{10EEEE}\u{030D}  ";
-        let screen = format!("hola\n{rule}\n{thumb}\n{thumb}\n\u{203a} hola como estas? video\n  main | AUTO\n");
+        let screen = format!("hola\n{rule}\n{thumb}\n{thumb}\n\u{203a} hola como estas? video\n main | AUTO\n");
         assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("hola como estas? video"));
     }
 
@@ -596,15 +609,15 @@ mod tests {
         let badges = "\u{F02E9} imagen b375299f    \u{F02E9} imagen 7ab85ac8";
         let thumb = "\u{10EEEE}\u{0305}\u{10EEEE}\u{030D}  ";
         let prompt = "\u{203a} que onda todo bien? [Image #1] [Image #2] ";
-        let screen = format!("hola\n{rule}\n{badges}\n{thumb}\n{thumb}\n{prompt}\n  main | AUTO\n");
+        let screen = format!("hola\n{rule}\n{badges}\n{thumb}\n{thumb}\n{prompt}\n main | AUTO\n");
         assert_eq!(
             super::draft_from_screen(&screen).as_deref(),
             Some("que onda todo bien? [Image #1] [Image #2]")
         );
-        let screen = format!("hola\n{rule}\n{badges}\n{prompt}\n  main | AUTO\n");
+        let screen = format!("hola\n{rule}\n{badges}\n{prompt}\n main | AUTO\n");
         assert!(super::draft_from_screen(&screen).is_some());
         // Thumbnails cut short end in a `↓ 2 more` row, then a blank one.
-        let screen = format!("hola\n{rule}\n{badges}\n{thumb}\n{thumb}\n\u{2193} 2 more\n\n{prompt}\n  main | AUTO\n");
+        let screen = format!("hola\n{rule}\n{badges}\n{thumb}\n{thumb}\n\u{2193} 2 more\n\n{prompt}\n main | AUTO\n");
         assert_eq!(
             super::draft_from_screen(&screen).as_deref(),
             Some("que onda todo bien? [Image #1] [Image #2]")
@@ -702,6 +715,38 @@ mod tests {
         "────────────────────────────────────────────────────────────\n",
         "  ? for shortcuts\n"
     );
+
+    /// Claude Code 2.1.334 (80 columns, no closing rule) with a draft the
+    /// person broke with Shift+Enter: an indented line and an empty one.
+    const MULTILINE_OPEN: &str = concat!(
+        "\n",
+        "─ ✿ waiting for input ──────────────────────────────────────────────────────────\n",
+        "\n",
+        "›\u{a0}uno\n",
+        "  dos\n",
+        "    tres indentado\n",
+        "\n",
+        "  cinco tras blanco\n",
+        " 0 │ AUTO                                             claude-haiku-5-5 · medium\n"
+    );
+
+    #[test]
+    fn a_draft_of_several_lines_comes_back_whole_without_a_closing_rule() {
+        assert_eq!(
+            draft_from_screen(MULTILINE_OPEN).as_deref(),
+            Some("uno\ndos\n  tres indentado\n\ncinco tras blanco")
+        );
+        // The hint Claude Code draws over the prompt line meanwhile is box.
+        let hinted = MULTILINE_OPEN.replacen(
+            "\n\n›",
+            "\n                                                        ctrl+g to edit in Nvim\n›",
+            1,
+        );
+        assert_eq!(
+            draft_from_screen(&hinted).as_deref(),
+            Some("uno\ndos\n  tres indentado\n\ncinco tras blanco")
+        );
+    }
 
     /// Claude Code's own trust dialog: a rule, then options picked with `❯`.
     const DIALOG: &str = concat!(
