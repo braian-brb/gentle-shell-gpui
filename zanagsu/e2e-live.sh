@@ -220,7 +220,9 @@ fi
 if run 3; then
 echo "== #28: 25 lines, a message typed 1.5 s into them"
 from=$(($(wc -l <"$tmp/trace.log") + 1))
-z send "$pane" "Escribí 25 líneas con el formato 'L28-<n>: <una frase de unas diez palabras>' (n de 1 a 25), sin tools." >/dev/null
+# ("Escribí" is also "I wrote": haiku once answered that the 25 lines never
+# arrived, and no answer held L28-1. An imperative with no past reading.)
+z send "$pane" "Generá 25 líneas con el formato 'L28-<n>: <una frase de unas diez palabras>' (n de 1 a 25), sin tools." >/dev/null
 z keys "$pane" Enter >/dev/null
 t_first=""; t_last=""; n=0
 while [ $n -lt 1200 ]; do
