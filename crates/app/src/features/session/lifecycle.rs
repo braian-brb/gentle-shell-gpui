@@ -395,6 +395,7 @@ impl SessionView {
         self.activity.agents = None;
         self.activity.jobs.clear();
         self.activity.job_commands.clear();
+        self.live.jobs_open = false;
         self.activity.phase = None;
         self.todo.apply(Vec::new());
         self.session_name = None;
