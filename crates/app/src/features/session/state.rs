@@ -207,6 +207,7 @@ impl Usage {
         self.context_percent = None;
         self.context_tokens = None;
         self.context_window = None;
+        self.auto_compact_left = None;
         self.reset_session_stats();
         self.context_ring_hovered = false;
         self.context_latch.rearm();

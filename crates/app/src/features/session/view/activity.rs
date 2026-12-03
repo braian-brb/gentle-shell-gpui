@@ -221,7 +221,10 @@ impl SessionView {
             })
             // zanagsu: how near Claude Code's auto-compact is, as it says
             // it, just left of the changes chip.
-            .when_some(self.usage.auto_compact_left, |this, left| {
+            .when_some(
+                // zanagsu: auto-compact turned off: nothing to count down to.
+                self.usage.auto_compact_left.filter(|_| self.usage.auto_compaction != Some(false)),
+                |this, left| {
                 this.child(
                     div()
                         .debug_selector(|| "auto-compact-left".into())
