@@ -1095,7 +1095,10 @@ impl Follow {
                 self.live_gone = None;
                 self.live_acc.clear();
                 self.live_acc_head = None;
-                self.stream.unlive()
+                match self.stream.live.take() {
+                    Some((index, _)) => self.stream.drop_live(index),
+                    None => Vec::new(),
+                }
             }
             // No item on this read: the live block stays until the screen
             // shows none for a while (a redraw is not the item going away).
@@ -1714,6 +1717,13 @@ fn is_interrupt(record: &Value) -> bool {
             .any(|text| text.starts_with("[Request interrupted"))
 }
 
+/// zanagsu: a `user` record carrying tool results (the tools answering).
+fn is_tool_result(record: &Value) -> bool {
+    record["message"]["content"]
+        .as_array()
+        .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))
+}
+
 /// zanagsu: the person's own prompt (typed in the pane), not a command's
 /// echo, a hook's note or a subagent's.
 fn is_typed_prompt(record: &Value) -> bool {
@@ -2216,7 +2226,12 @@ impl Stream {
         // not this message's end, and closing on it made the answer blink.
         if record["type"] == "user" && record["isMeta"] != true {
             events.extend(self.unlive());
-            self.kept = None;
+            // zanagsu: a tool's result is not the next answer: the record of
+            // a kept text may still come after it. A prompt is, and a kept
+            // text with no record (an Esc cut it) must not stand for it.
+            if !is_tool_result(record) {
+                self.kept = None;
+            }
         }
         // A slash command is two records, the call and what it printed: the
         // call waits for the next record so both go out as one `notice` row.
@@ -2494,9 +2509,23 @@ impl Stream {
     /// zanagsu: take the live block away (the screen moved on, or a record
     /// that is not this message's arrived).
     fn unlive(&mut self) -> Vec<Value> {
-        let Some((index, _)) = self.live.take() else {
+        let Some((index, text)) = self.live.take() else {
             return Vec::new();
         };
+        // zanagsu: a message only the live block opened ends with its text
+        // (kept, like a turn that ends before the record), never empty: an
+        // empty end took the text away until its record came (seconds later,
+        // with the tool call it precedes), or for good when the turn was cut.
+        if !text.trim().is_empty() {
+            self.live = Some((index, text));
+            return self.close();
+        }
+        self.drop_live(index)
+    }
+
+    /// zanagsu: the live block goes for good: the item it showed is in the
+    /// chat already (its record replaced it).
+    fn drop_live(&mut self, index: usize) -> Vec<Value> {
         if self.live_opened && self.id.is_none() && self.blocks.is_empty() {
             return self.close();
         }
