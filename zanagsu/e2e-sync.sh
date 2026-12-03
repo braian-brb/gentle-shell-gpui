@@ -41,6 +41,8 @@ chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/claude" <<EOF
 #!/bin/sh
+# Its pid, for cleanup: the session going away does not take this along.
+echo \$\$ >>"$tmp/fake.pids"
 echo "FAKE-CLAUDE \$*"
 [ -e "$tmp/state-on" ] && ZTERM_AGENT_PID=\$\$ "$AGENT_STATE" claude idle </dev/null
 # "STATE x" typed into the pane sets its agent state, like the hooks would.
@@ -50,17 +52,20 @@ while read line; do
     # "CLEAR id": Claude Code's /clear, SessionStart (idle) with a new session.
     case \$line in "CLEAR "*) printf '{"hook_event_name":"SessionStart","source":"clear","session_id":"%s","transcript_path":"$tmp/%s.jsonl"}' "\${line#CLEAR }" "\${line#CLEAR }" | ZTERM_AGENT_PID=\$\$ "$AGENT_STATE" claude idle ;; esac
 done
-sleep 600
+sleep 600 &
+echo \$! >>"$tmp/fake.pids"
+wait
 EOF
 chmod +x "$tmp/bin/claude"
 export PATH="$tmp/bin:$PATH"
 echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
 cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOF
-{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" } } } }
+{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "default" } } } }
 EOF
 
 pids=""
 cleanup() {
+    [ -f "$tmp/fake.pids" ] && kill $(cat "$tmp/fake.pids") 2>/dev/null || true
     "$ZTERM" --kill-session "$S" >/dev/null 2>&1 || true
     for p in $pids; do kill "$p" 2>/dev/null || true; done
     if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
@@ -137,8 +142,11 @@ done
 WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
 export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
 windows() { swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length'; }
-(cd "$tmp/w1" && exec "$GS") >"$tmp/gs.log" 2>&1 &
-pids="$pids $!"
+# #91: the profile says "default"; the session is the one zterm gave the
+# desktop's environment, as when it is started from one of its panes.
+(cd "$tmp/w1" && ZTERM_SESSION=$S exec "$GS") >"$tmp/gs.log" 2>&1 &
+gs_pid=$!
+pids="$pids $gs_pid"
 n=0
 while [ "$(windows)" = 0 ]; do
     n=$((n + 1)); [ $n -gt 300 ] && fail "the desktop opened no window in 30 s"
@@ -387,4 +395,23 @@ else
     echo "   skipped: $AGENT_STATE does not read the idle hook's session (zterm before fix/chat-4-zterm)"
 fi
 
-echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once, rename both ways, focus both ways, no focus by itself, focus of a new tab, closing a working agent asks first, /clear names the new session"
+echo "== 14. the app restarts: the rail keeps the space it chose and the chat in front (#76)"
+sel=$(jq -r '.selected' "$tmp/link.json"); front=$(dump_shown)
+[ "$front" = "$pa2" ] || fail "before the restart the desktop shows $front, wanted the agent $pa2"
+sleep 1.5 # the layout is saved 500 ms after a change
+kill "$gs_pid"
+until_is 0 windows || fail "the desktop did not close"
+rm -f "$tmp/link.json"
+(cd "$tmp/w1" && ZTERM_SESSION=$S exec "$GS") >>"$tmp/gs.log" 2>&1 &
+gs_pid=$!
+pids="$pids $gs_pid"
+n=0
+while [ "$(dump_shown)" != "$front" ]; do
+    n=$((n + 1)); [ $n -gt 200 ] && fail "20 s after the restart the desktop shows $(dump_shown), wanted the chat of $pa2 in front as before"
+    sleep 0.1
+done
+[ "$(jq -r '.selected' "$tmp/link.json")" = "$sel" ] || fail "after the restart the rail chose space $(jq -r '.selected' "$tmp/link.json"), wanted $sel as before"
+shot 14-restarted
+echo "   after the restart: space $sel chosen, the chat of $pa2 in front"
+
+echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once, rename both ways, focus both ways, no focus by itself, focus of a new tab, closing a working agent asks first, /clear names the new session, a restart keeps the rail's space and the chat in front"

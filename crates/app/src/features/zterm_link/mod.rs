@@ -35,6 +35,15 @@ pub fn pane_name(pane: &PaneInfo) -> &str {
 /// zanagsu: the file need not be on disk — neither agent writes it before the
 /// first prompt, and a pane just started (`claude`, `gs`) is a chat from its
 /// first frame: the bridge follows the file once the pane names or writes it.
+/// zanagsu (#76): what a saved pane number is checked against after a
+/// restart: its agent's session, else its transcript, else its folder.
+pub fn row_key(row: &PaneInfo) -> String {
+    row.session_id
+        .clone()
+        .or_else(|| row.transcript.clone())
+        .unwrap_or_else(|| row.cwd.clone())
+}
+
 pub fn chat_ready(pane: &PaneInfo) -> bool {
     if runs_pi(pane) {
         return pane.transcript.is_some();
@@ -199,6 +208,19 @@ pub struct Link {
     /// zanagsu: terminals a hot reload left to find again by their key in
     /// the restored tabs (the workspace adopts them once they are there).
     pub kept_terminals: HashMap<u64, String>,
+    /// zanagsu (#90): where each follow tab was (desktop space, tab index)
+    /// when a hot reload dropped the workspace. Follow tabs are not saved
+    /// and open again with the first read; there they go back to their
+    /// place, not to the end of the current space.
+    pub follow_slots: HashMap<u64, (usize, usize)>,
+    /// zanagsu (#76): the mirror the last run of the app saved, applied with
+    /// the first read (when no hot reload parked a newer one).
+    pub restored: Option<crate::features::workspaces::SavedZterm>,
+    /// zanagsu (#76): the pane whose follow tab goes in front when it opens.
+    pub front: Option<u64>,
+    /// zanagsu (#76): the mirror as the layout last saved it: choosing a
+    /// space or closing a chat saves the layout when it differs.
+    pub last_saved: Option<crate::features::workspaces::SavedZterm>,
 }
 
 /// zanagsu: what a hot reload keeps of the link (stable types only, see
@@ -215,6 +237,9 @@ type KeptLink = (
     bool,
 );
 pub(crate) const KEEP: &str = "zterm-link";
+/// zanagsu (#90): [`Link::follow_slots`] across a hot reload, apart from
+/// [`KeptLink`] so a build before it still takes that back.
+const KEEP_SLOTS: &str = "zterm-link-follow-slots";
 
 /// zanagsu: what the host worker sends.
 enum Op {
@@ -240,6 +265,37 @@ const ERROR_GRACE: Duration = Duration::from_millis(1500);
 /// is no state at all, like a read without the agent.
 fn event_state(state: &str) -> Option<String> {
     (state != "gone").then(|| state.to_string())
+}
+
+/// zanagsu (#91): the session to watch. A profile that leaves zterm's
+/// default one takes the session zterm gave the desktop's environment
+/// (`ZTERM_SESSION`, set in every zterm pane): a desktop started from a pane
+/// of `zterm --session work` shows `work`, not an empty default.
+fn host_session(config: &PaneHostConfig, env: Option<String>) -> String {
+    match env.as_deref().map(str::trim) {
+        Some(env) if config.kind == "zterm" && config.session == "default" && !env.is_empty() => {
+            env.to_string()
+        }
+        _ => config.session.clone(),
+    }
+}
+
+/// zanagsu (#76): what the first read takes back of what the last run of
+/// the app saved, for the panes that still have the key they were saved
+/// with: the closed chats, the pane in front and the chosen space.
+fn restored_for(
+    saved: Option<crate::features::workspaces::SavedZterm>,
+    session: Option<&str>,
+    rows: &[PaneInfo],
+) -> Option<(Vec<u64>, Option<u64>, Option<u64>)> {
+    let saved = saved.filter(|saved| Some(saved.session.as_str()) == session)?;
+    let here = |(id, key): &(u64, String)| {
+        rows.iter().find(|row| row.id == *id && row_key(row) == *key)
+    };
+    let closed = saved.dismissed.iter().filter(|closed| here(closed).is_some()).map(|closed| closed.0).collect();
+    let front = saved.front.as_ref().and_then(here).map(|row| row.id);
+    let space = saved.selected.as_ref().and_then(here).map(|row| row.space);
+    Some((closed, front, space))
 }
 
 impl Link {
@@ -272,11 +328,18 @@ impl Link {
             self.seeded,
         );
         gentle_keep::park(KEEP, kept);
+        gentle_keep::park(KEEP_SLOTS, (self.session.clone(), self.follow_slots.clone()));
     }
 
     /// zanagsu: take back what the last build's link parked, when it was for
     /// this session.
     fn unpark(&mut self, session: &str) {
+        if let Some((Some(was), slots)) =
+            gentle_keep::take::<(Option<String>, HashMap<u64, (usize, usize)>)>(KEEP_SLOTS)
+            && was == session
+        {
+            self.follow_slots = slots;
+        }
         let Some((was, dismissed, open, selected, manual, keys, seeded)) =
             gentle_keep::take::<KeptLink>(KEEP)
         else {
@@ -291,6 +354,30 @@ impl Link {
         self.manual = manual;
         self.kept_terminals = keys;
         self.seeded = seeded;
+    }
+
+    /// zanagsu (#76): the mirror as [`SavedZterm`] for the saved layout.
+    /// Before the first read it is still what the last run saved.
+    pub fn saved(&self, front: Option<u64>) -> Option<crate::features::workspaces::SavedZterm> {
+        let session = self.session.clone()?;
+        if !self.listed() {
+            return self.restored.clone();
+        }
+        let keyed = |id: u64| {
+            self.rows.iter().find(|row| row.id == id).map(|row| (id, row_key(row)))
+        };
+        let mut dismissed: Vec<_> = self.dismissed.iter().filter_map(|id| keyed(*id)).collect();
+        dismissed.sort();
+        let selected = self
+            .selected
+            .and_then(|space| self.rows.iter().find(|row| row.space == space))
+            .map(|row| (row.id, row_key(row)));
+        Some(crate::features::workspaces::SavedZterm {
+            session,
+            dismissed,
+            selected,
+            front: front.and_then(keyed),
+        })
     }
 
     /// The panes as the last read reported them.
@@ -321,9 +408,10 @@ impl Link {
     /// it ends) only says there is news, and the reader lists the panes then;
     /// it also re-reads every few seconds in case a change was missed.
     pub fn start(&mut self, config: &PaneHostConfig) {
-        self.session = Some(config.session.clone());
-        self.unpark(&config.session);
-        let host = match from_config(&config.kind, &config.session) {
+        let session = host_session(config, std::env::var("ZTERM_SESSION").ok());
+        self.session = Some(session.clone());
+        self.unpark(&session);
+        let host = match from_config(&config.kind, &session) {
             Ok(host) => Arc::<dyn PaneHost>::from(host),
             Err(error) => {
                 self.host = None;
@@ -520,6 +608,22 @@ impl Link {
                     self.error = None;
                     self.failing_since = None;
                     self.listed = true;
+                    if !self.seeded
+                        && let Some((closed, front, space)) = restored_for(
+                            self.restored.take(),
+                            self.session.as_deref(),
+                            &self.rows,
+                        )
+                    {
+                        self.dismissed.extend(closed);
+                        self.front = front;
+                        if let Some(space) = space {
+                            self.open.insert(space);
+                            self.selected = Some(space);
+                            self.seeded = true;
+                            changed = true;
+                        }
+                    }
                     if !self.seeded
                         && let Some(first) = self.rows.first()
                     {
@@ -1294,5 +1398,37 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(pane_name(&pane), "zterm");
+    }
+
+    #[test]
+    fn a_default_profile_watches_the_session_zterm_gave_the_desktop() {
+        let config = |session: &str| PaneHostConfig { kind: "zterm".into(), session: session.into() };
+        let env = |s: &str| Some(s.to_string());
+        assert_eq!(host_session(&config("default"), env("work")), "work");
+        assert_eq!(host_session(&config("default"), None), "default");
+        assert_eq!(host_session(&config("default"), env(" ")), "default");
+        // A profile that names its session keeps it.
+        assert_eq!(host_session(&config("mine"), env("work")), "mine");
+    }
+
+    #[test]
+    fn a_restart_takes_back_only_the_panes_that_kept_their_key() {
+        let row = |id: u64, space: u64, sid: &str| PaneInfo {
+            id,
+            space,
+            session_id: Some(sid.to_string()),
+            ..Default::default()
+        };
+        let rows = [row(3, 1, "a"), row(5, 2, "b"), row(7, 2, "z")];
+        let saved = crate::features::workspaces::SavedZterm {
+            session: "default".into(),
+            // 7 is another conversation now (a restarted zterm reused it).
+            dismissed: vec![(3, "a".into()), (7, "c".into())],
+            selected: Some((5, "b".into())),
+            front: Some((5, "b".into())),
+        };
+        let (closed, front, space) = restored_for(Some(saved.clone()), Some("default"), &rows).unwrap();
+        assert_eq!((closed, front, space), (vec![3], Some(5), Some(2)));
+        assert!(restored_for(Some(saved), Some("work"), &rows).is_none());
     }
 }

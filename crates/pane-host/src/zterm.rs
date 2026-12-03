@@ -95,7 +95,15 @@ impl ZtermHost {
     /// [`PaneHost::draft`] has no room for it.
     fn screen_draft(&self, pane: u64) -> Result<Option<String>> {
         let pane = pane.to_string();
-        let screen = self.output(&["read", pane.as_str(), "--visible"])?;
+        // zanagsu: `--exact` keeps the cursor row up to the cursor, its
+        // trailing spaces too: a draft ending in a space reads with it (#74;
+        // plain `--visible` trims every row). A zterm without it (an old
+        // client says "unknown option", an old server ignores it) reads as
+        // before.
+        let screen = match self.output(&["read", pane.as_str(), "--visible", "--exact"]) {
+            Ok(screen) => screen,
+            Err(_) => self.output(&["read", pane.as_str(), "--visible"])?,
+        };
         Ok(draft_from_screen(&screen))
     }
 
@@ -255,6 +263,10 @@ impl PaneHost for ZtermHost {
     }
 
     fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()> {
+        self.send_noted(pane, text, submit).map(|_| ())
+    }
+
+    fn send_noted(&self, pane: u64, text: &str, submit: bool) -> Result<Option<&'static str>> {
         let pane = pane.to_string();
         let mut args = vec!["send", pane.as_str()];
         if submit {
@@ -267,7 +279,7 @@ impl PaneHost for ZtermHost {
         let mut argv = self.argv(&args);
         argv.push("--".to_string());
         argv.push(text.to_string());
-        self.run(argv).map(|_| ())
+        self.run(argv).map(|reply| send_note(&reply))
     }
 
     fn keys(&self, pane: u64, keys: &[&str]) -> Result<()> {
@@ -697,6 +709,13 @@ fn transcript_path(projects: &std::path::Path, cwd: &str, session_id: &str) -> O
         .flatten()
         .map(|entry| entry.path().join(&file))
         .find(|path| path.is_file())
+}
+
+/// zanagsu: the tab's note for zterm's reply to a `send` (#87).
+fn send_note(reply: &str) -> Option<&'static str> {
+    let reply: serde_json::Value = serde_json::from_str(reply).ok()?;
+    (reply["warning"] == "unknown_state")
+        .then_some("This pane has no hook: there is no telling whether it is done.")
 }
 
 /// zanagsu: a box read as `now` holds `draft`. zterm trims the end of every

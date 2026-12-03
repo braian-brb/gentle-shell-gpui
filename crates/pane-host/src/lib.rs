@@ -103,6 +103,14 @@ pub trait PaneHost: Send + Sync {
     /// Type `text` into `pane`, with Enter when `submit`.
     fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()>;
 
+    /// zanagsu: [`PaneHost::send`], and the note for the tab when the host
+    /// sent it blind: zterm sends to an agent pane with no hook (or one that
+    /// has not reported yet) but warns `unknown_state`, and nothing will say
+    /// whether that prompt was answered or the pane is waiting (#87).
+    fn send_noted(&self, pane: u64, text: &str, submit: bool) -> Result<Option<&'static str>> {
+        self.send(pane, text, submit).map(|()| None)
+    }
+
     /// Press loose keys (`esc`, `enter`, `1`, …) in `pane`.
     fn keys(&self, pane: u64, keys: &[&str]) -> Result<()>;
 
@@ -356,7 +364,14 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // A box it reads and finds empty is `Some("")`; `None` is a screen that is
     // not the box, which says nothing about the draft.
     let draft = draft.trim_end();
-    Some(if draft.trim().is_empty() { String::new() } else { draft.to_string() })
+    if draft.trim().is_empty() {
+        return Some(String::new());
+    }
+    // zanagsu: the spaces the last row ends with are the draft's (#74): only
+    // `zterm read --visible --exact` keeps them (the cursor's row, up to the
+    // cursor); a plain read trims every row and nothing changes.
+    let spaces = rows.last().map_or(0, |(row, _)| row.len() - row.trim_end_matches(' ').len());
+    Some(format!("{draft}{}", " ".repeat(spaces)))
 }
 
 /// How a row of the box goes on from the one above it.
@@ -662,7 +677,7 @@ mod tests {
         let rule = format!("\u{2500} \u{273f}waiting for input {}", "\u{2500}".repeat(40));
         let badges = "\u{F02E9} imagen b375299f    \u{F02E9} imagen 7ab85ac8";
         let thumb = "\u{10EEEE}\u{0305}\u{10EEEE}\u{030D}  ";
-        let prompt = "\u{203a} que onda todo bien? [Image #1] [Image #2] ";
+        let prompt = "\u{203a} que onda todo bien? [Image #1] [Image #2]";
         let screen = format!("hola\n{rule}\n{badges}\n{thumb}\n{thumb}\n{prompt}\n main | AUTO\n");
         assert_eq!(
             super::draft_from_screen(&screen).as_deref(),
@@ -703,6 +718,20 @@ mod tests {
             super::draft_from_screen(&screen).as_deref(),
             Some(format!("{full} quince dieciseis").as_str())
         );
+    }
+
+    /// zanagsu: `zterm read --visible --exact` keeps the cursor row's trailing
+    /// spaces: a draft ending in a space reads with it; an empty box is still
+    /// empty (#74).
+    #[test]
+    fn the_cursor_rows_trailing_space_is_the_drafts() {
+        let rule = "\u{2500}".repeat(40);
+        let screen = format!("{rule}\n\u{203a} hola \n main | AUTO\n");
+        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("hola "));
+        let screen = format!("{rule}\n\u{203a} uno\n  dos  \n main | AUTO\n");
+        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("uno\ndos  "));
+        let screen = format!("{rule}\n\u{203a} \n main | AUTO\n");
+        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some(""));
     }
 
     /// zanagsu: a quoted `>` line under a rule high on the screen is no box

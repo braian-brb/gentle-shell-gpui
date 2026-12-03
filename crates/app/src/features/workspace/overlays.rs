@@ -1232,6 +1232,7 @@ mod tests {
         // A folder that's gone, so neither agent starts a backend.
         let saved = SavedPane {
             keep: None,
+            zterm: None,
             kind: PaneKind::Agent,
             cwd: root.join("gone"),
             path: None,

@@ -939,6 +939,7 @@ pub(super) mod tests {
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     keep: None,
+                    zterm: None,
                     kind: PaneKind::Terminal,
                     cwd: PathBuf::from("/x"),
                     path: None,
@@ -1441,6 +1442,7 @@ pub(super) mod tests {
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     keep: None,
+                    zterm: None,
                     kind: PaneKind::Terminal,
                     cwd: folder,
                     path: None,
