@@ -177,7 +177,7 @@ type KeptLink = (
     HashMap<u64, String>,
     bool,
 );
-const KEEP: &str = "zterm-link";
+pub(crate) const KEEP: &str = "zterm-link";
 
 /// zanagsu: what the host worker sends.
 enum Op {
@@ -322,7 +322,9 @@ impl Link {
                     events_dirty.store(true, Ordering::Relaxed);
                     let _ = wake_tx.send(());
                     if event.ev == "focus"
-                        && events_tx.send(Msg::Focus(event.pane, event.initial)).is_err()
+                        && events_tx
+                            .send(Msg::Focus(event.pane, event.initial))
+                            .is_err()
                     {
                         return;
                     }
@@ -414,7 +416,8 @@ impl Link {
                     if initial {
                         continue;
                     }
-                    self.asked.retain(|(_, at)| at.elapsed() < Duration::from_secs(5));
+                    self.asked
+                        .retain(|(_, at)| at.elapsed() < Duration::from_secs(5));
                     match self.asked.iter().position(|(asked, _)| *asked == pane) {
                         // Our own request coming back: cleared, not followed.
                         Some(i) => _ = self.asked.drain(..=i),
@@ -666,7 +669,8 @@ impl Link {
             return;
         }
         self.zterm_focused = Some(pane);
-        self.asked.retain(|(_, at)| at.elapsed() < Duration::from_secs(5));
+        self.asked
+            .retain(|(_, at)| at.elapsed() < Duration::from_secs(5));
         self.asked.push((pane, Instant::now()));
         self.send(Op::Focus(pane));
     }
@@ -802,7 +806,10 @@ mod tests {
         assert_eq!(link.selected, Some(3));
         assert!(link.open.contains(&2) && link.open.contains(&3));
         assert!(link.manual.contains(&9));
-        assert_eq!(link.kept_terminals.get(&9).map(String::as_str), Some("term-9"));
+        assert_eq!(
+            link.kept_terminals.get(&9).map(String::as_str),
+            Some("term-9")
+        );
         assert!(link.seeded);
         // Taken once: a second link starts fresh.
         let mut again = Link::default();

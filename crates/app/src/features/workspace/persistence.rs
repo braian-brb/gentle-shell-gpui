@@ -230,7 +230,9 @@ fn saved_tab(tab: &Tab, pane: impl Fn(PaneId) -> Option<SavedPane>) -> Option<Sa
 mod tests {
     use std::path::PathBuf;
 
-    use super::{PaneKind, PaneTree, SavedPane, SavedTab, Tab, TabState, saved_tab, saved_tabs};
+    use super::{
+        PaneKind, PaneTree, SavedPane, SavedTab, Tab, TabState, kept_wanted, saved_tab, saved_tabs,
+    };
     use crate::shared::pane::SplitAxis;
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
@@ -319,6 +321,16 @@ mod tests {
     /// Follow tabs are not saved: the active tab is counted among the saved
     /// ones, so a follow tab in front of it no longer brings another one
     /// back focused.
+    /// A hot reload keeps the zterm mirror the dropped Workspace parked: the
+    /// keep keys retained before the new one starts include it, or the
+    /// mirror was gone by the time the new link looked for it.
+    #[test]
+    fn a_hot_reload_retains_the_parked_zterm_mirror() {
+        let state: crate::features::workspaces::SavedState =
+            serde_json::from_str("{}").expect("an empty saved state");
+        assert!(kept_wanted(&state).contains(crate::features::zterm_link::KEEP));
+    }
+
     #[test]
     fn the_active_tab_counts_only_saved_tabs() {
         let built = |id: usize, pane: usize| Tab {
@@ -350,12 +362,26 @@ mod tests {
 /// in `state`; what a tab not built yet will take back stays parked.
 #[cfg(feature = "hot")]
 pub(crate) fn retain_kept(state: &SavedState) {
+    let wanted = kept_wanted(state);
+    gentle_keep::retain(|key| wanted.contains(key));
+}
+
+/// The keep keys a hot reload hands on: the saved panes' terminals and
+/// sessions, and the zterm mirror.
+fn kept_wanted(state: &SavedState) -> std::collections::HashSet<String> {
     let mut wanted = std::collections::HashSet::new();
+    // zanagsu: the zterm mirror parked by the Workspace a hot reload drops:
+    // the new one takes it back after this runs (zterm_link::Link::start).
+    wanted.insert(crate::features::zterm_link::KEEP.to_string());
     for tab in state.workspaces.iter().flat_map(|w| &w.tabs) {
         for pane in tab.layout.leaves() {
             wanted.extend(pane.keep.as_deref().map(gentle_keep::term::key));
-            wanted.extend(pane.session.as_deref().map(crate::features::session::keep_key));
+            wanted.extend(
+                pane.session
+                    .as_deref()
+                    .map(crate::features::session::keep_key),
+            );
         }
     }
-    gentle_keep::retain(|key| wanted.contains(key));
+    wanted
 }
