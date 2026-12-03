@@ -97,7 +97,9 @@ enum Msg {
     Focus(u64, bool),
     Error,
     /// zanagsu: a command of ours the host refused (what it said): Alt+C
-    /// (`Space`) and Alt+A (`Tab`) stop waiting for what they asked.
+    /// (`Space`) and Alt+A (`Tab`) stop waiting for what they asked; a refused
+    /// focus (`Focus`) is asked again next time; every refusal reads the panes
+    /// again, so a row closed or renamed ahead of the host comes back as it is.
     Failed(Asked, String),
 }
 
@@ -106,6 +108,8 @@ enum Msg {
 enum Asked {
     Space,
     Tab,
+    Focus(u64),
+    Other,
 }
 
 /// The link's live state, owned by the workspace.
@@ -323,27 +327,40 @@ impl Link {
             }
         };
         self.host = Some(host.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.rx = Some(rx);
+        self.tx = Some(tx.clone());
         let (ops_tx, ops_rx) = std::sync::mpsc::channel::<Op>();
         self.ops = Some(ops_tx);
         let ops_host = host.clone();
+        let ops_said = tx.clone();
         std::thread::spawn(move || {
+            let kind = ops_host.kind();
             while let Ok(first) = ops_rx.recv() {
                 let mut batch = vec![first];
                 batch.extend(ops_rx.try_iter());
                 let last_focus = batch.iter().rposition(|op| matches!(op, Op::Focus(_)));
                 for (i, op) in batch.into_iter().enumerate() {
-                    let _ = match op {
-                        Op::Focus(pane) if Some(i) == last_focus => ops_host.focus(pane),
-                        Op::Focus(_) => Ok(()),
-                        Op::RenameSpace(space, name) => ops_host.rename_space(space, &name),
-                        Op::RenameTab(pane, name) => ops_host.rename_tab(pane, &name),
+                    // zanagsu (#81): what the host refuses is said, not dropped.
+                    let (asked, what, done) = match op {
+                        Op::Focus(pane) if Some(i) == last_focus => {
+                            (Asked::Focus(pane), "show the pane", ops_host.focus(pane))
+                        }
+                        Op::Focus(_) => continue,
+                        Op::RenameSpace(space, name) => {
+                            (Asked::Other, "rename the space", ops_host.rename_space(space, &name))
+                        }
+                        Op::RenameTab(pane, name) => {
+                            (Asked::Other, "rename the tab", ops_host.rename_tab(pane, &name))
+                        }
                     };
+                    if let Err(error) = done {
+                        let said = format!("{kind} could not {what}: {error}");
+                        let _ = ops_said.send(Msg::Failed(asked, said));
+                    }
                 }
             }
         });
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.rx = Some(rx);
-        self.tx = Some(tx.clone());
         let dirty = Arc::new(AtomicBool::new(true));
         self.dirty = Some(dirty.clone());
 
@@ -544,6 +561,15 @@ impl Link {
                     match asked {
                         Asked::Space => self.awaiting_space = None,
                         Asked::Tab => self.awaiting_tab = None,
+                        Asked::Focus(pane) => {
+                            if self.zterm_focused == Some(pane) {
+                                self.zterm_focused = None;
+                            }
+                        }
+                        Asked::Other => {}
+                    }
+                    if let Some(dirty) = &self.dirty {
+                        dirty.store(true, Ordering::Relaxed);
                     }
                     self.failures.push(said);
                     changed = true;
@@ -752,11 +778,8 @@ impl Link {
         } else if self.selected == Some(other) {
             self.selected = Some(space);
         }
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        std::thread::spawn(move || {
-            let _ = host.move_space(space, by);
+        self.off_thread(Asked::Other, "move the space", move |host| {
+            host.move_space(space, by)
         });
     }
 
@@ -811,11 +834,16 @@ impl Link {
     /// see it until the next read.
     pub fn close(&mut self, pane: u64) {
         self.rows.retain(|row| row.id != pane);
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        std::thread::spawn(move || {
-            let _ = host.close(pane);
+        // zanagsu (#81): a refusal is said, unless the pane is gone anyway
+        // (zterm closed it at the same time, or quit with its last pane).
+        self.off_thread(Asked::Other, "close the pane", move |host| {
+            let Err(error) = host.close(pane) else {
+                return Ok(());
+            };
+            match host.list() {
+                Ok(rows) if rows.iter().any(|row| row.id == pane) => Err(error),
+                _ => Ok(()),
+            }
         });
     }
 }
