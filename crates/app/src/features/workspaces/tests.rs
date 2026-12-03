@@ -84,6 +84,12 @@ fn sample() -> SavedState {
         sidebar_compact: true,
         tabs_sidebar_hidden: true,
         recent_folders: vec![PathBuf::from("/tmp/deleted"), PathBuf::from("/tmp/project")],
+        zterm: Some(super::SavedZterm {
+            session: "default".into(),
+            dismissed: vec![(3, "s".into())],
+            selected: None,
+            front: None,
+        }),
     }
 }
 

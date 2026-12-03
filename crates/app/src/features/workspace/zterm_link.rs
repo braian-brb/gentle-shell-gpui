@@ -1597,6 +1597,12 @@ impl Workspace {
             let cwd = if cwd.is_dir() { cwd } else { self.root() };
             self.zterm_follow_of_row(&row, cwd, window, cx);
         }
+        // #76: the follow tab that was in front when the app last ran.
+        let front = self.zterm_link.front.take().and_then(|host| self.zterm_link.panes.get(&host).copied());
+        if let Some(front) = front.filter(|pane| self.panes.contains_key(pane)) {
+            self.reveal_pane(front, window, cx);
+            return;
+        }
         // The person keeps looking where they were.
         if let Some(person) = person
             && self.panes.contains_key(&person)

@@ -130,6 +130,14 @@ impl Workspace {
             tabs_sidebar_hidden: self.tabs_sidebar_hidden,
             presentation: Some(self.presentation_snapshot(cx)),
             recent_folders: self.recent_folders.clone(),
+            // #76: the zterm pane whose follow tab is in front.
+            zterm: self.zterm_link.saved(self.focused_pane().and_then(|pane| {
+                self.zterm_link
+                    .panes
+                    .iter()
+                    .find(|(_, shown)| **shown == pane)
+                    .map(|(host, _)| *host)
+            })),
         }
     }
 

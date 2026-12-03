@@ -640,6 +640,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let saved = workspaces::load();
+        // zanagsu (#76): the zterm mirror as the last run left it.
+        let saved_zterm = saved.zterm.clone();
         let layout_profiles = LayoutProfiles::from_saved(&saved);
         let presentation = layout_profiles.current().clone();
         let mut restored = Vec::new();
@@ -788,6 +790,7 @@ impl Workspace {
         };
         this.shell_check.watch = Some(Self::watch_shell(window, cx));
         this.follow_cwd(cx); // zanagsu: the Files sidebar follows the focused terminal
+        this.zterm_link.restored = saved_zterm;
         this.zterm_start(window, cx); // zanagsu: the profile's zterm session in the sidebar
         this.watch_own_binary(cx); // zanagsu: live reload
         // Restore every workspace's tab list as cheap unbuilt placeholders now,

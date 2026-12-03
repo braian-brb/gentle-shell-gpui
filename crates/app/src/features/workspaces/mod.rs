@@ -315,6 +315,27 @@ pub struct SavedState {
     /// recent first: the explorer's and the palette's recent folders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_folders: Vec<PathBuf>,
+    /// zanagsu (#76): the zterm mirror, for the next start of the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zterm: Option<SavedZterm>,
+}
+
+/// zanagsu (#76): what the zterm mirror keeps across a restart of the app:
+/// the chats the person closed here, the space the rail chose and the pane
+/// in front. Each pane goes with its key (its agent's session, else its
+/// folder): a restarted zterm hands its numbers out again, and a number
+/// whose pane has another key now is not the one saved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedZterm {
+    pub session: String,
+    #[serde(default)]
+    pub dismissed: Vec<(u64, String)>,
+    /// A pane of the chosen space.
+    #[serde(default)]
+    pub selected: Option<(u64, String)>,
+    /// The pane whose follow tab was in front.
+    #[serde(default)]
+    pub front: Option<(u64, String)>,
 }
 
 // Read both spellings independently so a mixed-version file is not rejected
@@ -343,6 +364,8 @@ struct SavedStateOnDisk {
     presentation: Option<LayoutProfiles>,
     #[serde(default)]
     recent_folders: Vec<PathBuf>,
+    #[serde(default)]
+    zterm: Option<SavedZterm>,
 }
 
 impl From<SavedStateOnDisk> for SavedState {
@@ -362,6 +385,7 @@ impl From<SavedStateOnDisk> for SavedState {
             tabs_sidebar_hidden: state.tabs_sidebar_hidden,
             presentation: state.presentation,
             recent_folders: state.recent_folders,
+            zterm: state.zterm,
         }
     }
 }
@@ -389,6 +413,7 @@ impl Default for SavedState {
             tabs_sidebar_hidden: false,
             presentation: None,
             recent_folders: Vec::new(),
+            zterm: None,
         }
     }
 }
