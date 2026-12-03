@@ -1410,11 +1410,16 @@ impl Follow {
         }));
         let finished = meta["finished"] == true;
         if finished {
+            // zanagsu: its end is when its transcript was last written. The
+            // metadata names none, and "now" made every subagent of the
+            // session's past look just finished each time a tab opened: the
+            // strip showed them all for its linger, with hours-long times.
+            let ended = finished_at(&self.subagents, agent);
             changed |= self.desktop.observe(&json!({
                 "type": "system",
                 "subtype": "task_updated",
                 "task_id": agent,
-                "patch": {"status": "completed"},
+                "patch": {"status": "completed", "end_time": ended},
             }));
         }
         (changed, finished)
@@ -2059,6 +2064,17 @@ fn agent_id(path: &Path) -> Option<String> {
         .strip_prefix("agent-")?
         .strip_suffix(".meta.json")
         .map(str::to_string)
+}
+
+/// zanagsu: a finished subagent's end in Unix ms: when `agent-<id>.jsonl`
+/// (else its `.meta.json`) was last written. `None` when neither can be read.
+fn finished_at(dir: &Option<PathBuf>, agent: &str) -> Option<u64> {
+    let dir = dir.as_ref()?;
+    [format!("agent-{agent}.jsonl"), format!("agent-{agent}.meta.json")]
+        .iter()
+        .find_map(|name| std::fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok())
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_millis() as u64)
 }
 
 /// A subagent transcript's records name their agent in camel case
@@ -4123,6 +4139,41 @@ mod tests {
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .filter_map(|record| record["event"].as_str().map(str::to_string))
             .collect()
+    }
+
+    /// zanagsu: a subagent that finished long before the tab opened ends when
+    /// its transcript was last written, not when the tab read it: "now" made
+    /// the strip show every past subagent of the session, with hours-long
+    /// times, each time a tab opened (bug 02/12).
+    #[test]
+    fn a_subagent_finished_before_the_tab_keeps_its_own_end() {
+        let (transcript, meta_path, _) = running_session("follow-finished-before");
+        let mut meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+        meta["finished"] = json!(true);
+        std::fs::write(&meta_path, meta.to_string()).unwrap();
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for name in ["agent-a1b2c3d4e5f6.jsonl", "agent-a1b2c3d4e5f6.meta.json"] {
+            std::fs::File::options()
+                .write(true)
+                .open(meta_path.with_file_name(name))
+                .unwrap()
+                .set_modified(two_hours_ago)
+                .unwrap();
+        }
+        let (mut follow, _) = follow(FakeHost::watch(&transcript));
+        let agents = follow
+            .desktop
+            .answer(&json!({"method": "list_subagents"}))
+            .unwrap();
+        let agent = &agents["agents"][0];
+        assert_eq!(agent["status"], "done", "{agents}");
+        let ended = agent["endedAt"].as_u64().expect("endedAt");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        assert!(now - ended > 3_600_000, "ended {} s ago: {agents}", (now - ended) / 1000);
     }
 
     #[test]
