@@ -339,12 +339,36 @@ pub fn claim_raw(request: &OpenRequest) -> RawRole {
         return RawRole::Forwarded;
     }
     let (tx, rx) = async_channel::unbounded();
-    match listen_with(&path, move |stream, line, token| {
+    match listen_with(&path, move |mut stream, line, token| {
+        // zanagsu: an open request's "ok" goes from this thread, as soon as
+        // it is queued. Written by `decode` on the mounted build's UI thread,
+        // it came after the client's 2 s during a reload (placeholder, .so
+        // copy and dlopen on that thread) or a busy UI: the client took the
+        // app for gone, exec'd the base, and queued the same request again
+        // (twice opened); if that forward timed out too, it became a second
+        // primary. The queue outlives every reload, so queued is accepted.
+        // `decode` writes "ok" again: the client read one line and left.
+        if open_request_for(&line, token) {
+            let _ = stream.write_all(b"ok\n");
+        }
         tx.send_blocking((stream, line, token.to_string())).is_ok()
     }) {
         Ok(()) => RawRole::Primary(rx),
         Err(_) => RawRole::Primary(async_channel::unbounded().1),
     }
+}
+
+/// zanagsu: `line` is an open request (no workspace or browser operation,
+/// which answer with their own line) carrying `token`. Plain JSON, no type of
+/// this build: the listener thread runs the first build's code all along.
+#[cfg_attr(not(feature = "hot"), allow(dead_code))]
+fn open_request_for(line: &str, token: &str) -> bool {
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+        return false;
+    };
+    message["token"].as_str() == Some(token)
+        && message["workspace"].is_null()
+        && message["browser"].is_null()
 }
 
 fn listen(path: &Path) -> std::io::Result<async_channel::Receiver<Incoming>> {
@@ -477,7 +501,17 @@ fn new_token() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Incoming, OpenRequest, forward, listen};
+    use super::{Incoming, OpenRequest, forward, listen, open_request_for};
+
+    #[test]
+    fn only_an_open_request_with_the_token_is_acked_by_the_listener() {
+        assert!(open_request_for(r#"{"token":"t","request":{}}"#, "t"));
+        assert!(open_request_for(r#"{"token":"t"}"#, "t"));
+        assert!(!open_request_for(r#"{"token":"x","request":{}}"#, "t"));
+        assert!(!open_request_for(r#"{"token":"t","browser":{"op":"tabs"}}"#, "t"));
+        assert!(!open_request_for(r#"{"token":"t","workspace":"list"}"#, "t"));
+        assert!(!open_request_for("not json", "t"));
+    }
 
     #[test]
     fn stale_workspace_endpoint_can_be_refused_or_time_out() {
