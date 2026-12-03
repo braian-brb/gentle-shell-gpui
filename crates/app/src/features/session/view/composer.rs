@@ -8,6 +8,8 @@ const PULSE: Duration = Duration::from_millis(460);
 const KISS_LIFE: Duration = Duration::from_millis(900);
 const KISS_GAP: Duration = Duration::from_millis(90);
 const KISSES_MAX: usize = 10;
+/// How often flying kisses redraw the live layer (~30 fps).
+const KISS_FRAME: Duration = Duration::from_millis(33);
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -485,7 +487,7 @@ impl SessionView {
             let kisses = kisses.clone();
             canvas(
                 |_, _, _| {},
-                move |_, _, window, _| {
+                move |_, _, window, cx| {
                     let mut flying = false;
                     for (born, from, i) in &kisses {
                         let age = born.elapsed().as_secs_f32() / KISS_LIFE.as_secs_f32();
@@ -525,7 +527,9 @@ impl SessionView {
                     }
                     // Only the layer's copy paints: the slot's is invisible.
                     if flying {
-                        ui::request_animation_frame(window);
+                        // zanagsu (fluidez #33): ~30 fps on the layer, the
+                        // indicators' 33 ms key, not one frame per vsync.
+                        ui::request_frame_in(KISS_FRAME, window, cx);
                     }
                 },
             )
