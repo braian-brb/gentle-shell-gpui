@@ -534,6 +534,8 @@ impl SessionView {
                     let ok = this.update(cx, |this, cx| {
                         this.backend.status = BackendStatus::Ready(process);
                         this.kept_rx = Some(rx.clone());
+                        // zanagsu: what a hot reload held for this pane.
+                        this.send_parked_held(cx);
                         this.backend.startup.spawned(resolved, spawned_at);
                         this.runs_on = Some(runs_on);
                         this.genui_mode = genui_mode;

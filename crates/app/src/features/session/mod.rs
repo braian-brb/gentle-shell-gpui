@@ -1216,8 +1216,66 @@ fn register_hot_busy(view: WeakEntity<SessionView>) {
     }));
 }
 
+/// zanagsu: the prompts a follow tab held for a push (`draft.take_held`)
+/// when a hot reload dropped it: text and images (base64), with when. Kept in
+/// `gentle_keep::process`, out of `retain`'s reach (a follow tab parks
+/// nothing else, so its key is in no layout): the new build's tab of the same
+/// pane sends them once its bridge is Ready, if they are fresh. They were
+/// lost: the Drop never sent them.
+type KeptHeld = std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, Vec<(String, Vec<String>)>)>>>;
+const HELD_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn held_key(follow: &ZtermFollow) -> String {
+    format!("held:{}:{}", follow.session, follow.pane)
+}
+
+impl SessionView {
+    /// zanagsu: what the previous build held for this tab's pane, sent now
+    /// (its bridge just became Ready).
+    pub(super) fn send_parked_held(&mut self, cx: &mut Context<Self>) {
+        use base64::Engine as _;
+        let Some(follow) = self.follow.as_ref() else {
+            return;
+        };
+        let Some(slot) = gentle_keep::process::get::<KeptHeld>(&held_key(follow)) else {
+            return;
+        };
+        let Some((at, held)) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
+            return;
+        };
+        if at.elapsed() > HELD_FRESH {
+            return;
+        }
+        let held = held
+            .into_iter()
+            .map(|(text, images)| {
+                let images = images
+                    .iter()
+                    .filter_map(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+                    .filter_map(|bytes| attachments::Attachment::from_bytes("held", bytes).ok())
+                    .collect();
+                (text, images)
+            })
+            .collect();
+        self.send_held(held, cx);
+    }
+}
+
 impl Drop for SessionView {
     fn drop(&mut self) {
+        if gentle_keep::reloading()
+            && let Some(follow) = self.follow.as_ref()
+        {
+            let held = self.draft.take_held();
+            if !held.is_empty() {
+                let held = held
+                    .into_iter()
+                    .map(|(text, images)| (text, images.iter().map(|image| image.data.to_string()).collect()))
+                    .collect();
+                let slot: KeptHeld = std::sync::Arc::new(std::sync::Mutex::new(Some((std::time::Instant::now(), held))));
+                gentle_keep::process::set(&held_key(follow), slot);
+            }
+        }
         // zanagsu: a hot reload parks the live backend instead of ending it.
         // Not a follow tab's bridge: the new build starts its own, which
         // rereads the pane and its transcript (nothing is lost), so app and
