@@ -105,16 +105,13 @@ impl Workspace {
             .spaces
             .iter()
             .map(|space| {
-                let tabs = space
-                    .tabs
-                    .iter()
-                    .filter_map(|tab| saved_tab(tab, |id| self.saved_pane(id, cx)))
-                    .collect();
+                let (tabs, active_tab) =
+                    saved_tabs(&space.tabs, space.active, |id| self.saved_pane(id, cx));
                 SavedWorkspace {
                     name: space.name.clone(),
                     root: space.root.clone(),
                     tabs,
-                    active_tab: space.active,
+                    active_tab,
                     last_active: space.last_active,
                     badge: space.badge,
                     sidebar_expanded: space.sidebar_expanded,
@@ -183,6 +180,30 @@ impl Workspace {
 /// One tab as saved. A tab that was never built is written back exactly as
 /// it was restored; a built one is described from its live panes (`pane`),
 /// dropping those that can't be described.
+/// zanagsu: the tabs a layout keeps and which of them is the active one.
+/// A tab of follow panes only is never saved, so `active` (an index into
+/// every tab) is counted again among the saved ones: before, a follow tab
+/// in front shifted the index and another tab came back focused. An active
+/// tab that is not saved leaves the saved tab before it focused.
+fn saved_tabs(
+    tabs: &[Tab],
+    active: usize,
+    pane: impl Fn(PaneId) -> Option<SavedPane>,
+) -> (Vec<SavedTab>, usize) {
+    let mut saved = Vec::new();
+    let mut active_saved = 0;
+    for (ix, tab) in tabs.iter().enumerate() {
+        let Some(tab) = saved_tab(tab, &pane) else {
+            continue;
+        };
+        if ix <= active {
+            active_saved = saved.len();
+        }
+        saved.push(tab);
+    }
+    (saved, active_saved)
+}
+
 fn saved_tab(tab: &Tab, pane: impl Fn(PaneId) -> Option<SavedPane>) -> Option<SavedTab> {
     let (tree, focused) = match &tab.state {
         TabState::Unbuilt(saved) => {
@@ -209,7 +230,7 @@ fn saved_tab(tab: &Tab, pane: impl Fn(PaneId) -> Option<SavedPane>) -> Option<Sa
 mod tests {
     use std::path::PathBuf;
 
-    use super::{PaneKind, PaneTree, SavedPane, SavedTab, Tab, TabState, saved_tab};
+    use super::{PaneKind, PaneTree, SavedPane, SavedTab, Tab, TabState, saved_tab, saved_tabs};
     use crate::shared::pane::SplitAxis;
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
@@ -293,6 +314,35 @@ mod tests {
         assert!(saved.pinned);
         assert_eq!(saved.layout.leaves().len(), 2);
         assert_eq!(saved.focused, 1);
+    }
+
+    /// Follow tabs are not saved: the active tab is counted among the saved
+    /// ones, so a follow tab in front of it no longer brings another one
+    /// back focused.
+    #[test]
+    fn the_active_tab_counts_only_saved_tabs() {
+        let built = |id: usize, pane: usize| Tab {
+            id,
+            pinned: false,
+            state: TabState::Built {
+                tree: PaneTree::Leaf(pane),
+                focused: pane,
+            },
+        };
+        // Tabs: follow (pane 1), terminal (2), follow (3), agent (4).
+        let tabs = vec![built(1, 1), built(2, 2), built(3, 3), built(4, 4)];
+        let saved_pane = |id: usize| match id {
+            2 => Some(pane(PaneKind::Terminal, "/t")),
+            4 => Some(pane(PaneKind::Agent, "/a")),
+            _ => None,
+        };
+        let (saved, active) = saved_tabs(&tabs, 3, saved_pane);
+        assert_eq!(saved.len(), 2);
+        assert_eq!(active, 1);
+        assert_eq!(saved_tabs(&tabs, 1, saved_pane).1, 0);
+        // A follow tab active: the saved one before it.
+        assert_eq!(saved_tabs(&tabs, 2, saved_pane).1, 0);
+        assert_eq!(saved_tabs(&tabs, 0, saved_pane).1, 0);
     }
 }
 
