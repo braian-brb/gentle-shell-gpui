@@ -3942,6 +3942,38 @@ fn send_registers_the_pending_reply_unless_steering(cx: &mut TestAppContext) {
     });
 }
 
+/// #14: a steer the followed pane took as a turn of its own answers with
+/// `disposition: started`, so it is a reply to wait for after all: its
+/// bubble sits in `live.pending` as soon as the reply lands, not when its
+/// record arrives.
+#[cfg(unix)]
+#[gpui::test]
+fn a_steering_reply_started_leaves_the_bubble_in_pending(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let backend = Backend::start(&view, cx);
+    view.update(cx, |view, cx| {
+        view.transcript.running = true;
+        view.send_prompt_with("steer".into(), Vec::new(), cx);
+        assert!(
+            view.live.pending.is_none(),
+            "a steered prompt waits for nothing"
+        );
+    });
+    backend.settle(&view, cx, |read| {
+        read.iter().any(|command| command == "prompt")
+    });
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.live
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.text == "steer"),
+            "the steer's reply with a started disposition is the pending bubble"
+        );
+    });
+    backend.stop(&view, cx);
+}
+
 /// S3 (R3-002): a confirmation never renders or copies for another item at
 /// its index. A transcript rebuilt by a refresh drops it, so the same text at
 /// the same index renders and copies as ordinary text.
@@ -5413,6 +5445,7 @@ const FAKE_BACKEND: &str = r#"while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   case "$line" in
     *'"type":"get_messages"'*) data='{"messages":[{"role":"user","content":"hello"}]}' ;;
+    *'"streamingBehavior":"steer"'*) data='{"disposition":"started"}' ;;
     *) data='{}' ;;
   esac
   printf '{"type":"response","id":"%s","success":true,"data":%s}\n' "$id" "$data"
