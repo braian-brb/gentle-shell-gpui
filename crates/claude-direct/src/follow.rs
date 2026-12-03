@@ -2182,6 +2182,10 @@ struct Stream {
     /// zanagsu: the message that ended last, so the rest of its tool calls
     /// (parallel ones, written one record each) don't open another.
     ended: Option<String>,
+    /// zanagsu: the live text a close kept as its message's text (the turn
+    /// ended before the record): the record that lands later with it is that
+    /// message, already in the chat, and opens no other.
+    kept: Option<String>,
 }
 
 impl Stream {
@@ -2196,6 +2200,7 @@ impl Stream {
         // not this message's end, and closing on it made the answer blink.
         if record["type"] == "user" && record["isMeta"] != true {
             events.extend(self.unlive());
+            self.kept = None;
         }
         // A slash command is two records, the call and what it printed: the
         // call waits for the next record so both go out as one `notice` row.
@@ -2284,6 +2289,25 @@ impl Stream {
         let id = message["id"].as_str().unwrap_or_default();
         if id.is_empty() {
             return Vec::new();
+        }
+        // zanagsu: the late record of an answer a close already showed with
+        // its live text: it is in the chat, and opening it again doubled it.
+        if let Some(kept) = self.kept.take() {
+            let parts = message["content"].as_array().cloned().unwrap_or_default();
+            let texts: Vec<&str> = parts
+                .iter()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .collect();
+            if texts.len() == parts.len() && !texts.is_empty() {
+                if same_answer(&kept, &texts.join("\n")) {
+                    self.ended = Some(id.to_string());
+                    return Vec::new();
+                }
+            } else if texts.is_empty() {
+                // Its thinking, written before the text: the text may come.
+                self.kept = Some(kept);
+            }
         }
         let mut events = Vec::new();
         // zanagsu: a live block is replaced by this record's first block,
@@ -2495,9 +2519,17 @@ impl Stream {
         // zanagsu: the message ends here; a following record under the same id
         // only starts its tools, and the follow-live block is gone with it.
         self.ended = self.id.take();
-        self.live = None;
         let live_opened = std::mem::take(&mut self.live_opened);
-        let content = std::mem::take(&mut self.blocks);
+        let mut content = std::mem::take(&mut self.blocks);
+        // zanagsu: a live block still shown (the turn ended before its record,
+        // which can land 6-11 s late) stays as the message's text: ending it
+        // empty took the answer away until the record came, or for good.
+        if let Some((_, text)) = self.live.take()
+            && !text.trim().is_empty()
+        {
+            content.push(json!({"type": "text", "text": text}));
+            self.kept = Some(text);
+        }
         if content.is_empty() && !live_opened {
             return Vec::new();
         }
@@ -3318,9 +3350,10 @@ mod tests {
         follow.close_turn(&mut out, false).unwrap();
         let events = events_from(&out);
         let ends = of_type(&events, "message_end");
+        // zanagsu: the live text the turn ended on stays (its record late).
         assert_eq!(
             ends.last().unwrap()["message"]["content"],
-            json!([]),
+            json!([{"type": "text", "text": "Listo."}]),
             "{events:?}"
         );
         let _ = std::fs::remove_file(path);
@@ -3366,6 +3399,52 @@ mod tests {
         follow.seed_from_list(&mut out).unwrap();
         follow.live(&mut out).unwrap();
         assert_eq!(of_type(&events_from(&out), "message_start").len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// zanagsu: the pane ended its turn and the answer's record is later than
+    /// `RECORD_WAIT` (real ones land 6-11 s late): the turn closes with the
+    /// live text as the message's own, and the record that lands after it is
+    /// that message, not another. Before, the close sent `content: []`: the
+    /// answer vanished until the record came (it blinked), or for good.
+    #[test]
+    fn a_turn_closed_before_its_record_keeps_the_live_text() {
+        let path = copy("follow-live-late.jsonl");
+        let host = FakeHost::watch(&path);
+        *host.screen.lock().unwrap() =
+            "▎ ¿Seguís?\n\n● Sí, terminé\n  todo.\n\n✻ Germinating… (3s)\n\n  ● main\n─ ✿ working… ─\n› \n"
+                .to_string();
+        let (mut follow, _) = follow(host);
+        follow.busy = true;
+        let mut out = Vec::new();
+        follow.live(&mut out).unwrap();
+        // The pane is done; the record is late.
+        follow.closing = Some(Instant::now() - RECORD_WAIT - Duration::from_millis(100));
+        let mut out = Vec::new();
+        follow.tick(&mut out).unwrap();
+        let events = events_from(&out);
+        let ends = of_type(&events, "message_end");
+        assert_eq!(ends.len(), 1, "{events:?}");
+        assert_eq!(
+            ends[0]["message"]["content"],
+            json!([{"type": "text", "text": "Sí, terminé  \ntodo."}])
+        );
+        assert_eq!(of_type(&events, "agent_settled").len(), 1);
+        // The record lands, with its markdown: nothing new in the chat.
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m9", "content": [{"type": "text", "text": "Sí, **terminé** todo."}]}})).unwrap();
+        file.flush().unwrap();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        let events = events_from(&out);
+        assert!(of_type(&events, "message_start").is_empty(), "{events:?}");
+        assert!(of_type(&events, "message_end").is_empty(), "{events:?}");
+        // The next answer is chat as ever.
+        writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m10", "content": [{"type": "text", "text": "Otra cosa."}]}})).unwrap();
+        file.flush().unwrap();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        assert_eq!(of_type(&events_from(&out), "message_end").len(), 1);
         let _ = std::fs::remove_file(path);
     }
 
