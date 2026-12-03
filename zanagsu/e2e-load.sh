@@ -52,6 +52,7 @@ AGENT_STATE=${ZTERM_AGENT_STATE:-$HOME/.local/bin/zterm-agent-state}
 NS=${NS:-1 4 8 12}
 MODES=${MODES:-all one none}
 WINDOW=${WINDOW:-10}
+RECORD=${RECORD:-1}  # 0: no diagnostics recorder (it costs ~2-4 % of the desktop on its own); frames/renders show -
 REPS=${REPS:-3}
 WARM=${WARM:-4}
 GAP_MS=${GAP_MS:-130}
@@ -267,12 +268,13 @@ SWP=$!; pids="$pids $SWP"
 n=0; until ls "$XDG_RUNTIME_DIR"/wayland-* >/dev/null 2>&1; do n=$((n + 1)); [ $n -gt 50 ] && { echo "FAIL: headless sway did not start"; exit 1; }; sleep 0.1; done
 wl=$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)
 (cd "$tmp/w" && WAYLAND_DISPLAY=$(basename "$wl") XDG_CONFIG_HOME="$tmp/config" \
-    GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" GSG_HOT=0 GENTLE_SHELL_GPUI_DIAGNOSTICS=1 \
+    GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" GSG_HOT=0 GENTLE_SHELL_GPUI_DIAGNOSTICS=$RECORD \
     PATH="$(dirname "$BR"):$PATH" exec "$GS") >"$tmp/gs.log" 2>&1 &
 GSP=$!; pids="$pids $GSP"
-n=0; until DIAG=$(find "$tmp" -name "diagnostics-*.jsonl" 2>/dev/null | head -n1) && [ -n "$DIAG" ]; do
+DIAG=/dev/null
+[ "$RECORD" = 0 ] || { n=0; until DIAG=$(find "$tmp" -name "diagnostics-*.jsonl" 2>/dev/null | head -n1) && [ -n "$DIAG" ]; do
     n=$((n + 1)); [ $n -gt 100 ] && { echo "FAIL: the desktop did not start recording (gs.log: $tmp/gs.log)"; exit 1; }; sleep 0.1
-done
+done; }
 
 cur=0
 tsv=$OUT/load.tsv
@@ -309,7 +311,7 @@ for N in $NS; do
     done
 done
 set_mode none
-cp "$DIAG" "$OUT/diagnostics.jsonl"
+[ "$RECORD" = 0 ] || cp "$DIAG" "$OUT/diagnostics.jsonl"
 
 # The table: medians (and min-max of the summed CPU) over the windows.
 awk -F'\t' 'NR > 1 {
