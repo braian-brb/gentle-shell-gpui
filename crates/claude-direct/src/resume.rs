@@ -236,6 +236,11 @@ pub(crate) fn queued_command(record: &Value) -> Option<Value> {
         Value::Array(_) => attachment["prompt"].clone(),
         _ => return None,
     };
+    // zanagsu: a notification queued under another mode (a Monitor's event)
+    // is still no message of the person's.
+    if text_starts_tagged(&content) || attachment["origin"]["kind"].as_str().is_some_and(|k| k != "human") {
+        return None;
+    }
     Some(json!({
         "type": "user",
         "origin": {"kind": "human"},
@@ -332,15 +337,34 @@ fn one_line(text: &str) -> String {
     }
 }
 
+/// zanagsu: a `user` record another part of Claude Code wrote: its
+/// `origin.kind` names one (`task-notification`, `peer`, …), or it is a
+/// `<task-notification>` (a Monitor's event, a job's end) whatever its
+/// origin says. Never the person's bubble.
+pub(crate) fn not_the_person(record: &Value) -> bool {
+    text_starts_tagged(&record["message"]["content"])
+        || record["origin"]["kind"]
+            .as_str()
+            .is_some_and(|kind| kind != "human")
+}
+
+fn text_starts_tagged(content: &Value) -> bool {
+    let tagged = |text: &str| text.trim_start().starts_with("<task-notification>");
+    match content {
+        Value::String(text) => tagged(text),
+        Value::Array(blocks) => blocks
+            .iter()
+            .any(|block| block["type"] == "text" && block["text"].as_str().is_some_and(tagged)),
+        _ => false,
+    }
+}
+
 pub(crate) fn user_message(record: &Value, messages: &mut Vec<Value>) {
     // zanagsu: a record another part of Claude Code wrote (`origin.kind` is
     // `task-notification`, `peer`, …) is not the person typing. Opening a
     // tab reads the history through here, so it is the same small `notice`
     // row the live stream draws, never a bubble of tags.
-    if record["origin"]["kind"]
-        .as_str()
-        .is_some_and(|kind| kind != "human")
-    {
+    if not_the_person(record) {
         if let Some(line) = crate::follow::system_line(&record["message"]["content"]) {
             messages.push(json!({"role": "notice", "content": line}));
         }

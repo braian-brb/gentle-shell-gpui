@@ -483,9 +483,36 @@ name = "Hy4"
 context = 1000000
 "#;
 
+/// zanagsu: what Claude Code's composer says as «N% until auto-compact»:
+/// the percent left before the auto-compact threshold, `None` while it
+/// says nothing (more than 20k tokens to go). Claude Code 2.1.335
+/// (`cvt`/`Q0`/`Fue`): the effective window is the model's minus its
+/// output reserve (`min(maxOutputTokens, 20k)`, 20k for the Claude models),
+/// the threshold that minus 13k, and the warning starts 20k before it.
+pub fn auto_compact_left(tokens: u64, window: u64) -> Option<u64> {
+    const OUTPUT_RESERVE: u64 = 20_000;
+    const SUMMARY_BUFFER: u64 = 13_000;
+    const WARNING: u64 = 20_000;
+    let threshold = window.checked_sub(OUTPUT_RESERVE + SUMMARY_BUFFER)?;
+    if tokens == 0 || threshold == 0 || tokens + WARNING < threshold {
+        return None;
+    }
+    let left = threshold.saturating_sub(tokens) as f64 * 100.0 / threshold as f64;
+    Some(left.round() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_compact_left_counts_down_near_the_threshold() {
+        // 200k window: threshold 167k, the warning from 147k.
+        assert_eq!(auto_compact_left(100_000, 200_000), None);
+        assert_eq!(auto_compact_left(147_000, 200_000), Some(12));
+        assert_eq!(auto_compact_left(170_000, 200_000), Some(0));
+        assert_eq!(auto_compact_left(0, 200_000), None);
+    }
 
     #[test]
     fn a_file_lists_providers_and_their_models() {

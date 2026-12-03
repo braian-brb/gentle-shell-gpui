@@ -594,6 +594,11 @@ impl Follow {
                         "percent": (self.used_tokens() > 0).then(|| {
                             self.used_tokens() as f64 * 100.0 / self.context_window() as f64
                         }),
+                        // zanagsu: Claude Code's «N% until auto-compact».
+                        "autoCompactLeft": crate::catalog::auto_compact_left(
+                            self.used_tokens(),
+                            self.context_window(),
+                        ),
                     },
                 }),
                 true,
@@ -1665,6 +1670,9 @@ impl Follow {
                         .or(input["command"].as_str())
                         .unwrap_or_default(),
                     "output_file": file,
+                    // zanagsu: the result's own time, so a job the tab opens late
+                    // counts from its start, not from the opening.
+                    "timestamp": record["timestamp"],
                 }))
             })
             .collect()
@@ -2619,10 +2627,7 @@ impl Stream {
         // is never a user bubble. Its summary line goes out as a `notice`
         // message, which the app draws as its small system row (a line of text
         // with an icon — not a card to fold, and never a message).
-        if record["origin"]["kind"]
-            .as_str()
-            .is_some_and(|kind| kind != "human")
-        {
+        if resume::not_the_person(record) {
             return match system_line(&record["message"]["content"]) {
                 Some(line) => vec![json!({
                     "type": "message_end",

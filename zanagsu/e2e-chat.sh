@@ -67,7 +67,7 @@ screen() {
 }
 rec() {
     uid=$((uid + 1))
-    printf '%s\n' "$1" | jq -c --arg u "u$uid" '. + {uuid:$u, isSidechain:(.isSidechain // false), sessionId:"fake", timestamp:(now|todate)}' >>"$J"
+    printf '%s\n' "$1" | jq -c --arg u "u$uid" '. + {uuid:$u, isSidechain:(.isSidechain // false), sessionId:"fake", timestamp:(.timestamp // (now|todate))}' >>"$J"
 }
 msg() { printf '{"type":"assistant","message":{"id":"%s","role":"assistant","model":"claude-haiku-5-5","content":[%s],"usage":{"input_tokens":1,"output_tokens":5}}}' "$1" "$2"; }
 a_text() { rec "$(msg "$1" "{\"type\":\"text\",\"text\":\"$2\"}")"; }
@@ -623,6 +623,34 @@ case_jobs_running_finished() {
     out_expect "$jobs | map(select(.status != \"running\")) | length == 2" "finished is not 2 (done + stopped)"
 }
 
+# The row over the composer (`◌ 1 running · Gate row 3m48s`) and «12% until
+# auto-compact»: the jobs list carries the running gate with the start its
+# record says, and get_session_stats the percent left as Claude Code counts
+# it (950k used: past 200k the window is 1M, a 967k threshold: 2% left).
+case_jobs_row_and_compact() {
+    u_prompt "gate"
+    rec '{"type":"assistant","timestamp":"2026-12-03T10:00:00.000Z","message":{"id":"mrow","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"trow","name":"Bash","input":{"command":"sleep 99","description":"Gate row","run_in_background":true}}],"usage":{"input_tokens":1000,"cache_read_input_tokens":943000,"cache_creation_input_tokens":6000,"output_tokens":5}}}'
+    rec '{"type":"user","timestamp":"2026-12-03T10:00:00.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"trow","content":"Command running in background with ID: jrow. Output is being written to: /tmp/jrow.output"}]}}'
+    rec '{"type":"assistant","message":{"id":"mrow2","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"corriendo"}],"usage":{"input_tokens":1000,"cache_read_input_tokens":943000,"cache_creation_input_tokens":6000,"output_tokens":5}}}'
+    turn_done; cmd STATE done "$J"; start_bridge
+    rpc '{"id":"st1","type":"get_session_stats"}'
+    finish 1
+    jobs='[.[] | select(.method == "setWidget") | .widgetLines[0] | fromjson? | select(.event == "jobs_update") | .data.jobs] | last'
+    out_expect "$jobs | map(select(.status == \"running\")) | .[0] | .id == \"jrow\" and .startedAt == 1796292000000" "the running gate or its start is not in the jobs list"
+    out_expect 'map(select(.id == "st1")) | .[0].data.contextUsage.autoCompactLeft == 2' "get_session_stats does not say 2% until auto-compact"
+}
+
+# A Monitor's event is Claude Code's, not the person's: a small notice row
+# (its summary), never a user bubble of tags; with or without `origin`.
+case_monitor_event_notice() {
+    u_prompt "vigilá"; a_text m1 "vigilando"; turn_done; cmd STATE done "$J"; start_bridge
+    rec '{"type":"user","origin":{"kind":"task-notification","producer":"session-task"},"message":{"role":"user","content":"<task-notification>\n<task-id>bmon</task-id>\n<summary>Monitor event: \"MON93 gate\"</summary>\n<event>MON93 exit 0</event>\n</task-notification>"}}'
+    rec '{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>bmon</task-id>\n<summary>Monitor event: \"MON94 gate\"</summary>\n<event>MON94 exit 0</event>\n</task-notification>"}}'
+    finish 1
+    out_expect '[.[] | select(.type == "message_end" and .message.role == "notice") | .message.content] | (index("Monitor event: \"MON93 gate\"") != null) and (index("Monitor event: \"MON94 gate\"") != null)' "a Monitor event did not come as a notice row"
+    out_expect '[.[] | select(.message.role? == "user") | .message.content | tostring | select(test("MON9"))] | length == 0' "a Monitor event came as a user message"
+}
+
 # Captura 15:34 del 03/12: the answer shows live as the screen draws it
 # (inline code without backticks, wrapped), then its record comes with the
 # backticks. The chat ends with the record's text as written, once: never
@@ -655,7 +683,8 @@ T
 
 all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
  stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
- record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short background_agent_idle jobs_running_finished md_numbers_and_code"
+ record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short background_agent_idle jobs_running_finished md_numbers_and_code
+ jobs_row_and_compact monitor_event_notice"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi
