@@ -109,10 +109,7 @@ impl ZtermHost {
         // drawn since the caller's read (a permission ask) would take them,
         // and `send` refuses an ask but `keys` does not.
         let box_now = self.screen_draft(pane)?;
-        if !box_now
-            .as_deref()
-            .is_some_and(|now| now.split_whitespace().eq(draft.split_whitespace()))
-        {
+        if !box_now.as_deref().is_some_and(|now| box_holds(now, draft)) {
             return Err(anyhow!("zterm pane {pane} no longer shows the box it was asked to edit; nothing was typed"));
         }
         let number = pane.to_string();
@@ -622,9 +619,29 @@ fn transcript_path(projects: &std::path::Path, cwd: &str, session_id: &str) -> O
         .find(|path| path.is_file())
 }
 
+/// zanagsu: a box read as `now` holds `draft`. zterm trims the end of every
+/// row it reads (#74): a draft ending in a space reads without it and is the
+/// same box; a break near the edge reads as a wrap (#39): the same words in
+/// the same order are the same box too. Until zterm reads rows untrimmed,
+/// the space the box holds comes from what was typed (`draft`), never from
+/// the read.
+fn box_holds(now: &str, draft: &str) -> bool {
+    now == draft || now == draft.trim_end() || now.split_whitespace().eq(draft.split_whitespace())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_ending_in_a_space_is_the_box_zterm_reads_trimmed() {
+        assert!(box_holds("hola", "hola "));
+        assert!(box_holds("hola", "hola  "));
+        assert!(box_holds("dos\nlineas", "dos\nlineas "));
+        assert!(box_holds("uno dos", "uno\ndos"));
+        assert!(!box_holds("hola", "hola x"));
+        assert!(!box_holds("hol", "hola "));
+    }
 
     #[test]
     fn a_command_line_names_its_model() {

@@ -46,6 +46,8 @@
 #      its box comes back to the composer (bug #65: the desktop kept hiding
 #      it as "just sent" and the next send wiped it). Skipped when the
 #      model answered before the stop.
+#  18. a draft ending in a space, typed on and erased: one space between the
+#      words, never two nor none (bug #74: zterm reads the box trimmed)
 #
 # USES THE REAL CLAUDE ACCOUNT (haiku): cases 7 and 8 send two short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
@@ -358,4 +360,24 @@ else
     wait_for 60 turn_over || true
 fi
 
-echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt, a long paste in the box kept, a stopped prompt back in the composer)"
+echo "== 18. a draft ending in a space, typed on: only the end is added"
+# zterm reads the box's rows trimmed: the space the box holds is not on
+# screen. One space between the words, never two, none lost (box() squeezes
+# spaces: the row is read as is).
+wtype -s 100 "con espacio "
+sleep 2
+wtype -s 100 "fin"
+row() { z read "$pane" --visible 2>/dev/null | sed "s/\xc2\xa0/ /g" | grep '^›' | sed 's/ *$//'; }
+is_row() { [ "$(row)" = "› con espacio fin" ]; }
+wait_for 4 is_row || fail "18: the box row is '$(row)', wanted '› con espacio fin'"
+sleep 2
+is_row || fail "18: the box row went to '$(row)'"
+n_bs=4; bs
+box_settles "con espacio" "18 erased to the space"
+wtype -s 100 "x"
+is_row_x() { [ "$(row)" = "› con espaciox" ]; }
+wait_for 4 is_row_x || fail "18: after erasing the space the box row is '$(row)', wanted '› con espaciox'"
+n_bs=12; bs
+box_settles "" "18 erased"
+
+echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt, a long paste in the box kept, a stopped prompt back in the composer, a draft ending in a space typed on)"
