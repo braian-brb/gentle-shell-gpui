@@ -13,8 +13,13 @@
 #       DIR/A (base + app) and DIR/salt (a new base, HOT_BASE_SALT, built in
 #       target/hot/salt) in parallel, then DIR/B (the app again, another
 #       -C metadata). Each dir gets .ready (or .failed) when done; the e2e
-#       (HOT_A= HOT_B= HOT_SALT=) wait for it. The mark is not baked in: the
-#       app reads its title from GENTLE_HOT_MARK_FILE at mount.
+#       (HOT_A= HOT_B= HOT_SALT=) wait for it. The e2e's mark is not baked
+#       in (the app reads it from GENTLE_HOT_MARK_FILE at mount), but each
+#       build bakes its own id (A-<run>, B-<run>, salt-<run>, in DIR/X/.id):
+#       the title is "<mark> <id>", so an e2e knows which .so is mounted.
+#
+# HOT_BUILD_ID=ID bakes ID into the app (GENTLE_HOT_MARK, appended to the
+# title after the mark file's text) and HOT_COPY_TO gets it as .id.
 #
 # HOT_TARGET_DIR overrides target/hot; HOT_COPY_TO=DIR copies what was built
 # into DIR, under the same flock as the build (another e2e's build in the
@@ -101,13 +106,20 @@ app() {
     # TypeIds and old observers read new globals with the old layout.
     meta=""
     [ "$metadata" = new ] && meta="-C metadata=hot$(date +%s%N)"
-    cargo_hot rustc $noinc -q --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type "$crate_type" -- $meta
+    # HOT_BUILD_ID: only the app's own build sees it (option_env! is tracked:
+    # a new id rebuilds the app, never the base nor hot-deps).
+    if [ -n "${HOT_BUILD_ID:-}" ]; then
+        GENTLE_HOT_MARK=$HOT_BUILD_ID cargo_hot rustc $noinc -q --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type "$crate_type" -- $meta
+    else
+        cargo_hot rustc $noinc -q --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type "$crate_type" -- $meta
+    fi
 }
 # HOT_COPY_TO: the files $@ of the build into that dir (one rename each).
 copy_to() {
     [ -n "${HOT_COPY_TO:-}" ] || return 0
     mkdir -p "$HOT_COPY_TO"
     for f in "$@"; do cp "$out/$f" "$HOT_COPY_TO/.$f.new" && mv -f "$HOT_COPY_TO/.$f.new" "$HOT_COPY_TO/$f"; done
+    if [ -n "${HOT_BUILD_ID:-}" ]; then echo "$HOT_BUILD_ID" >"$HOT_COPY_TO/.id"; else rm -f "$HOT_COPY_TO/.id"; fi
 }
 case "${1:-}" in
 app) app && copy_to libgentle_shell_gpui.so ;;
@@ -126,13 +138,14 @@ prebuild)
     [ -d "$out/deps" ] && flock "$CARGO_TARGET_DIR/.hot-app.lock" \
         cp -r --reflink=auto --preserve=timestamps "$out/deps" "$out/build" "$out/.fingerprint" "$salt/${out##*/}/"
     built() { if "$@"; then touch "$HOT_COPY_TO/.ready"; else touch "$HOT_COPY_TO/.failed"; return 1; fi; }
-    (export HOT_COPY_TO="$dir/A"; built sh "$0") &
+    run_id="$$-$(date +%s)"
+    (export HOT_COPY_TO="$dir/A" HOT_BUILD_ID="A-$run_id"; built sh "$0") &
     a=$!
-    (export HOT_COPY_TO="$dir/salt" HOT_TARGET_DIR="$salt" HOT_BASE_SALT="pre-$$-$(date +%s)"; built sh "$0") &
+    (export HOT_COPY_TO="$dir/salt" HOT_TARGET_DIR="$salt" HOT_BASE_SALT="pre-$run_id" HOT_BUILD_ID="salt-$run_id"; built sh "$0") &
     s=$!
     st=0
     wait "$a" || st=1
-    [ $st = 0 ] && { (export HOT_COPY_TO="$dir/B"; built sh "$0" app) || st=1; } || touch "$dir/B/.failed"
+    [ $st = 0 ] && { (export HOT_COPY_TO="$dir/B" HOT_BUILD_ID="B-$run_id"; built sh "$0" app) || st=1; } || touch "$dir/B/.failed"
     wait "$s" || st=1
     exit $st
     ;;

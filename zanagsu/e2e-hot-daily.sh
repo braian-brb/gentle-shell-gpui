@@ -57,6 +57,9 @@ ready() {
         sleep 0.1
     done
 }
+# The id the build baked in (hot-app.sh HOT_BUILD_ID, its .id): the title
+# is "<mark> <id>", so it proves which build is mounted.
+id_of() { cat "$1/.id" 2>/dev/null || true; }
 # The app goes into the copy as update.sh's install does (hot-app.sh
 # install): a copy of live beside it, swapped in with one exchange, and the
 # old folder deleted. The running base's /proc/self/exe then points into the
@@ -73,6 +76,7 @@ install_app() {
 echo "== build A ($HOT_A, mark: hot-daily d1)"
 ready "$HOT_A"
 echo "hot-daily d1" >"$mark"
+id_a=$(id_of "$HOT_A"); [ -n "$id_a" ] || fail "no build id in $HOT_A/.id (hot-app.sh prebuild bakes one per build)"
 # The tree's own launcher (gate.sh's GS_BIN: target/gate in the main checkout).
 gs=${GS_BIN:-$here/target/dist/gentle-shell-gpui}
 [ -x "$gs" ] || fail "no $gs"
@@ -126,8 +130,8 @@ dist=$repo/target/dist/gentle-shell-gpui
 base=$!
 pids="$pids $base"
 n=0
-until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily d1" ]; do
-    n=$((n + 1)); [ $n -gt 1200 ] && fail "no window titled 'hot-daily d1' in 120 s: $(win)"
+until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily d1 $id_a" ]; do
+    n=$((n + 1)); [ $n -gt 1200 ] && fail "no window titled 'hot-daily d1 $id_a' in 120 s: $(win)"
     sleep 0.1
 done
 # Same pid all along: dist -> sh hot-app.sh run -> hot-app-base (execs).
@@ -188,10 +192,11 @@ echo "PASS: --profile zanagsu workspace current --json -> $(head -c 120 "$tmp/cu
 echo "== reload with build B ($HOT_B, mark: hot-daily d2)"
 ready "$HOT_B"
 echo "hot-daily d2" >"$mark"
+id_b=$(id_of "$HOT_B"); [ -n "$id_b" ] && [ "$id_b" != "$id_a" ] || fail "build B's id '$id_b' (in $HOT_B/.id) is missing or the same as A's"
 install_app "$HOT_B"
 n=0
-until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily d2" ]; do
-    n=$((n + 1)); [ $n -gt 1200 ] && fail "the title did not change to d2: $(win)"
+until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily d2 $id_b" ]; do
+    n=$((n + 1)); [ $n -gt 1200 ] && fail "the title did not change to 'd2 $id_b' (build B mounted): $(win)"
     sleep 0.1
 done
 grep -q 'hot-app-base: reloaded build 2 in the same window' "$tmp/base.log" || fail "no 'reloaded build 2' line"
@@ -201,6 +206,7 @@ echo "== relaunch for a new base ($HOT_SALT, HOT_BASE_SALT, mark: hot-daily salt
 launch_tabs=$(grep -o "launch-url" "$tmp/tabs-reload2.json" | wc -l)
 ready "$HOT_SALT"
 echo "hot-daily salt" >"$mark"
+id_s=$(id_of "$HOT_SALT"); [ -n "$id_s" ] && [ "$id_s" != "$id_b" ] || fail "the salted build's id '$id_s' (in $HOT_SALT/.id) is missing or the same as B's"
 busy=$(pid_of "sleep 615")
 [ -n "$busy" ] || fail "the terminal's foreground command (sleep 615) is not running: $(descendants "$base" | xargs -r ps -o pid,pgid,tpgid,args -p)"
 for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do
@@ -215,12 +221,12 @@ until grep -q 'relaunch pending (new base) until nothing runs here.*a terminal r
 done
 sleep 3
 kill -0 "$busy" || fail "the relaunch cut the terminal's command (pid $busy) instead of waiting"
-[ "$(win | jq -r '.[0].name // empty')" = "hot-daily d2" ] || fail "the window changed while a terminal ran a command: $(win)"
+[ "$(win | jq -r '.[0].name // empty')" = "hot-daily d2 $id_b" ] || fail "the window changed while a terminal ran a command: $(win)"
 echo "PASS: relaunch pending while a terminal runs sleep 615 (pid $busy alive, window still d2)"
 kill "$busy"
 n=0
-until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily salt" ]; do
-    n=$((n + 1)); [ $n -gt 1200 ] && fail "no relaunched window titled 'hot-daily salt' in 120 s: $(win)"
+until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily salt $id_s" ]; do
+    n=$((n + 1)); [ $n -gt 1200 ] && fail "no relaunched window titled 'hot-daily salt $id_s' in 120 s: $(win)"
     sleep 0.1
 done
 grep -q 'hot-app-base: nothing runs here any more: relaunching' "$tmp/base.log" || fail "the relaunch did not wait for the terminal"

@@ -119,7 +119,9 @@ if [ -z "${HOT_A:-}" ]; then
     mkdir -p "$HOT_A" "$HOT_B"
     (
         built() { if HOT_COPY_TO=$1 && export HOT_COPY_TO && shift && "$@"; then touch "$HOT_COPY_TO/.ready"; else touch "$HOT_COPY_TO/.failed"; exit 1; fi; }
+        export HOT_BUILD_ID=A-$$
         built "$HOT_A" sh "$here/zanagsu/hot-app.sh"
+        export HOT_BUILD_ID=B-$$
         case $group in *a*) built "$HOT_B" sh "$here/zanagsu/hot-app.sh" app ;; esac
     ) >"$tmp/prebuild.log" 2>&1 &
     pids="$pids $!"
@@ -144,6 +146,9 @@ install_app() {
 echo "== build A ($HOT_A, mark: hot-follow h1)"
 ready "$HOT_A"
 echo "hot-follow h1" >"$mark"
+# The title is "<mark> <id>": the id the build baked in (hot-app.sh
+# HOT_BUILD_ID, its .id) proves which build is mounted.
+id_a=$(cat "$HOT_A/.id" 2>/dev/null || true); [ -n "$id_a" ] || fail "no build id in $HOT_A/.id (hot-app.sh bakes one per build)"
 mkdir -p "$repo/zanagsu" "$repo/target/dist" "$live"
 cp "$here/zanagsu/hot-app.sh" "$repo/zanagsu/"
 cp "$GS" "$repo/target/dist/gentle-shell-gpui"
@@ -162,7 +167,7 @@ WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | h
 export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
 (cd "$w1" && exec "$repo/target/dist/gentle-shell-gpui" --profile zanagsu) >"$tmp/base.log" 2>&1 &
 base=$!
-wait_for 120 is_title "hot-follow h1" || fail "no window titled 'hot-follow h1' in 120 s: '$(win)'"
+wait_for 120 is_title "hot-follow h1 $id_a" || fail "no window titled 'hot-follow h1 $id_a' in 120 s: '$(win)'"
 [ "$(readlink "/proc/$base/exe")" = "$live/hot-app-base" ] || fail "pid $base is not the installed hot base: $(readlink "/proc/$base/exe")"
 sleep 3
 wtype -s 300 -k Escape; sleep 0.4
@@ -215,8 +220,9 @@ wait_for 4 is_box "hola hot" || fail "1b: back on the chat, the box holds '$(box
 echo "== 2. hot reload (build B $HOT_B, mark: hot-follow h2)"
 ready "$HOT_B"
 echo "hot-follow h2" >"$mark"
+id_b=$(cat "$HOT_B/.id" 2>/dev/null || true); [ -n "$id_b" ] && [ "$id_b" != "$id_a" ] || fail "build B's id '$id_b' (in $HOT_B/.id) is missing or the same as A's"
 install_app "$HOT_B"
-wait_for 120 is_title "hot-follow h2" || fail "the title did not change to h2: '$(win)'"
+wait_for 120 is_title "hot-follow h2 $id_b" || fail "the title did not change to 'h2 $id_b' (build B mounted): '$(win)'"
 grep -q 'hot-app-base: reloaded build 2 in the same window' "$tmp/base.log" || fail "no 'reloaded build 2' line"
 kill -0 "$base" || fail "the base died in the reload"
 wait_for 10 sh -c "! kill -0 $old_bridge" || fail "the old build's bridge (pid $old_bridge) outlived the reload (parked across builds)"
