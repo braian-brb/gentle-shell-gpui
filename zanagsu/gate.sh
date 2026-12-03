@@ -7,9 +7,12 @@
 #   sh zanagsu/gate.sh            all of them (e2e-hot-follow spends three
 #                                 short haiku turns of the real account)
 #   sh zanagsu/gate.sh sync live  only e2e-sync.sh and e2e-live.sh
+#   sh zanagsu/gate.sh hot-ui     an e2e outside the lanes: a lane of its own
+#                                 (a name with no zanagsu/e2e-<name>.sh is RED)
 #
 # Fixed checkout: it tests the COMMITTED HEAD of the tree it is called from
-# (a dirty tree gets a warning: uncommitted changes are not tested). Under a
+# (a tree with uncommitted changes to tracked files is RED: they would go
+# untested; GATE_DIRTY_OK=1 tests HEAD anyway, with a warning). Under a
 # flock it moves the detached worktree ~/Dev/gentle-shell-gpui-gate
 # (GATE_DIR=...; created on first use) to that sha with `git checkout
 # --detach -f` (only the files that changed are rewritten, so cargo's mtimes
@@ -65,6 +68,16 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}/zanagsu-gate
 mkdir -p "$state"
 sha=$(git -C "$src" rev-parse HEAD)
 red_exit() { echo "gate: RED ($1 ) — do not merge into zanagsu nor swap the live desktop"; exit 1; }
+dirty=$(git -C "$src" status --porcelain --untracked-files=no)
+# The hot prebuild runs in the background: if the gate leaves early (a red
+# build, ^C) it and its cargo/rustc children go with it, so it never lands a
+# .ready or .key from a run that is gone.
+prebuild_pid=""
+killtree() { kids=$(pgrep -P "$1" 2>/dev/null); kill "$1" 2>/dev/null; for c in $kids; do killtree "$c"; done; }
+stop_prebuild() { [ -z "$prebuild_pid" ] || killtree "$prebuild_pid"; prebuild_pid=""; }
+trap stop_prebuild EXIT
+trap 'stop_prebuild; exit 130' INT
+trap 'stop_prebuild; exit 143' TERM
 
 if [ "${GATE_HERE:-}" = 1 ]; then
     here=$src
@@ -75,8 +88,15 @@ if [ "${GATE_HERE:-}" = 1 ]; then
         echo "note  main checkout: building into $dir (target/dist stays the live desktop's)"
     fi
 else
-    [ -z "$(git -C "$src" status --porcelain --untracked-files=no)" ] ||
-        echo "WARN  $src has uncommitted changes: the gate tests HEAD ${sha%${sha#????????}}, not them"
+    if [ -n "$dirty" ]; then
+        if [ "${GATE_DIRTY_OK:-}" = 1 ]; then
+            echo "WARN  $src has uncommitted changes: the gate tests HEAD ${sha%${sha#????????}}, not them (GATE_DIRTY_OK=1)"
+        else
+            echo "FAIL  $src has uncommitted changes to tracked files: the gate tests HEAD ${sha%${sha#????????}}, not them (commit them, or GATE_DIRTY_OK=1)"
+            echo "$dirty" | head -n 10 | sed 's/^/      /'
+            red_exit " dirty tree"
+        fi
+    fi
     here=${GATE_DIR:-$HOME/Dev/gentle-shell-gpui-gate}
     exec 9>"$state/gate.lock"
     flock -n 9 || { echo "note  another gate holds $state/gate.lock: waiting"; flock 9; }
@@ -111,15 +131,20 @@ case " ${*:-hot} " in *hot*)
         # e2e scripts or docs skips the 40-85 s.
         key=$(git -C "$here" rev-parse HEAD:crates HEAD:Cargo.toml HEAD:Cargo.lock HEAD:zanagsu/hot-app.sh 2>/dev/null |
             tr '\n' ' ')$(rustc -V 2>/dev/null)
-        if [ -f "$pre/A/.ready" ] && [ -f "$pre/B/.ready" ] && [ -f "$pre/salt/.ready" ] &&
+        # GATE_HERE=1 builds the working tree, not HEAD: dirty, the key
+        # (HEAD's trees) says nothing about it, so no reuse and no .key.
+        [ "${GATE_HERE:-}" = 1 ] && [ -n "$dirty" ] && key=""
+        if [ -n "$key" ] && [ -f "$pre/A/.ready" ] && [ -f "$pre/B/.ready" ] && [ -f "$pre/salt/.ready" ] &&
             [ "$(cat "$pre/.key" 2>/dev/null)" = "$key" ]; then
             echo "note  hot prebuild reused ($pre: same crates, Cargo files, hot-app.sh and rustc)"
         else
-            rm -f "$pre/.key"
+            rm -f "$pre/.key" "$pre/A/.ready" "$pre/B/.ready" "$pre/salt/.ready"
             (cd "$here" && HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib \
                 sh zanagsu/hot-app.sh prebuild "$pre" >"$state/hot-prebuild.log" 2>&1 9>&- &&
-                echo "$key" >"$pre/.key") &
-            echo "note  hot prebuild started ($pre, log: $state/hot-prebuild.log)"
+                { [ -z "$key" ] || echo "$key" >"$pre/.key"; }) &
+            prebuild_pid=$!
+            if [ -n "$key" ]; then echo "note  hot prebuild started ($pre, log: $state/hot-prebuild.log)"
+            else echo "note  hot prebuild started ($pre, log: $state/hot-prebuild.log; dirty tree under GATE_HERE=1: not reused later)"; fi
         fi
         export HOT_A=$pre/A HOT_B=$pre/B HOT_SALT=$pre/salt
     fi ;;
@@ -162,14 +187,28 @@ ln -sfn "$run" "${TMPDIR:-/tmp}/gate-last"
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 
 # Keep only the steps asked for on the command line (by name or name:arg).
+# An argument no step matches runs as a lane of its own: an e2e outside the
+# lanes (agent-idle, hot-ui, ...) runs; a typo (no zanagsu/e2e-<name>.sh)
+# is a FAIL in the table, never a green with nothing run.
 if [ $# -gt 0 ]; then
     kept=""
+    all=$(echo "$lanes" | tr , ' ')
     for lane in $lanes; do
         l=""
         for step in $(echo "$lane" | tr , ' '); do
             if has "$*" "$step" || has "$*" "${step%%:*}"; then l=${l:+$l,}$step; fi
         done
         [ -n "$l" ] && kept="$kept $l"
+    done
+    for a in "$@"; do
+        m=""
+        for step in $all; do
+            [ "$a" = "$step" ] || [ "$a" = "${step%%:*}" ] && m=1
+        done
+        [ -n "$m" ] && continue
+        if [ -f "$here/zanagsu/e2e-${a%%:*}.sh" ]; then echo "note  $a: not in the lanes, runs as a lane of its own"
+        else echo "note  $a: no step and no zanagsu/e2e-${a%%:*}.sh (FAIL below)"; fi
+        kept="$kept $a"
     done
     lanes=$kept
 fi
@@ -194,6 +233,7 @@ step() {
     case $1 in *:*) arg=${1#*:} ;; esac
     s=$here/zanagsu/e2e-$name.sh
     log=$run/$1.log
+    rm -f "$run/$1.res"
     if [ ! -f "$s" ]; then
         if has "$optional" "$name"; then
             echo "SKIP  $1: no zanagsu/e2e-$name.sh in this tree (comes with its branch)"; echo "skip 0" >"$run/$1.res"
@@ -227,15 +267,23 @@ for st in $after; do
     step "$st"
 done
 
+# res STEP: sets r and s from $run/STEP.res. No .res (its lane died before
+# the step wrote it) is a FAIL, never the previous step's r and s.
+res() {
+    r=""; s=""
+    [ -f "$run/$1.res" ] && read -r r s <"$run/$1.res"
+    [ -n "$r" ] || { r=nores; s=-; }
+}
+
 # Retries: alone, after every lane is done (latency is timing-sensitive).
 for st in $order; do
     has "$retry" "${st%%:*}" || continue
-    read -r r _ <"$run/$st.res"
-    [ "$r" = FAIL ] || continue
+    res "$st"
+    [ "$r" = ok ] || [ "$r" = skip ] && continue
     mv "$run/$st.log" "$run/$st.first.log"
     echo "note  $st red: one retry alone, after the lanes"
     step "$st"
-    read -r r s <"$run/$st.res"
+    res "$st"
     [ "$r" = ok ] && echo "retry $s" >"$run/$st.res"
 done
 
@@ -245,14 +293,17 @@ skipped=""
 cols=""
 echo "---- gate ${sha%${sha#????????}}: build $build_s s, total $total s (logs: $run)"
 for st in $order; do
-    read -r r s <"$run/$st.res"
+    res "$st"
     case $r in
     ok) txt="ok" ;;
     retry) txt="ok (reintento a solas)" ;;
     skip) txt="SKIP"; skipped="$skipped $st" ;;
+    nores) txt="FAIL (no .res: lane died)"; red="$red $st" ;;
     *) txt="FAIL"; red="$red $st" ;;
     esac
     printf '%-14s %-24s %s s\n' "$st" "$txt" "$s"
+    # The e2e's notes (a warm-up that took retries, ...) under its row.
+    grep -a '^note:' "$run/$st.log" 2>/dev/null | sed 's/^/               /'
     cols="$cols $st=$r:$s"
 done
 result=green
