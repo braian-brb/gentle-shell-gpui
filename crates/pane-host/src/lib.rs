@@ -200,6 +200,9 @@ const HINTS: &[&str] = &[
 /// a draft of several lines is open). Kept apart from [`HINTS`]: those also
 /// end the draft below the prompt, and a draft may well say "to edit in".
 const HINTS_ABOVE: &[&str] = &["to edit in "];
+/// zanagsu: how many rows a `>` prompt line may sit above the screen's last
+/// one: the box's own rows and its footer.
+const ASCII_MARKER_ROWS: usize = 10;
 /// The two columns a box's wrapped and continued rows keep as padding.
 const BOX_PAD: &str = "  ";
 
@@ -222,6 +225,15 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     let lines: Vec<&str> = screen.lines().collect();
     // The box's prompt line is the last one on screen.
     let marker = lines.iter().rposition(|line| prompt_text(line).is_some())?;
+    // zanagsu: a `>` (older Claude Code's marker, the box's own is `›`) is
+    // also a quote in a reply or a `grep` output line: it counts only near
+    // the bottom of the screen, where the box sits. A quote under a line of
+    // dashes higher up read as the box (with the real one hidden by a
+    // dialog), and a push that found it unchanged cleared the box for it.
+    let bottom = lines.iter().rposition(|line| !is_blank(line)).unwrap_or(marker);
+    if lines[marker].starts_with('>') && bottom - marker > ASCII_MARKER_ROWS {
+        return None;
+    }
     // It sits under the box's rule (a blank line may come between the two).
     // zanagsu: a pasted file path becomes a chip with a thumbnail drawn in
     // kitty placeholder rows between the rule and the prompt line: they are
@@ -691,6 +703,18 @@ mod tests {
             super::draft_from_screen(&screen).as_deref(),
             Some(format!("{full} quince dieciseis").as_str())
         );
+    }
+
+    /// zanagsu: a quoted `>` line under a rule high on the screen is no box
+    /// (the box is hidden by a dialog); the same line at the bottom is.
+    #[test]
+    fn a_quote_high_on_the_screen_is_no_box() {
+        let rule = "\u{2500}".repeat(40);
+        let dialog = "  Do you want to proceed?\n  \u{276f} 1. Yes\n  2. No\n".repeat(4);
+        let screen = format!("{rule}\n> citado en la respuesta\n{dialog}");
+        assert_eq!(super::draft_from_screen(&screen), None);
+        let screen = format!("{rule}\n> hola\n main | AUTO\n");
+        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("hola"));
     }
 
     use super::*;
