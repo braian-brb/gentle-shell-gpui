@@ -184,7 +184,13 @@ pub fn start_recording(cx: &mut App) -> Result<PathBuf, String> {
         let mut last = Instant::now();
         // Each tab's backend pid and its traffic counters last sample.
         let mut seen: HashMap<u64, (u32, u64, u64)> = HashMap::new();
+        // Ends with the build that started it: a hot reload mounts another one
+        // (its own recording), so an old sampler neither records nor stops it.
+        let generation = gentle_keep::mount_generation();
         loop {
+            if gentle_keep::mount_generation() != generation {
+                return;
+            }
             cx.background_executor().timer(INTERVAL).await;
             let now = Instant::now();
             let seconds = now.duration_since(last).as_secs_f64();

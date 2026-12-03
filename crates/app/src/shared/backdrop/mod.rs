@@ -216,7 +216,12 @@ pub fn init(cx: &mut App) {
     cx.set_global(MotionChoice(saved));
     cx.set_global(PowerNow(power::current()));
     cx.spawn(async move |cx| {
+        // Ends with the build that started it: a hot reload mounts another one.
+        let generation = gentle_keep::mount_generation();
         loop {
+            if gentle_keep::mount_generation() != generation {
+                return;
+            }
             cx.background_executor().timer(POWER_POLL).await;
             crate::shared::diagnostics::tick();
             let now = cx
