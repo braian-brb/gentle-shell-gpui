@@ -210,13 +210,12 @@ impl SessionView {
         }
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
-        // zanagsu: the pane's box held this draft too, and it goes with it.
-        self.draft_sent();
         self.prompt_history.record(&text);
         let pasted = !std::mem::take(&mut self.pasted).is_empty();
         self.list.scroll_to_end();
 
         if let Some(command) = text.strip_prefix('!').filter(|_| shell) {
+            self.draft_sent();
             self.run_shell(command, cx);
             cx.notify();
             return;
@@ -227,12 +226,16 @@ impl SessionView {
             && !pasted
             && self.intercept(&text, cx)
         {
+            // zanagsu: run here, so the pane's box is emptied, not submitted.
+            self.draft_cleared();
             cx.notify();
             return;
         }
 
         let mut images = std::mem::take(&mut self.attachments);
         let files = std::mem::take(&mut self.files);
+        // zanagsu: the pane's box held this draft too, and it goes with it.
+        self.draft_sent();
         // What the prompt says: the text, then where the agent reads the files.
         let message = self.prompt_message(&text, &files);
         // zanagsu: a push still filling the pane's box goes first.
@@ -447,8 +450,8 @@ impl SessionView {
         let text = format!("/{name}");
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
-        // zanagsu: the pane's box held this draft too, and it goes with it.
-        self.draft_sent();
+        // zanagsu: the screen opens here: the pane's box is emptied.
+        self.draft_cleared();
         self.prompt_history.record(&text);
         self.pasted.clear();
         self.intercept(&text, cx);

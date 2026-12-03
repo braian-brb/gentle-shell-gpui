@@ -644,6 +644,22 @@ impl SessionView {
         self.draft.know(String::new());
     }
 
+    /// A command that runs here, not in the pane (`/copy`, `/model`, …),
+    /// emptied the composer: the box still holds what was typed into it for
+    /// that command, and nobody presses Enter there. It is emptied the way
+    /// erasing the composer by hand would, so the box and the composer stay
+    /// one (marking it sent left the command in the box for good, and every
+    /// later push found the box not as known and gave up).
+    pub(in crate::features::session) fn draft_cleared(&mut self) {
+        if self.draft.pane.is_none() {
+            return;
+        }
+        self.box_images.clear();
+        self.draft.sent = None;
+        self.draft.edited = true;
+        self.draft.typed_at = Some(Instant::now());
+    }
+
     /// Send `message` now, or hold it while a push is filling the pane's box:
     /// `true` when it was held.
     pub(in crate::features::session) fn draft_hold(
