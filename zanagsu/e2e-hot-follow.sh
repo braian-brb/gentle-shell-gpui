@@ -246,7 +246,8 @@ echo "== 3. multiline draft (Shift+Enter)"
 wtype -s 200 "linea uno" -M shift -k Return -m shift "linea dos"
 # The screen with zterm's no-break spaces as spaces (the `›` row has one).
 screen() { z read "$pane" --visible 2>/dev/null | sed 's/\xc2\xa0/ /g'; }
-two_rows() { screen | grep -q '^› linea uno *$' && screen | grep -q '^  linea dos *$'; }
+# (Claude Code 2.1.336 may put `ctrl+g to edit in <editor>` at the first row's end.)
+two_rows() { screen | grep -q '^› linea uno\( \{2,\}ctrl+g to edit in .*\)\? *$' && screen | grep -q '^  linea dos *$'; }
 wait_for 5 two_rows || fail "3: the box does not hold two rows: $(z read "$pane" --visible | grep -A2 '^›')"
 sleep 2
 two_rows || fail "3: the two rows did not stay: $(z read "$pane" --visible | grep -A2 '^›')"
