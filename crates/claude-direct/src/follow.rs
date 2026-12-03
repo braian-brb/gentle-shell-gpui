@@ -2299,12 +2299,16 @@ impl Stream {
                 .filter(|part| part["type"] == "text")
                 .filter_map(|part| part["text"].as_str())
                 .collect();
+            // Only the very same answer (markdown and line breaks aside) is
+            // that message: a record that merely holds the kept text (a short
+            // `Sí.`, or a screen that showed part of a long answer) is another
+            // answer, or the whole of it, and goes out rather than be lost.
             if texts.len() == parts.len() && !texts.is_empty() {
-                if same_answer(&kept, &texts.join("\n")) {
+                if bare(&kept) == bare(&texts.join("\n")) {
                     self.ended = Some(id.to_string());
                     return Vec::new();
                 }
-            } else if texts.is_empty() {
+            } else if parts.iter().all(|part| part["type"] == "thinking") {
                 // Its thinking, written before the text: the text may come.
                 self.kept = Some(kept);
             }
@@ -3445,6 +3449,33 @@ mod tests {
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
         assert_eq!(of_type(&events_from(&out), "message_end").len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// zanagsu: the kept live text only stands for a record with the very
+    /// same answer. One that merely holds it (the screen showed part of a
+    /// long answer, or a short `Sí.` that any later answer contains) goes
+    /// out: matching by `contains` swallowed it, and that text never showed.
+    #[test]
+    fn a_kept_live_text_does_not_swallow_a_longer_record() {
+        let path = copy("follow-live-late-longer.jsonl");
+        let host = FakeHost::watch(&path);
+        *host.screen.lock().unwrap() =
+            "▎ ¿Seguís?\n\n● Sí, terminé\n  todo.\n\n✻ Germinating… (3s)\n\n  ● main\n─ ✿ working… ─\n› \n"
+                .to_string();
+        let (mut follow, _) = follow(host);
+        follow.busy = true;
+        let mut out = Vec::new();
+        follow.live(&mut out).unwrap();
+        follow.closing = Some(Instant::now() - RECORD_WAIT - Duration::from_millis(100));
+        let mut out = Vec::new();
+        follow.tick(&mut out).unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m9", "content": [{"type": "text", "text": "Sí, terminé todo. Y además revisé los tests."}]}})).unwrap();
+        file.flush().unwrap();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        assert_eq!(of_type(&events_from(&out), "message_end").len(), 1, "{:?}", events_from(&out));
         let _ = std::fs::remove_file(path);
     }
 
