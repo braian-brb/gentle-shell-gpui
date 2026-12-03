@@ -1,77 +1,210 @@
 #!/bin/sh
 # zanagsu: the gate before merging a branch into `zanagsu` (and before swapping
-# it into the live desktop). Runs every app e2e against target/dist, each in
-# its own headless sway (Hyprland never sees them), and fails if any fails.
-# A fix that breaks an older fix shows up here instead of in the user's hands.
+# it into the live desktop). Runs every app e2e, each in its own headless sway
+# (Hyprland never sees them), and fails if any fails. A fix that breaks an
+# older fix shows up here instead of in the user's hands.
 #
-#   sh zanagsu/gate.sh            all of them (~8-10 min; e2e-hot-follow spends
-#                                 three short haiku turns of the real account)
+#   sh zanagsu/gate.sh            all of them (e2e-hot-follow spends three
+#                                 short haiku turns of the real account)
 #   sh zanagsu/gate.sh sync live  only e2e-sync.sh and e2e-live.sh
 #
-# Builds target/dist from this tree first (cargo is incremental: seconds when
-# it is fresh); a stale dist gave false reds and false greens. GS_BIN=... or
-# GATE_NO_BUILD=1 skips the build. In the main checkout (the one the live
-# desktop runs from: its bridge is target/dist/gsg-claude-direct) it builds
-# into target/gate instead, so a tree that turns out red never replaces the
-# bridge the desktop launches. Run outside Claude Code's sandbox.
-# Logs: $TMPDIR/gate-<name>.log. A fix for a bug the user saw adds its case to
-# the e2e of that area, so the gate keeps it fixed.
+# Fixed checkout: it tests the COMMITTED HEAD of the tree it is called from
+# (a dirty tree gets a warning: uncommitted changes are not tested). Under a
+# flock it moves the detached worktree ~/Dev/gentle-shell-gpui-gate
+# (GATE_DIR=...; created on first use) to that sha with `git checkout
+# --detach -f` (only the files that changed are rewritten, so cargo's mtimes
+# stay right), builds there and runs that tree's e2e. Its target is seeded once
+# (reflink copy of target/release and target/hot from this tree or the main
+# checkout, else a cold build). GATE_HERE=1: the old mode, build and run in
+# the calling tree itself (main checkout: into target/gate, so a red tree
+# never replaces the bridge the live desktop launches from target/dist).
+#
+# Build: `cargo build --release` with incremental on, the workspace crates at
+# opt-level 0 and claude-direct at 3 (dependencies stay at 3): seconds per
+# change. The binaries land in <target>/release (in_cargo_target knows it).
+# GS_BIN=... or GATE_NO_BUILD=1 skips the build. GATE_BUILD_JOBS=n (cargo -j).
+#
+# Lanes: every lane runs at once; the steps of one lane run in order. Lane H
+# (hot-daily then hot-follow: both use target/hot/hot) runs under nice -n 10.
+# A red step listed in $retry gets ONE more run, alone, after the lanes
+# ("ok (reintento a solas)"); live, draft and hot-follow spend the real
+# account and are never retried. GATE_JOBS=1: everything in series.
+# Logs: one dir per run ($TMPDIR/gate.XXXXXX, symlink $TMPDIR/gate-last); one
+# line per run in ~/.local/state/zanagsu-gate/times.tsv. Run outside Claude
+# Code's sandbox. A fix for a bug the user saw adds its case to the e2e of
+# that area, so the gate keeps it fixed.
 set -u
 
-here=$(cd "$(dirname "$0")/.." && pwd)
-if [ -z "${GS_BIN:-}" ] && [ "${GATE_NO_BUILD:-}" != 1 ]; then
-    t=$(date +%s)
+# A lane is one word; its steps are separated by commas. A step is an e2e name
+# (zanagsu/e2e-<name>.sh) or <name>:<arg> (zanagsu/e2e-<name>.sh <arg>, for an
+# e2e split in groups). The order here is also the order of the final table.
+lanes=${GATE_LANES:-"hot-daily,hot-follow zterm-keys sync live chat-media draft chat latency"}
+# Steps (by name) that run under nice -n 10, and those retried once alone.
+niced="hot-daily hot-follow"
+retry="latency sync"
+# chat (e2e-chat.sh) and latency (e2e-latency.sh) came with their branches: a
+# tree without them skips them, and says so.
+optional="chat latency"
+
+
+t0=$(date +%s)
+src=$(cd "$(dirname "$0")/.." && pwd)
+state=${XDG_STATE_HOME:-$HOME/.local/state}/zanagsu-gate
+mkdir -p "$state"
+sha=$(git -C "$src" rev-parse HEAD)
+red_exit() { echo "gate: RED ($1 ) — do not merge into zanagsu nor swap the live desktop"; exit 1; }
+
+if [ "${GATE_HERE:-}" = 1 ]; then
+    here=$src
     dir=$here/target
     if [ "$(git -C "$here" rev-parse --path-format=absolute --git-dir 2>/dev/null)" = \
         "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]; then
         dir=$here/target/gate
         echo "note  main checkout: building into $dir (target/dist stays the live desktop's)"
     fi
-    (cd "$here" && CARGO_TARGET_DIR=$dir cargo build -q --profile dist --locked -p gentle-shell-gpui -p claude-direct) >"${TMPDIR:-/tmp}/gate-build.log" 2>&1 ||
-        { echo "FAIL  build: see ${TMPDIR:-/tmp}/gate-build.log"; echo "gate: RED ( build ) — do not merge into zanagsu nor swap the live desktop"; exit 1; }
-    echo "ok    build ($(( $(date +%s) - t )) s)"
-    GS_BIN=$dir/dist/gentle-shell-gpui
+else
+    [ -z "$(git -C "$src" status --porcelain --untracked-files=no)" ] ||
+        echo "WARN  $src has uncommitted changes: the gate tests HEAD ${sha%${sha#????????}}, not them"
+    here=${GATE_DIR:-$HOME/Dev/gentle-shell-gpui-gate}
+    exec 9>"$state/gate.lock"
+    flock -n 9 || { echo "note  another gate holds $state/gate.lock: waiting"; flock 9; }
+    if [ ! -d "$here" ]; then
+        git -C "$src" worktree add -q --detach "$here" "$sha" || { echo "FAIL  worktree add $here"; red_exit " checkout"; }
+    fi
+    git -C "$here" checkout -q --detach -f "$sha" && git -C "$here" clean -fdq ||
+        { echo "FAIL  checkout $sha in $here"; red_exit " checkout"; }
+    echo "note  fixed checkout $here at ${sha%${sha#????????}}"
+    dir=$here/target
+    # Seed once: reflink copies keep the mtimes, so cargo reuses what it can.
+    main=$(cd "$(git -C "$src" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
+    for p in release hot; do
+        [ -e "$dir/$p" ] && continue
+        for from in "$src/target" "$main/target"; do
+            [ -d "$from/$p" ] || continue
+            mkdir -p "$dir"
+            cp -r --reflink=always --preserve=timestamps "$from/$p" "$dir/" &&
+                { echo "note  seeded $dir/$p from $from/$p"; break; }
+        done
+    done
+fi
+
+build_s=-
+if [ -z "${GS_BIN:-}" ] && [ "${GATE_NO_BUILD:-}" != 1 ]; then
+    t=$(date +%s)
+    # Flags, never CARGO_TARGET_DIR/CARGO_BUILD_JOBS in the environment.
+    (cd "$here" && cargo build -q --release --locked -j "${GATE_BUILD_JOBS:-$(nproc)}" --target-dir "$dir" \
+        -p gentle-shell-gpui -p claude-direct \
+        --config profile.release.incremental=true \
+        --config 'profile.release.package.gentle-shell-gpui.opt-level=0' \
+        --config 'profile.release.package.gentle-core.opt-level=0' \
+        --config 'profile.release.package.gentle-keep.opt-level=0' \
+        --config 'profile.release.package.pane-host.opt-level=0' \
+        --config 'profile.release.package.pi-rpc.opt-level=0' \
+        --config 'profile.release.package.claude-direct.opt-level=3') >"$state/build.log" 2>&1 ||
+        { echo "FAIL  build: see $state/build.log"; red_exit " build"; }
+    build_s=$(( $(date +%s) - t ))
+    echo "ok    build ($build_s s)"
+    GS_BIN=$dir/release/gentle-shell-gpui
 fi
 GS_BIN=${GS_BIN:-$here/target/dist/gentle-shell-gpui}
-[ -x "$GS_BIN" ] || { echo "FAIL: no $GS_BIN (build target/dist first)"; exit 1; }
+[ -x "$GS_BIN" ] || { echo "FAIL: no $GS_BIN"; exit 1; }
 export GS_BIN
 # The bridge beside it (e2e-latency reads BR, the others BRIDGE_BIN).
 BRIDGE_BIN=${BRIDGE_BIN:-$(dirname "$GS_BIN")/gsg-claude-direct}
 BR=${BR:-$BRIDGE_BIN}
 export BRIDGE_BIN BR
-# target/dist/gentle-shell-gpui in profile zanagsu execs the hot base when
-# target/hot-daily/live holds one (exec_hot_base): the e2e then drive the live
-# hot build, not the tree being checked. GSG_HOT=0 keeps them on GS_BIN.
-# The live desktop runs hot, though: e2e-hot-daily and e2e-hot-follow unset
-# it themselves and run the tree's own hot build (target/hot) in a throwaway
-# copy of the daily layout.
+# gentle-shell-gpui in profile zanagsu execs the hot base when
+# target/hot-daily/live holds one (exec_hot_base): the e2e would then drive
+# the live hot build, not the tree being checked. GSG_HOT=0 keeps them on
+# GS_BIN. e2e-hot-daily and e2e-hot-follow unset it themselves and run the
+# tree's own hot build (target/hot) in a throwaway copy of the daily layout.
 export GSG_HOT=0
 
-# chat (e2e-chat.sh, fix/chat-1-stream) and latency (e2e-latency.sh,
-# fix/chat-2-latencia) come with their branches: until they are merged a
-# tree without them skips them, and says so.
-optional="chat latency"
-names=${*:-zterm-keys sync live chat-media hot-daily draft chat latency hot-follow}
-logs=${TMPDIR:-/tmp}
+run=$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX")
+ln -sfn "$run" "${TMPDIR:-/tmp}/gate-last"
+has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
+
+# Keep only the steps asked for on the command line (by name or name:arg).
+if [ $# -gt 0 ]; then
+    kept=""
+    for lane in $lanes; do
+        l=""
+        for step in $(echo "$lane" | tr , ' '); do
+            if has "$*" "$step" || has "$*" "${step%%:*}"; then l=${l:+$l,}$step; fi
+        done
+        [ -n "$l" ] && kept="$kept $l"
+    done
+    lanes=$kept
+fi
+order=$(echo "$lanes" | tr , ' ')
+[ "${GATE_JOBS:-}" = 1 ] && lanes=$(echo $order | tr ' ' ,)
+
+# One step: runs it, prints its line and leaves "<result> <secs>" in $run/<step>.res.
+step() {
+    name=${1%%:*}
+    arg=""
+    case $1 in *:*) arg=${1#*:} ;; esac
+    s=$here/zanagsu/e2e-$name.sh
+    log=$run/$1.log
+    if [ ! -f "$s" ]; then
+        if has "$optional" "$name"; then
+            echo "SKIP  $1: no zanagsu/e2e-$name.sh in this tree (comes with its branch)"; echo "skip 0" >"$run/$1.res"
+        else
+            echo "FAIL  $1: no $s"; echo "FAIL 0" >"$run/$1.res"
+        fi
+        return
+    fi
+    pre=""
+    has "$niced" "$name" && pre="nice -n 10"
+    t=$(date +%s)
+    # 9>&-: a daemon an e2e leaves behind must not keep holding the gate lock.
+    if $pre sh "$s" $arg >"$log" 2>&1 9>&-; then
+        echo "ok $(( $(date +%s) - t ))" >"$run/$1.res"
+        echo "ok    $1 ($(( $(date +%s) - t )) s)"
+    else
+        echo "FAIL $(( $(date +%s) - t ))" >"$run/$1.res"
+        echo "FAIL  $1 ($(( $(date +%s) - t )) s): $(grep -m1 '^FAIL' "$log" || tail -n1 "$log")"
+        echo "      log: $log"
+    fi
+}
+
+for lane in $lanes; do
+    ( for st in $(echo "$lane" | tr , ' '); do step "$st"; done ) &
+done
+wait
+
+# Retries: alone, after every lane is done (latency is timing-sensitive).
+for st in $order; do
+    has "$retry" "${st%%:*}" || continue
+    read -r r _ <"$run/$st.res"
+    [ "$r" = FAIL ] || continue
+    mv "$run/$st.log" "$run/$st.first.log"
+    echo "note  $st red: one retry alone, after the lanes"
+    step "$st"
+    read -r r s <"$run/$st.res"
+    [ "$r" = ok ] && echo "retry $s" >"$run/$st.res"
+done
+
+total=$(( $(date +%s) - t0 ))
 red=""
 skipped=""
-for n in $names; do
-    s=$here/zanagsu/e2e-$n.sh
-    if [ ! -f "$s" ]; then
-        case " $optional " in
-        *" $n "*) echo "SKIP  $n: no zanagsu/e2e-$n.sh in this tree (comes with its branch)"; skipped="$skipped $n" ;;
-        *) echo "FAIL: no $s"; red="$red $n" ;;
-        esac
-        continue
-    fi
-    t=$(date +%s)
-    if sh "$s" >"$logs/gate-$n.log" 2>&1; then
-        echo "ok    $n ($(( $(date +%s) - t )) s)"
-    else
-        echo "FAIL  $n ($(( $(date +%s) - t )) s): $(grep -m1 '^FAIL' "$logs/gate-$n.log" || tail -n1 "$logs/gate-$n.log")"
-        echo "      log: $logs/gate-$n.log"
-        red="$red $n"
-    fi
+cols=""
+echo "---- gate ${sha%${sha#????????}}: build $build_s s, total $total s (logs: $run)"
+for st in $order; do
+    read -r r s <"$run/$st.res"
+    case $r in
+    ok) txt="ok" ;;
+    retry) txt="ok (reintento a solas)" ;;
+    skip) txt="SKIP"; skipped="$skipped $st" ;;
+    *) txt="FAIL"; red="$red $st" ;;
+    esac
+    printf '%-14s %-24s %s s\n' "$st" "$txt" "$s"
+    cols="$cols $st=$r:$s"
 done
-[ -z "$red" ] || { echo "gate: RED ($red ) — do not merge into zanagsu nor swap the live desktop"; exit 1; }
+result=green
+[ -n "$red" ] && result=red
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "${sha%${sha#????????}}" \
+    "$( [ "${GATE_HERE:-}" = 1 ] && echo here || echo fixed )" "${GATE_JOBS:-lanes}" \
+    "$build_s" "$total" "$result" "${cols# }" >>"$state/times.tsv"
+[ -z "$red" ] || red_exit "$red"
 if [ -n "$skipped" ]; then echo "gate: green, SKIPPED:$skipped"; else echo "gate: green"; fi

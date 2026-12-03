@@ -542,8 +542,12 @@ startup-tab hooks (a split with no focused pane too).
 Many branches land in `zanagsu` the same day, and git merges two fixes that
 don't touch the same lines without a word even when one undoes the other.
 So, before merging a branch into `zanagsu` or swapping it into the live
-desktop: build `target/dist` from the merged tree and run
-`sh zanagsu/gate.sh` (every app e2e, ~4-5 min, outside the sandbox). Red:
+desktop: commit the merged tree and run `sh zanagsu/gate.sh` from it (every
+app e2e, outside the sandbox). It tests the committed HEAD in its own fixed
+checkout (`~/Dev/gentle-shell-gpui-gate`, fast incremental `release` build,
+e2e in parallel lanes; `GATE_HERE=1` builds and runs in the calling tree,
+`GATE_JOBS=1` in series; logs in `$TMPDIR/gate-last/`, times in
+`~/.local/state/zanagsu-gate/times.tsv`). Red:
 no merge and no swap; fix it or revert. A fix for a bug the user saw adds its
 case to the e2e of that area (`zanagsu/e2e-*.sh`), so the gate keeps it
 fixed from then on.
@@ -569,7 +573,7 @@ fixed from then on.
 aborts the rebase; on a failed build it puts the branch back; it always returns to the branch it started on and builds with `--locked`; either way the
 previous binary stays and `notify-send` says what broke. It never pushes.
 Before installing, it runs `zanagsu/gate.sh` on the new build (outside the
-sandbox, ~5 min): red puts the branch back, rebuilds the previous
+sandbox): red puts the branch back, rebuilds the previous
 `target/dist` and installs nothing. `UPDATE_SKIP_GATE=1` installs without
 the gate (when the gate itself is what broke) and says so in a notification.
 The bridge is built before the gate and the install, so app and bridge land
