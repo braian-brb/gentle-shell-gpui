@@ -133,6 +133,62 @@ fn report(msg: &str, alert: bool) {
     }
 }
 
+/// zanagsu: the agent tabs of the mounted builds, each saying whether a turn
+/// runs there (`None` once its view is gone). `session/mod.rs` registers them
+/// under `HOT_BUSY`; same type on both sides (gpui is stable).
+type HotBusy = std::rc::Rc<std::cell::RefCell<Vec<Box<dyn Fn(&App) -> Option<bool>>>>>;
+const HOT_BUSY: &str = "hot-busy-agents";
+
+/// zanagsu: agent turns running in this desktop (Pi, Alt+A; follow tabs run
+/// in zterm and don't count), which a relaunch (exec) would cut.
+fn busy_agents(cx: &App) -> usize {
+    let Some(list) = hot_deps::gentle_keep::ui_thread::get::<HotBusy>(HOT_BUSY) else {
+        return 0;
+    };
+    let mut turns = 0;
+    list.borrow_mut().retain(|running| match running(cx) {
+        Some(on) => {
+            turns += usize::from(on);
+            true
+        }
+        None => false,
+    });
+    turns
+}
+
+/// zanagsu: the terminals of this desktop running a command: their shell is a
+/// child of this process leading its session on a tty whose foreground group
+/// is another one (`cargo build` under fish). A relaunch (exec) closes their
+/// pty and the command gets SIGHUP. Named by the foreground command.
+fn busy_terminals() -> Vec<String> {
+    let me = std::process::id().to_string();
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let pid = entry.file_name().to_string_lossy().into_owned();
+        if !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // After the command's name: state ppid pgrp session tty_nr tpgid.
+        let f: Vec<&str> = stat.rsplit_once(')').map_or("", |(_, r)| r).split_whitespace().collect();
+        if f.len() < 6 || f[1] != me || f[3] != pid || f[4] == "0" || f[5] == f[2] || f[5] == "-1" {
+            continue;
+        }
+        let cmd = std::fs::read_to_string(format!("/proc/{}/comm", f[5])).unwrap_or_default();
+        out.push(format!("a terminal runs {}", cmd.trim()));
+    }
+    out
+}
+
+/// zanagsu: how long a relaunch waits for the terminals and turns to end
+/// (`GS_RELOAD_CAP_SECS`, as the normal app's live reload; 10 min).
+fn relaunch_cap() -> Duration {
+    let secs = std::env::var("GS_RELOAD_CAP_SECS").ok().and_then(|v| v.parse().ok());
+    Duration::from_secs(secs.unwrap_or(600))
+}
+
 /// zanagsu: `exe_base_id` off the UI thread (it starts the base binary,
 /// which loads the 148 MB libhot_deps.so).
 async fn base_on_disk(cx: &mut AsyncApp, exe: &Path) -> Option<String> {
@@ -456,6 +512,42 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                 };
                 if !ready {
                     continue;
+                }
+                // zanagsu: the exec ends every process of this one: the
+                // terminals' shells (pty closed) and the agents' backends.
+                // It waits until nothing runs, up to the cap, and says so;
+                // it cut a build in a terminal or a Pi turn without a word.
+                let since = Instant::now();
+                let mut told = false;
+                loop {
+                    let agents = handle.update(cx, |_, _, cx| busy_agents(cx)).unwrap_or(0);
+                    let mut busy = cx.background_executor().spawn(async { busy_terminals() }).await;
+                    if agents > 0 {
+                        busy.push(format!("{agents} agent turn(s) running"));
+                    }
+                    if busy.is_empty() {
+                        if told {
+                            report("nothing runs here any more: relaunching", false);
+                        }
+                        break;
+                    }
+                    let cap = relaunch_cap();
+                    if since.elapsed() >= cap {
+                        report(&format!("relaunching anyway after {} s: {}", cap.as_secs(), busy.join(", ")), true);
+                        break;
+                    }
+                    if !told {
+                        told = true;
+                        report(
+                            &format!(
+                                "relaunch pending (new base) until nothing runs here, at most {} min: {}",
+                                cap.as_secs() / 60,
+                                busy.join(", ")
+                            ),
+                            true,
+                        );
+                    }
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
                 }
                 let _ = handle.update(cx, |_, _, cx| {
                     if let Some(unmount) = current.unmount {

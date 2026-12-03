@@ -387,6 +387,7 @@ impl SessionView {
         .detach();
         let weak = cx.entity().downgrade();
         crate::features::diagnostics::watch_tab(weak.clone());
+        register_hot_busy(weak.clone());
         let subscriptions = vec![
             cx.subscribe_in(
                 &composer,
@@ -1171,6 +1172,29 @@ pub(super) type KeptAgent = (std::sync::Arc<pi_rpc::PiProcess>, async_channel::R
 /// zanagsu: the parking key of the agent on conversation `path`.
 pub(crate) fn keep_key(path: &std::path::Path) -> String {
     format!("agent:{}", path.display())
+}
+
+/// zanagsu: the hot base's list of agent tabs (`bin-hot-app-base.rs`,
+/// `HotBusy`, same type there): before a relaunch for a new base, whose exec
+/// ends this tab's backend, it waits for their turns. A follow tab doesn't
+/// count: its agent runs in zterm. `None` once the view is gone.
+type HotBusy = std::rc::Rc<std::cell::RefCell<Vec<Box<dyn Fn(&App) -> Option<bool>>>>>;
+const HOT_BUSY: &str = "hot-busy-agents";
+
+fn register_hot_busy(view: WeakEntity<SessionView>) {
+    if !cfg!(feature = "hot") {
+        return;
+    }
+    let list = gentle_keep::ui_thread::get::<HotBusy>(HOT_BUSY).unwrap_or_else(|| {
+        let list = HotBusy::default();
+        gentle_keep::ui_thread::set(HOT_BUSY, list.clone());
+        list
+    });
+    list.borrow_mut().push(Box::new(move |cx| {
+        let view = view.upgrade()?;
+        let view = view.read(cx);
+        Some(view.is_running() && view.follow.is_none())
+    }));
 }
 
 impl Drop for SessionView {
