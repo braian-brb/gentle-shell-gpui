@@ -230,6 +230,12 @@ while read -r m t; do sample "$tmp/2.ms" "$m" "$t"; done <"$D/times"
 rpc '{"id":"g2","type":"get_messages"}'
 wait_seen '"command":"get_messages"'
 grep '"command":"get_messages"' "$D/out.ts" | grep -q 'R001Z' || fail "2: get_messages answered the conversation of when the tab opened"
+# #61: the same file rewritten shorter is another conversation, not the old
+# chat read again as new messages.
+before=$(grep -c . "$D/out.ts")
+keep=$J; J=$D/short.jsonl; : >"$J"; a_text m900 "SHRUNK-Z otra conversación"; mv "$J" "$keep"; J=$keep
+wait_seen SHRUNK-Z
+tail -n +$((before + 1)) "$D/out.ts" | grep -q '"session_replaced"' || fail "2: a transcript rewritten shorter was not taken as another conversation"
 stop_bridge
 echo "2. .jsonl -> event: $(stats "$tmp/2.ms")"
 [ $missing = 0 ] || fail "2: $missing records never reached the desktop"

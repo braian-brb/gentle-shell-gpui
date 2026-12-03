@@ -1001,6 +1001,12 @@ impl Follow {
         if self.transcript.as_deref() == Some(path.as_path()) {
             return Ok(());
         }
+        self.open_transcript(path, out)
+    }
+
+    /// zanagsu: read `path` from its start as the tab's conversation; one
+    /// open before is closed and replaced in the app (`session_replaced`).
+    fn open_transcript(&mut self, path: PathBuf, out: &mut impl Write) -> Result<()> {
         let switched = self.transcript.is_some();
         if switched {
             // The open message closes; the turn itself stays as the pane says
@@ -1065,6 +1071,14 @@ impl Follow {
     /// two pieces waits for its end. The subagent transcripts beside it are
     /// read the same way.
     fn tail(&mut self, out: &mut impl Write) -> Result<()> {
+        // zanagsu: the same file rewritten shorter is another conversation
+        // too: read from its start it repeated the whole chat as new
+        // messages under the old one.
+        if let Some(path) = self.transcript.clone()
+            && self.transcript_tail.shrunk(&path)
+        {
+            self.open_transcript(path, out)?;
+        }
         // The history first, once: the subagents' metadata, then what the
         // session said of its jobs and tasks before the tab opened. None of it
         // is chat (that came from `get_messages`); only the lists move.
@@ -2213,6 +2227,11 @@ impl Tail {
             .filter(|line| !line.trim().is_empty())
             .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
             .collect())
+    }
+
+    /// zanagsu: the file is shorter than what was read of it (rewritten).
+    pub(crate) fn shrunk(&self, path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|meta| meta.len() < self.offset)
     }
 
     /// What is in the file now is history: reading starts at its end.
