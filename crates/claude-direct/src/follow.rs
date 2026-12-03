@@ -3178,10 +3178,22 @@ fn live_item(screen: &str) -> Option<(String, String)> {
     // a `› Message from @agent (ctrl+o to expand)` row higher up is part of
     // the transcript, and taking it as the box made the answer above it, a
     // turn old, the new turn's live text.
+    // (The box's own rows, its rule and the `› ` under it, count from the
+    // top one: an indented answer read up to the `› ` took the rule as text
+    // and gave no item, so a scrolled answer froze.)
+    let boxed = || {
+        let mut end = lines.iter().rposition(|line| rule(line))?;
+        while let Some(above) = (0..end).rev().find(|&at| !lines[at].trim().is_empty())
+            && rule(lines[above])
+        {
+            end = above;
+        }
+        Some(end)
+    };
     let end = lines
         .iter()
         .position(|line| spinner(line))
-        .or_else(|| lines.iter().rposition(|line| rule(line)))?;
+        .or_else(boxed)?;
     // zanagsu: a message sent mid-turn waits under the answer as its own
     // block (`▎ the message`, `▎ ✿ queued`, `⎿  Queued · …`): it is not the
     // item, and reading it as one left the answer without live text (frozen
@@ -3416,6 +3428,11 @@ mod tests {
             "✻ Elucidating… (4s · ↓ 36 tokens · thinking with high effort)",
         );
         assert_eq!(live_item(&scr), None);
+        // Scrolled (no `●`, no spinner) above the rule and a `› ` box: the
+        // box counts from its rule, the indented rows are the answer.
+        let scr = " ✿ work  ~/w  rail\n\n  L-13: trece\n  L-14: catorce\n\n─ ✿ working ────\n\n› \n";
+        let (_, text) = live_item(scr).unwrap();
+        assert_eq!(text, "L-13: trece\nL-14: catorce");
         // A message sent mid-answer waits under it: the answer is the item.
         let (_, text) = live_item(&screen("queued-mid-answer.txt")).unwrap();
         assert!(text.ends_with("L28-12: El soporte técnico resp"), "{text}");
