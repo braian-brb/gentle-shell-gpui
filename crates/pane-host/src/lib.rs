@@ -195,11 +195,11 @@ const HINTS: &[&str] = &[
     "for shortcuts",
     "Update installed",
     "Transcript saving is off",
-    // Over the prompt line while a draft of several lines is open.
-    "to edit in ",
-    // The permission mode line (`⏵⏵ accept edits on`) of the default footer.
-    "⏵",
 ];
+/// zanagsu: hints only over the prompt line (`ctrl+g to edit in Nvim`, while
+/// a draft of several lines is open). Kept apart from [`HINTS`]: those also
+/// end the draft below the prompt, and a draft may well say "to edit in".
+const HINTS_ABOVE: &[&str] = &["to edit in "];
 /// The two columns a box's wrapped and continued rows keep as padding.
 const BOX_PAD: &str = "  ";
 
@@ -231,7 +231,7 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // Ctrl+U) between the rule and the prompt line too: box, not text.
     // Without skipping it the box read as absent after every clear, and the
     // desktop's draft stopped following it both ways.
-    if above > 0 && HINTS.iter().any(|hint| lines[above].contains(hint)) {
+    if above > 0 && HINTS.iter().chain(HINTS_ABOVE).any(|hint| lines[above].contains(hint)) {
         above -= 1;
     }
     // zanagsu: paste-thumbs closes thumbnails it cut short with a `↓ 2 more`
@@ -298,7 +298,11 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
         !is_rule(line)
             && line
                 .strip_prefix(BOX_PAD)
-                .is_some_and(|row| !HINTS.iter().any(|hint| row.contains(hint)))
+                // The default footer's permission mode row (`⏵⏵ accept edits
+                // on`) keeps the padding too.
+                .is_some_and(|row| {
+                    !HINTS.iter().any(|hint| row.contains(hint)) && !row.trim_start().starts_with('⏵')
+                })
     };
     for (ix, line) in below.iter().enumerate() {
         let row = if is_draft_row(line) {
@@ -745,6 +749,12 @@ mod tests {
         assert_eq!(
             draft_from_screen(&hinted).as_deref(),
             Some("uno\ndos\n  tres indentado\n\ncinco tras blanco")
+        );
+        // A draft that says it does not end there.
+        let said = MULTILINE_OPEN.replacen("  dos\n", "  dos, how to edit in vim\n", 1);
+        assert_eq!(
+            draft_from_screen(&said).as_deref(),
+            Some("uno\ndos, how to edit in vim\n  tres indentado\n\ncinco tras blanco")
         );
     }
 

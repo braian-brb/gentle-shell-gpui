@@ -948,7 +948,15 @@ impl Follow {
         }
         let switched = self.transcript.is_some();
         if switched {
-            self.close_turn(out, false)?;
+            // The open message closes; the turn itself stays as the pane says
+            // (a compaction mid-turn goes on working), and so does `busy`.
+            self.closing = None;
+            let events = self.stream.close();
+            self.emit(&events, out)?;
+            withdraw_ask(&mut self.ask, out)?;
+            self.last_ask = None;
+            self.question = None;
+            self.answered_question = None;
             self.settled_head = None;
             self.live_acc.clear();
             self.live_acc_head = None;
@@ -2995,9 +3003,9 @@ mod tests {
     }
 
     /// zanagsu: the pane moves to another transcript (`/clear`, a resume)
-    /// mid-turn: the turn closes and the app gets the new conversation.
+    /// mid-turn: the open message closes and the app gets the new conversation.
     #[test]
-    fn another_transcript_closes_the_turn_and_replaces_the_chat() {
+    fn another_transcript_replaces_the_chat() {
         let first = copy("follow-switch-a.jsonl");
         let second = copy("follow-switch-b.jsonl");
         let (mut follow, _) = follow(FakeHost::watch(&first));
@@ -3009,11 +3017,12 @@ mod tests {
             .follow_transcript(Some(second.display().to_string()), None, &mut out)
             .unwrap();
         let events = events_from(&out);
-        assert_eq!(of_type(&events, "agent_settled").len(), 1, "{events:?}");
+        // The turn goes on as the pane says (a compaction mid-turn works on).
+        assert!(of_type(&events, "agent_settled").is_empty(), "{events:?}");
         let replaced = of_type(&events, "session_replaced");
         assert_eq!(replaced.len(), 1, "{events:?}");
         assert_eq!(replaced[0]["messages"], json!(follow.messages));
-        assert!(!follow.busy && follow.closing.is_none() && follow.live_acc.is_empty());
+        assert!(follow.busy && follow.closing.is_none() && follow.live_acc.is_empty());
         // The same transcript named again is no switch.
         let mut out = Vec::new();
         follow
