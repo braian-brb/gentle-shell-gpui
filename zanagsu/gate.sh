@@ -302,8 +302,9 @@ for st in $order; do
     *) txt="FAIL"; red="$red $st" ;;
     esac
     printf '%-14s %-24s %s s\n' "$st" "$txt" "$s"
-    # The e2e's notes (a warm-up that took retries, ...) under its row.
-    grep -a '^note:' "$run/$st.log" 2>/dev/null | sed 's/^/               /'
+    # The e2e's notes (a warm-up that took retries, ...) under its row; not
+    # rustc's panic hint (a CLI's broken pipe in hot-daily prints one).
+    grep -a '^note:' "$run/$st.log" 2>/dev/null | grep -v 'RUST_BACKTRACE' | sed 's/^/               /'
     cols="$cols $st=$r:$s"
 done
 result=green
