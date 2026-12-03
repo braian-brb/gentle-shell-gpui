@@ -479,9 +479,29 @@ case_queue_keeps_prompt() {
     out_expect 'map(select(.type == "queue_update")) | last | .steering == ["ESPERA59"]' "the waiting prompt left the queue label"
 }
 
+# #63/#64: the tab opens right after a steer: the answer before it is the
+# history's, not a live item to draw again.
+case_open_after_steer() {
+    u_prompt "hola"; a_text m1 "RESPA63 la respuesta de antes"
+    rec '{"type":"attachment","attachment":{"type":"queued_command","prompt":"STEER63 y ahora esto","commandMode":"prompt"}}'
+    cmd STATE working "$J"
+    screen 1 <<'T'
+❯ hola
+
+▎ ❁ Working… 3s
+● RESPA63 la respuesta de antes
+T
+    sleep 0.4
+    start_bridge
+    sleep 1.2
+    finish 0.5 RESPA63
+    grep -q 'text_end .*RESPA63' "$D/trace.log" && bad "the answer before the steer was drawn live again"
+    return 0
+}
+
 all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
  stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
- record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt"
+ record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi

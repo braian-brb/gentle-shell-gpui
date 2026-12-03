@@ -386,8 +386,18 @@ impl Follow {
             // seconds late) is live.
             if let Some(screen) = self.host.screen(self.pane) {
                 let item = live_item(&screen);
+                // zanagsu: a message sent mid-turn (a steer, filed as a
+                // `queued_command`) is a user message of the history but not
+                // the turn's prompt: the answer before it is this turn's too.
+                let steers: Vec<String> = self
+                    .history
+                    .iter()
+                    .flatten()
+                    .filter_map(resume::queued_command)
+                    .map(|prompt| queued_text(&prompt))
+                    .collect();
                 let streaming = item.as_ref().is_some_and(|(head, text)| {
-                    head.starts_with("● ") && !in_last_answer(&self.messages, text)
+                    head.starts_with("● ") && !in_last_answer(&self.messages, text, &steers)
                 });
                 if !streaming {
                     self.settled_head = item.map(|(head, _)| head);
@@ -2957,12 +2967,15 @@ fn same_answer(screen: &str, record: &str) -> bool {
 }
 
 /// zanagsu: whether `text` (the pane's live item) is one of the texts of the
-/// history's last answer, the assistant messages after the last prompt.
-fn in_last_answer(messages: &[Value], text: &str) -> bool {
+/// history's last answer, the assistant messages after the last prompt
+/// (`steers`, the messages sent mid-turn, are not one).
+fn in_last_answer(messages: &[Value], text: &str, steers: &[String]) -> bool {
     messages
         .iter()
         .rev()
-        .take_while(|message| message["role"] != "user")
+        .take_while(|message| {
+            message["role"] != "user" || steers.contains(&text_of(&message["content"]))
+        })
         .filter(|message| message["role"] == "assistant")
         .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
         .filter(|block| block["type"] == "text")
