@@ -60,12 +60,13 @@ EOT
 ln -s "$BRIDGE" "$tmp/bin/gsg-claude-direct"
 export PATH="$tmp/bin:$PATH"
 w1=$(cd "$tmp/w1" && pwd -P)
+proj="$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
 
 pids=""
 cleanup() {
     "$ZTERM" --kill-session "$S" >/dev/null 2>&1 || true
     for p in $pids; do kill "$p" 2>/dev/null || true; done
-    rm -rf "$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
+    rm -rf "$proj"
     if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
@@ -122,10 +123,25 @@ settled_after() {
     early=$(since | sed -n "1,${last}p" | grep -ac ' agent_settled ' || true)
     [ "$early" = 0 ] || fail "$2: the turn ended (agent_settled) before its last answer's message_end"
 }
-# record_in SECS NEEDLE: the real record (message_end with NEEDLE, 6-11 s after
-# the pane) is in the trace since $from; then a short margin where nothing
-# more may come.
-record_in() { wait_for "$1" sh -c "sed -n \"$from,\\\$p\" \"$tmp/trace.log\" | grep -aq \" message_end .*$2\"" || return 1; sleep 2; }
+# recorded NEEDLE: Claude Code wrote an answer with NEEDLE to its transcript
+# (the .jsonl the bridge tails; the prompts also hold the needles, so only
+# assistant text counts).
+recorded() {
+    cat "$proj"/*.jsonl 2>/dev/null | jq -r 'select(.type == "assistant") | .message.content
+        | if type == "array" then .[] | select(.type == "text") | .text else tostring end' 2>/dev/null |
+        grep -aqF -- "$1"
+}
+# record_in SECS NEEDLE: the real record (6-11 s after the pane) is written in
+# Claude Code's transcript and the bridge ended a message with NEEDLE since
+# $from; then a margin where nothing more may come. Waiting for the trace's
+# FIRST message_end with NEEDLE was not enough: with the answer ended twice
+# (the live block closed "kept" ~1 s after the pane, then its record ended it
+# again) the first one is the kept one, and the count ran before the second.
+record_in() {
+    wait_for "$1" recorded "$2" || return 1
+    wait_for 10 sh -c "sed -n \"$from,\\\$p\" \"$tmp/trace.log\" | grep -aq \" message_end .*$2\"" || return 1
+    sleep 3
+}
 from=1
 
 if run 1; then
