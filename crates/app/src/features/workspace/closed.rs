@@ -58,18 +58,21 @@ impl Closed {
 impl Workspace {
     /// Remember that `closing` (all of tab `index`'s panes, or some) are
     /// about to close. Panes that can't be described again aren't kept.
+    /// zanagsu (#89): says whether it kept something, so the notice that
+    /// follows names this close and not an older one (a follow pane has no
+    /// saved form: closing it keeps nothing).
     pub(super) fn remember_close(
         &mut self,
         space: usize,
         index: usize,
         closing: &[PaneId],
         cx: &App,
-    ) {
+    ) -> bool {
         let Some(tab) = self.spaces.get(space).and_then(|s| s.tabs.get(index)) else {
-            return;
+            return false;
         };
         let Some(tree) = tab.built_tree() else {
-            return;
+            return false;
         };
         let layout = tree.filter_map(&mut |id: &PaneId| {
             if closing.contains(id) {
@@ -78,9 +81,9 @@ impl Workspace {
                 Some(Slot::Open(*id))
             }
         });
-        let Some(layout) = layout else { return };
+        let Some(layout) = layout else { return false };
         if !layout.leaves().iter().any(|s| matches!(s, Slot::Closed(_))) {
-            return;
+            return false;
         }
         let title = match closing {
             [one] => self.pane_title(*one),
@@ -98,10 +101,16 @@ impl Workspace {
             self.closed.remove(0);
         }
         self.closed.push(closed);
+        true
     }
 
-    /// The window just closed something: say so, with a way back.
-    pub(super) fn announce_close(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The window just closed something: say so, with a way back. Not when
+    /// the close kept nothing (`stacked` false): the way back would reopen an
+    /// older close.
+    pub(super) fn announce_close(&self, stacked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !stacked {
+            return;
+        }
         let Some(closed) = self.closed.last() else {
             return;
         };
