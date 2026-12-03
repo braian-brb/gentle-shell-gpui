@@ -2351,7 +2351,13 @@ impl Stream {
         let mut events = Vec::new();
         // zanagsu: a live block is replaced by this record's first block,
         // landing at its index; a message the live block opened is this one.
-        let live = self.live.take();
+        // zanagsu: a record with no text nor tool call (its thinking, written
+        // first) is not the live text's: the live block stays, after it.
+        let carries = carries_item(record);
+        let live = match carries {
+            true => self.live.take(),
+            false => None,
+        };
         if self.open && self.id.is_none() && self.live_opened {
             self.id = Some(id.to_string());
             self.usage = usage(&message["usage"]);
@@ -2454,6 +2460,17 @@ impl Stream {
             && self.index <= index
         {
             events.push(self.update(index, "text_end", json!({"content": ""})));
+        }
+        // zanagsu: the thinking took the live block's index: the live text
+        // moves to the next one (taking it as thinking blanked the answer
+        // until its record, or for good when the turn was cut there).
+        if let Some((index, text)) = self.live.clone()
+            && index < self.index
+        {
+            let index = self.index;
+            events.push(self.update(index, "text_start", json!({})));
+            events.push(self.update(index, "text_end", json!({"content": text})));
+            self.live = Some((index, text));
         }
         // zanagsu: a record is whole, so its text is final, but the app shows
         // a message's text only once it ends. The record after it (the next
