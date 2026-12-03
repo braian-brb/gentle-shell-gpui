@@ -41,7 +41,11 @@ const PUSH_GRACE: Duration = Duration::from_millis(250);
 /// The step the window applies what the threads reported at.
 const TICK: Duration = Duration::from_millis(30);
 /// The longest the prompts held for a push wait on it once the share stops.
-const HELD_WAIT: Duration = Duration::from_secs(1);
+/// zanagsu: only a hung zterm reaches it. At 1 s a slow push (two rounds of
+/// clearing, a loaded machine) was still typing when the bridge pressed
+/// Enter, and the box got the prompt back; a push that lands, or a push
+/// thread that is gone, ends the wait at once.
+const HELD_WAIT: Duration = Duration::from_secs(10);
 /// How many times the push thread looks at a box that is not what this side
 /// last saw before it takes it as somebody else's: Claude Code draws a push a
 /// few ms after it lands, so a box read right then still shows the one before.
@@ -49,11 +53,25 @@ const SETTLE_READS: u32 = 6;
 const SETTLE_STEP: Duration = Duration::from_millis(25);
 /// How many of the boxes this side knew it remembers ([`DraftShare::knew`]).
 const SEEN: usize = 16;
+/// zanagsu: how long the prompt just sent still hides the box once the tab
+/// is idle: a box showing it later is Claude Code giving it back (the turn
+/// was stopped before it answered), a draft again. While the prompt is in
+/// flight it hides the box up to [`SENT_HOLD`].
+const SENT_GRACE: Duration = Duration::from_millis(1500);
+const SENT_HOLD: Duration = Duration::from_secs(30);
+/// zanagsu: how many reads in a row must find the box empty before the
+/// bridge counts as done with it (it empties the box before typing a prompt
+/// that is not there, and a read may fall right in between).
+const SENT_EMPTY_READS: u32 = 2;
 
 /// The box and a text as one draft: the box is read off the screen, where a
 /// trailing space does not show, so it never counts as a difference.
+/// zanagsu: nor does the kind of break between two words: a line the person
+/// broke near the box's edge reads as a wrapped one (a space), and the
+/// composer lost its line break to that read (or every push found the box
+/// "changed" and gave up). The same words in the same order are one draft.
 fn same(a: &str, b: &str) -> bool {
-    a.trim_end() == b.trim_end()
+    a.trim_end() == b.trim_end() || a.split_whitespace().eq(b.split_whitespace())
 }
 /// A box showing a long paste shows this, not the text it holds.
 const PASTE_TOKEN: &str = "[Pasted text #";
@@ -118,6 +136,17 @@ pub(in crate::features::session) struct DraftShare {
     /// the box is the box before the bridge pressed Enter, not a draft to
     /// bring back.
     sent: Vec<String>,
+    /// zanagsu: when `sent` was last filled, and how many reads in a row
+    /// found the box empty since.
+    sent_at: Option<Instant>,
+    sent_empty_reads: u32,
+    /// zanagsu: `sent` and when, kept for the pane when the share stops: a
+    /// tab hidden and shown again before the bridge pressed Enter read the
+    /// prompt in the box as a draft and put it back in the composer (sent
+    /// twice with another Enter).
+    kept_sent: Option<(u64, Vec<String>, Option<Instant>)>,
+    /// zanagsu: the box as the newest read found it, whoever owns the draft.
+    last_read: Option<String>,
     /// The prompts sent while a push was on its way, in order: they go when
     /// the push lands, so the bridge never types into a box the push is still
     /// filling, or when the share stops (never dropped with it).
@@ -151,6 +180,53 @@ impl DraftShare {
             self.seen.push_back(text.clone());
         }
         self.known = Some(text);
+    }
+
+    /// zanagsu: the prompts held for a push, taken out (a reload parks them
+    /// and the new build sends them, [`SessionView::send_held`]).
+    pub(in crate::features::session) fn take_held(&mut self) -> Vec<(String, Vec<Attachment>)> {
+        std::mem::take(&mut self.held)
+    }
+
+    /// zanagsu: the share stops: `sent` stays with the pane it went to.
+    fn reset(&mut self, task: Option<Task<()>>) {
+        let kept = match self.pane {
+            Some(pane) if !self.sent.is_empty() => {
+                Some((pane, std::mem::take(&mut self.sent), self.sent_at))
+            }
+            _ => self.kept_sent.take(),
+        };
+        *self = DraftShare {
+            task,
+            kept_sent: kept,
+            ..DraftShare::default()
+        };
+    }
+
+    /// zanagsu: whether the prompt just sent still hides the box, after the
+    /// read `draft`: until the bridge is done with the box (it reads empty a
+    /// few times in a row) or the tab went idle without it (Claude Code
+    /// gave the prompt back to its box: a draft again). Pushes wait for it
+    /// meanwhile: one typed into the box while the bridge empties and types
+    /// it mixed the two, or was wiped.
+    fn sent_settles(&mut self, draft: Option<&str>, busy: bool) {
+        if self.sent.is_empty() {
+            return;
+        }
+        match draft {
+            Some(text) if text.trim().is_empty() => self.sent_empty_reads += 1,
+            Some(_) => self.sent_empty_reads = 0,
+            None => {}
+        }
+        let age = self.sent_at.map_or(SENT_HOLD, |at| at.elapsed());
+        if self.sent_empty_reads >= SENT_EMPTY_READS
+            || age >= SENT_HOLD
+            || (!busy && age >= SENT_GRACE)
+        {
+            self.sent.clear();
+            self.sent_at = None;
+            self.sent_empty_reads = 0;
+        }
     }
 
     /// Whether a box showing `text` is one this side knew (or one Claude Code
@@ -203,6 +279,12 @@ impl SessionView {
         self.draft.rx = Some(rx);
         self.draft.pushes = Some(pushes);
         self.draft.pane = Some(pane);
+        if let Some((kept, sent, at)) = self.draft.kept_sent.take()
+            && kept == pane
+        {
+            self.draft.sent = sent;
+            self.draft.sent_at = at;
+        }
         self.draft.epoch = Arc::new(AtomicU64::new(0));
         let epoch = self.draft.epoch.clone();
         // The reads.
@@ -284,7 +366,7 @@ impl SessionView {
     /// the threads go with it.
     fn draft_stop(&mut self, cx: &mut Context<Self>) {
         self.draft_release(cx);
-        self.draft = DraftShare::default();
+        self.draft.reset(None);
         self.box_images.clear();
     }
 
@@ -293,10 +375,8 @@ impl SessionView {
     /// the loop instead and only the task handle stays.
     fn draft_end(&mut self, cx: &mut Context<Self>) {
         self.draft_release(cx);
-        self.draft = DraftShare {
-            task: self.draft.task.take(),
-            ..DraftShare::default()
-        };
+        let task = self.draft.task.take();
+        self.draft.reset(task);
         self.box_images.clear();
     }
 
@@ -328,7 +408,7 @@ impl SessionView {
     }
 
     /// Send the prompts that were held, in order.
-    fn send_held(&mut self, held: Vec<(String, Vec<Attachment>)>, cx: &mut Context<Self>) {
+    pub(in crate::features::session) fn send_held(&mut self, held: Vec<(String, Vec<Attachment>)>, cx: &mut Context<Self>) {
         for (message, images) in held {
             // A held `!cmd`: no images, and Claude Code takes a leading `!` as
             // its bash mode however it was typed.
@@ -434,12 +514,18 @@ impl SessionView {
             .filter(|(_, seen, _)| *seen >= epoch)
             .next_back()
         {
+            let busy = self.busy();
+            self.draft.sent_settles(draft.as_deref(), busy);
+            self.draft.last_read = draft.clone();
             self.draft_box_images(draft.is_some(), images, window, cx);
             self.draft_apply(draft, window, cx);
         }
         self.draft_push(cx);
         if !open {
-            // The push thread is gone: a held prompt still goes.
+            // The push thread is gone: a held prompt still goes, at once —
+            // no push of it can land any more (zanagsu: it waited the whole
+            // HELD_WAIT for one).
+            self.draft.pushing = false;
             self.draft_end(cx);
         }
         open
@@ -463,11 +549,13 @@ impl SessionView {
         let Some(text) = draft else {
             return;
         };
-        if !self.draft.sent.is_empty() {
-            if shows_sent(&self.draft.sent, &text) {
-                return;
-            }
-            self.draft.sent.clear();
+        if shows_sent(&self.draft.sent, &text) {
+            return;
+        }
+        // zanagsu: a paste token while a prompt just went is the bridge
+        // pasting it (a prompt of several lines): not a draft.
+        if !self.draft.sent.is_empty() && text.contains(PASTE_TOKEN) {
+            return;
         }
         if self
             .draft
@@ -505,8 +593,13 @@ impl SessionView {
                 .is_some_and(|known| same(known, &composer))
             || (self.draft.known.is_none() && !text.is_empty());
         self.draft.know(text.clone());
-        // A box holding a long paste shows its token, not its text.
-        if untouched && !same(&composer, &text) && !text.contains(PASTE_TOKEN) {
+        // zanagsu: a box holding a long paste shows its token, and the
+        // composer shows that token as text, as the box does: kept out, the
+        // next push typed the composer over the box with Ctrl+U and the paste
+        // written in zterm was gone. Sent as is, the bridge finds the box
+        // holding the prompt and only presses Enter: the paste goes whole.
+        if untouched && !same(&composer, &text) {
+            self.draft_replaces(&composer, &text, cx);
             self.set_composer(&text, window, cx);
         }
     }
@@ -523,7 +616,9 @@ impl SessionView {
         };
         // The box still shows the prompt just sent (the bridge has not pressed
         // Enter yet): that is no draft to take. The push is tried again later.
-        if shows_sent(&self.draft.sent, &text) {
+        if shows_sent(&self.draft.sent, &text)
+            || (!self.draft.sent.is_empty() && text.contains(PASTE_TOKEN))
+        {
             self.draft.typed_at = Some(Instant::now());
             return;
         }
@@ -556,12 +651,63 @@ impl SessionView {
             return;
         }
         self.draft.know(text.clone());
-        // A box showing a long paste shows its token, not its text: the
-        // composer keeps what it had rather than a token for it.
-        if text.contains(PASTE_TOKEN) {
+        // zanagsu: a long paste's token included (see `draft_apply`).
+        self.draft_replaces(&composer, &text, cx);
+        self.set_composer(&text, window, cx);
+    }
+
+    /// zanagsu: before a prompt goes from a composer holding images, pastes
+    /// or files (the draft lives only here then, and the box is not pushed
+    /// nor read into the composer): text written in the box meanwhile, in
+    /// zterm, would be emptied by the bridge with nobody seeing it. It goes
+    /// at the end of the composer instead, with a line saying so, and that
+    /// Enter sends nothing: `true` when so.
+    pub(in crate::features::session) fn draft_box_unseen(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.draft.pane.is_none() || !self.has_local_tokens() {
+            return false;
+        }
+        let Some(text) = self.draft.last_read.clone() else {
+            return false;
+        };
+        if text.trim().is_empty() || self.draft.knew(&text) || shows_sent(&self.draft.sent, &text) {
+            return false;
+        }
+        let composer = self.composer.read(cx).value().to_string();
+        if composer.contains(text.trim()) {
+            self.draft.know(text);
+            return false;
+        }
+        let joined = format!("{}\n\n{}", composer.trim_end(), text.trim());
+        let end = joined.len();
+        self.set_composer_text(joined, end, window, cx);
+        self.draft.know(text);
+        self.note(
+            "The pane's box had text written in zterm: it is now at the end of your message. Enter again to send."
+                .into(),
+            cx,
+        );
+        true
+    }
+
+    /// zanagsu: the box's `text` is about to replace the composer's own
+    /// text: that goes to the prompt history first, where ↑ brings it back,
+    /// and a line says so (setting the composer clears its undo, and what the
+    /// person wrote here was gone without a trace).
+    fn draft_replaces(&mut self, composer: &str, text: &str, cx: &mut Context<Self>) {
+        let composer = composer.trim();
+        if composer.is_empty() || same(composer, text) || self.draft.knew(composer) {
             return;
         }
-        self.set_composer(&text, window, cx);
+        self.prompt_history.record(composer);
+        self.note(
+            "What you wrote here was replaced by the draft in the pane's box: ↑ brings it back."
+                .into(),
+            cx,
+        );
     }
 
     /// Type what the person wrote here into the pane, once they stopped.
@@ -570,6 +716,11 @@ impl SessionView {
             return;
         };
         if at.elapsed() < TYPING_PAUSE || self.draft.pushing {
+            return;
+        }
+        // zanagsu: the bridge is still on the prompt just sent: the push goes
+        // once it is done with the box (`sent_settles`).
+        if !self.draft.sent.is_empty() {
             return;
         }
         self.draft.typed_at = None;
@@ -729,6 +880,12 @@ impl SessionView {
                 .chain(Some(message.to_string()))
                 .filter(|sent| !sent.trim().is_empty()),
         );
+        self.draft.sent_at = Some(Instant::now());
+        self.draft.sent_empty_reads = 0;
+        // zanagsu: the boxes known before are gone with the send: one that
+        // shows up again is Claude Code giving the prompt back, not a late
+        // draw of this side's text.
+        self.draft.seen.clear();
         self.draft.know(String::new());
     }
 
@@ -881,7 +1038,7 @@ fn find_pasted(
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftShare, box_numbers, shows_sent, takes_push};
+    use super::{DraftShare, box_numbers, same, shows_sent, takes_push};
 
     /// The person typed in the composer and somebody typed in zterm meanwhile:
     /// the box is not what this side last saw, so it wins and no push goes.
@@ -905,6 +1062,17 @@ mod tests {
         assert!(!takes_push(Some("texto"), None));
         assert!(!takes_push(None, Some("texto")));
         assert!(!takes_push(None, None));
+    }
+
+    /// A line the person broke near the box's edge reads as a wrapped one:
+    /// the same draft, not the box changed (the composer lost its break).
+    /// A space removed or added inside a word is a real change.
+    #[test]
+    fn a_break_read_as_a_wrap_is_the_same_draft() {
+        assert!(same("una línea larga\nsegunda cosa", "una línea larga segunda cosa"));
+        assert!(same("hola ", "hola"));
+        assert!(!same("hola mundo", "holamundo"));
+        assert!(!same("https://a.com/xy", "https://a.com/x y"));
     }
 
     /// A push found the box changed while the composer had the keyboard. A

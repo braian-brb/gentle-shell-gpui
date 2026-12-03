@@ -32,6 +32,20 @@
 #  12. !echo sent from the composer runs in the pane's own box (bash mode):
 #      the transcript has it and the box is back to normal (bug: "bash is not
 #      supported by a followed pane")
+#  13. a tail typed fast that is `--release` reaches the box (bug #32: zterm took
+#      it as its own option, the push failed for good; `--submit` sent a
+#      half-typed box)
+#  14. a draft of 4 lines (Shift+Enter) shows in the box as its 4 lines, and
+#      typing on adds only the end (bug #40: `[Pasted text #1 +3 lines]`,
+#      pasted again on every pause)
+#  15. a long paste that starts with `!`, sent: a prompt to the model, not a
+#      bash command (bug #34: the pane ran it in its shell)
+#  16. a long paste in zterm's box, then typed on in the composer: the paste
+#      stays (bug #31: the push typed over it with Ctrl+U)
+#  17. a prompt stopped right after it was sent: what Claude Code gives back to
+#      its box comes back to the composer (bug #65: the desktop kept hiding
+#      it as "just sent" and the next send wiped it). Skipped when the
+#      model answered before the stop.
 #
 # USES THE REAL CLAUDE ACCOUNT (haiku): cases 7 and 8 send two short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
@@ -43,7 +57,9 @@ GS=$(realpath "${GS_BIN:-$here/target/dist/gentle-shell-gpui}")
 BRIDGE=$(realpath "${BRIDGE_BIN:-$(dirname "$GS")/gsg-claude-direct}")
 ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-draft.XXXXXX")
-S=e2e-draft
+# Its own session name: another e2e-draft (another worktree) may run at the
+# same time, and the bridge is told apart by it below.
+S=e2e-draft-$$
 
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK \
     ZTERM_SESSION ZTERM_PANE ZTERM_AGENT_ID ZTERM_AGENT_PID
@@ -122,7 +138,7 @@ echo "== real claude (haiku) in pane $pane"
 z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state WAYLAND_DISPLAY=$WAYLAND_DISPLAY claude --model claude-haiku-5-5" >/dev/null
 z keys "$pane" Enter >/dev/null
 wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
-wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--follow-pane $pane( |\$)'" || fail "the desktop never followed pane $pane"
+wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane $pane( |\$)'" || fail "the desktop never followed pane $pane"
 sleep 3
 is_box "" || fail "the box is not empty at the start: '$(box)'"
 shot 0-up
@@ -277,4 +293,69 @@ grep -aq "not supported by a followed pane" "$tmp/gs.log" && fail "12: the bridg
 wtype -s 300 "otra"
 box_settles "otra" "12 mirrored after !echo"
 
-echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane)"
+n_bs=4; bs
+box_settles "" "12 erased"
+
+echo "== 13. a tail that is --release reaches the box"
+wtype -s 300 "cargo test "
+box_settles "cargo test" "13 typed"
+wtype -s 1 -k minus -k minus release
+box_settles "cargo test --release" "13 --release typed fast"
+n_bs=20; bs
+box_settles "" "13 erased"
+
+echo "== 14. a draft of 4 lines shows as its lines"
+# Pasted into the composer: wtype's Shift+Return reaches the headless window
+# as a plain key (no newline in the composer), and what is under test is the
+# push of a draft with line breaks, not the composer's key.
+printf 'linea uno\nlinea dos\nlinea tres\nlinea cuatro' | wl-copy; sleep 0.5
+wtype -s 300 -M ctrl v -m ctrl
+box_settles "linea uno linea dos linea tres linea cuatro" "14 four lines"
+z read "$pane" --visible | grep -q 'Pasted text' && fail "14: the box folded the draft into a paste token"
+wtype -s 100 " y mas"
+box_settles "linea uno linea dos linea tres linea cuatro y mas" "14 typed on"
+n_bs=60; bs
+box_settles "" "14 erased"
+
+echo "== 15. a long paste starting with ! goes as a prompt"
+printf '!echo e2e-paste-bang\nlinea 2\nlinea 3\nlinea 4\nlinea 5\nlinea 6: respondé solo ok' | wl-copy
+sleep 0.5
+wtype -s 300 -M ctrl v -m ctrl; sleep 1
+wtype -s 300 -k Return
+sent_bang() { cat "$proj"/*.jsonl 2>/dev/null | grep -q 'e2e-paste-bang'; }
+wait_for 20 sent_bang || fail "15: the paste never reached the pane's transcript"
+cat "$proj"/*.jsonl | grep -q 'bash-input>echo e2e-paste-bang' && fail "15: the pane ran the paste as a bash command"
+wait_for 60 turn_over || fail "15: the turn did not end"
+
+echo "== 16. a long paste in zterm's box survives typing in the composer"
+swaymsg -q 'workspace 2'
+z send "$pane" "$(seq 1 10 | sed 's/^/fila /')" >/dev/null
+has_token() { box | grep -q 'Pasted text'; }
+wait_for 4 has_token || fail "16: the paste did not fold in the box: '$(box)'"
+sleep 1
+swaymsg -q 'workspace 1'
+sleep 1
+wtype -s 300 " fin"
+sleep 3
+case "$(box)" in *"Pasted text"*fin) ;; *) fail "16: the paste in the box was typed over: '$(box)'" ;; esac
+z keys "$pane" ctrl+e ctrl+u ctrl+u ctrl+u ctrl+u >/dev/null
+box_settles "" "16 box emptied in zterm"
+sleep 1
+
+echo "== 17. a prompt stopped right after sending comes back to the composer"
+stopped="escribi un poema muy largo sobre el mar e2e-stop"
+wtype -s 5 "$stopped" -k Return
+sleep 0.3
+wtype -s 50 -k Escape -k Escape
+sleep 2
+if box | grep -q 'e2e-stop'; then
+    back() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -q 'e2e-stop'; }
+    wait_for 5 back || fail "17: the box holds the stopped prompt but the composer never took it: $(grep -a draft-trace "$tmp/gs.log" | tail -n2)"
+    n_bs=${#stopped}; bs
+    box_settles "" "17 erased"
+else
+    echo "17 skipped: Claude Code did not give the prompt back (it answered first)"
+    wait_for 60 turn_over || true
+fi
+
+echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt, a long paste in the box kept, a stopped prompt back in the composer)"

@@ -200,6 +200,9 @@ const HINTS: &[&str] = &[
 /// a draft of several lines is open). Kept apart from [`HINTS`]: those also
 /// end the draft below the prompt, and a draft may well say "to edit in".
 const HINTS_ABOVE: &[&str] = &["to edit in "];
+/// zanagsu: how many rows a `>` prompt line may sit above the screen's last
+/// one: the box's own rows and its footer.
+const ASCII_MARKER_ROWS: usize = 10;
 /// The two columns a box's wrapped and continued rows keep as padding.
 const BOX_PAD: &str = "  ";
 
@@ -222,6 +225,15 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     let lines: Vec<&str> = screen.lines().collect();
     // The box's prompt line is the last one on screen.
     let marker = lines.iter().rposition(|line| prompt_text(line).is_some())?;
+    // zanagsu: a `>` (older Claude Code's marker, the box's own is `›`) is
+    // also a quote in a reply or a `grep` output line: it counts only near
+    // the bottom of the screen, where the box sits. A quote under a line of
+    // dashes higher up read as the box (with the real one hidden by a
+    // dialog), and a push that found it unchanged cleared the box for it.
+    let bottom = lines.iter().rposition(|line| !is_blank(line)).unwrap_or(marker);
+    if lines[marker].starts_with('>') && bottom - marker > ASCII_MARKER_ROWS {
+        return None;
+    }
     // It sits under the box's rule (a blank line may come between the two).
     // zanagsu: a pasted file path becomes a chip with a thumbnail drawn in
     // kitty placeholder rows between the rule and the prompt line: they are
@@ -284,7 +296,7 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     };
     // The prompt line and the rows under it that belong to the box, each with
     // whether it continues the row above.
-    let mut rows: Vec<(&str, bool)> = vec![(prompt_text(lines[marker])?, false)];
+    let mut rows: Vec<(&str, Join)> = vec![(prompt_text(lines[marker])?, Join::Line)];
     let mut last = lines[marker];
     // Every row of the draft under the prompt line keeps the box's two-column
     // padding, a wrapped one and a row the person broke (Shift+Enter) alike;
@@ -317,24 +329,62 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
         } else {
             break;
         };
-        let wrapped = !last.trim().is_empty() && wraps(last, line);
-        rows.push((row, wrapped));
+        let join = if last.trim().is_empty() || !wraps(last, line) {
+            Join::Line
+        } else if cuts_word(last, line, width) {
+            Join::Cut
+        } else {
+            Join::Wrap
+        };
+        rows.push((row, join));
         last = line;
     }
     let mut draft = String::new();
-    for (ix, (row, wrapped)) in rows.iter().enumerate() {
-        // A wrapped row goes on after the space the wrap took; any other
-        // break is the person's own.
+    for (ix, (row, join)) in rows.iter().enumerate() {
+        // A wrapped row goes on after the space the wrap took, a word cut
+        // goes on right where it was cut; any other break is the person's own.
         if ix > 0 {
-            draft.push(if *wrapped { ' ' } else { '\n' });
+            match join {
+                Join::Line => draft.push('\n'),
+                Join::Wrap => draft.push(' '),
+                Join::Cut => {}
+            }
         }
-        let row = if *wrapped { row.trim() } else { row.trim_end() };
+        let row = if *join == Join::Line { row.trim_end() } else { row.trim() };
         draft.push_str(&without_caps(row));
     }
     // A box it reads and finds empty is `Some("")`; `None` is a screen that is
     // not the box, which says nothing about the draft.
     let draft = draft.trim_end();
     Some(if draft.trim().is_empty() { String::new() } else { draft.to_string() })
+}
+
+/// How a row of the box goes on from the one above it.
+#[derive(Clone, Copy, PartialEq)]
+enum Join {
+    /// The person's own break (Shift+Enter): a new line.
+    Line,
+    /// Wrapped by word: the space the wrap took goes back.
+    Wrap,
+    /// zanagsu: a word longer than a row, cut where the row ended: no space
+    /// was taken. Read as a wrap, a long URL or path came back with a space
+    /// in the middle.
+    Cut,
+}
+
+/// zanagsu: whether `row` goes on with the word `above` ends with, cut by
+/// the row's end: Claude Code moves a word that fits on a row of its own
+/// down whole and cuts only a longer one, filling the row first. So the row
+/// above is full (two columns short of the box's width) and the word it ends
+/// with, joined to the one `row` starts with, would not fit on a row. (A
+/// word that ends right at the edge followed by another, together longer
+/// than a row, reads the same: two such long words are rare, short words are
+/// not.)
+fn cuts_word(above: &str, row: &str, width: usize) -> bool {
+    let full = above.trim_end().chars().count() + 2 >= width;
+    let end = above.split_whitespace().last().map_or(0, |word| word.chars().count());
+    let start = row.split_whitespace().next().map_or(0, |word| word.chars().count());
+    full && end + start + BOX_SLACK > width
 }
 
 /// zanagsu: zterm draws an image chip (`[Image #1]`) between two round caps,
@@ -629,6 +679,42 @@ mod tests {
         // A plain text row there is still no box.
         let screen = format!("hola\n{rule}\nnot a badge\n{prompt}\n");
         assert_eq!(super::draft_from_screen(&screen), None);
+    }
+
+    /// zanagsu: a word longer than a row (a URL, a path) is cut where the row
+    /// ends and comes back whole; a row wrapped by word, even one ending at
+    /// the edge, gets its space back. Screens as Claude Code 2.1.335 drew
+    /// them in an 80-column pane.
+    #[test]
+    fn a_long_word_cut_by_the_row_comes_back_whole() {
+        let rule = format!("\u{2500} \u{273f} waiting for input {}", "\u{2500}".repeat(57));
+        let foot = " 0 \u{2502} AUTO                 claude-haiku-5-5 \u{b7} medium";
+        let tens = "abcdefghij".repeat(12);
+        let url = format!("mirá https://example.com/{tens}/fin");
+        let (first, rest) = url.split_at(url.char_indices().nth(76).unwrap().0);
+        let screen = format!("{rule}\n\u{203a} {first}\n  {rest}\n{foot}\n");
+        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some(url.as_str()));
+        // A full row of short words wrapped by word: the space comes back.
+        let words = "uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece";
+        let full = format!("{words} catorce");
+        assert_eq!(full.chars().count() + 2, 80 - 2);
+        let screen = format!("{rule}\n\u{203a} {full}\n  quince dieciseis\n{foot}\n");
+        assert_eq!(
+            super::draft_from_screen(&screen).as_deref(),
+            Some(format!("{full} quince dieciseis").as_str())
+        );
+    }
+
+    /// zanagsu: a quoted `>` line under a rule high on the screen is no box
+    /// (the box is hidden by a dialog); the same line at the bottom is.
+    #[test]
+    fn a_quote_high_on_the_screen_is_no_box() {
+        let rule = "\u{2500}".repeat(40);
+        let dialog = "  Do you want to proceed?\n  \u{276f} 1. Yes\n  2. No\n".repeat(4);
+        let screen = format!("{rule}\n> citado en la respuesta\n{dialog}");
+        assert_eq!(super::draft_from_screen(&screen), None);
+        let screen = format!("{rule}\n> hola\n main | AUTO\n");
+        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("hola"));
     }
 
     use super::*;

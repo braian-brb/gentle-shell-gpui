@@ -19,6 +19,9 @@ use gentle_core::commands::PiBuiltin;
 const SHELL_ATTACHMENTS: &str =
     "Shell commands cannot carry attachments. Remove them or drop the leading !.";
 
+/// zanagsu: what a prompt naming an image it does not carry is told.
+const ORPHAN_IMAGE: &str = "This message names an [Image #N] it does not carry (a prompt recalled with ↑ keeps the token, not the picture). Paste the image again or remove the token.";
+
 /// What a model that takes no image input is told when images wait beside the
 /// text.
 fn image_warning(model: &str) -> String {
@@ -106,6 +109,17 @@ impl SessionView {
         let images = !shell && !self.attachments.is_empty();
         let files = !shell && !self.files.is_empty();
         if text.is_empty() && !images && !files {
+            return;
+        }
+        // zanagsu: an `[Image #N]` with no image behind it (a prompt recalled
+        // with ↑ keeps its tokens, not its images) went as plain text and the
+        // model got no picture: told, and nothing goes.
+        if !shell
+            && attachments::find_tokens(&typed, Kind::Image)
+                .iter()
+                .any(|(_, n)| *n > self.attachments.len())
+        {
+            self.warn(ORPHAN_IMAGE.into(), window, cx);
             return;
         }
         if shell && (!self.attachments.is_empty() || !self.files.is_empty()) {
@@ -211,6 +225,11 @@ impl SessionView {
         if self.process().is_none() {
             return;
         }
+        // zanagsu: text written in the followed pane's box while the
+        // composer held attachments joins the message first (draft.rs).
+        if !shell && self.draft_box_unseen(window, cx) {
+            return;
+        }
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.prompt_history.record(&text);
@@ -250,7 +269,15 @@ impl SessionView {
         let mut images = std::mem::take(&mut self.attachments);
         let files = std::mem::take(&mut self.files);
         // What the prompt says: the text, then where the agent reads the files.
-        let message = self.prompt_message(&text, &files);
+        let mut message = self.prompt_message(&text, &files);
+        // zanagsu: a prompt whose text starts with `!` (a paste that does) is
+        // no shell command, but a followed Claude Code pane takes a leading
+        // `!` in its box as bash mode however it got there, and ran it. A
+        // space ahead keeps the box in prompt mode (Claude Code trims it), and
+        // a held prompt is told from a held `!cmd` by its first character.
+        if self.follow.is_some() && message.starts_with('!') {
+            message.insert(0, ' ');
+        }
         // zanagsu: the pane's box held this draft too, and it goes with it.
         self.draft_sent(&message);
         // zanagsu: a push still filling the pane's box goes first.
