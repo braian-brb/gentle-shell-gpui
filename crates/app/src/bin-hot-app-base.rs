@@ -133,6 +133,13 @@ fn report(msg: &str, alert: bool) {
     }
 }
 
+/// zanagsu: `exe_base_id` off the UI thread (it starts the base binary,
+/// which loads the 148 MB libhot_deps.so).
+async fn base_on_disk(cx: &mut AsyncApp, exe: &Path) -> Option<String> {
+    let exe = exe.to_path_buf();
+    cx.background_executor().spawn(async move { exe_base_id(&exe) }).await
+}
+
 fn exe_base_id(exe: &Path) -> Option<String> {
     let mut cmd = std::process::Command::new(exe);
     if let Some(ld) = lib_path() {
@@ -409,31 +416,45 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                         continue;
                     }
                     Err(LoadErr::OtherBase(id)) => {
-                        (format!("the new app is for base {id}, this is {}", hot_deps::BASE_ID), Some(id))
+                        (format!("the new app is for base {id}, this is {}", hot_deps::BASE_ID), id)
                     }
-                    Err(LoadErr::Open(e)) => (format!("dlopen of the new app failed: {e}"), None),
+                    // zanagsu: a build that doesn't open relaunches only when
+                    // the base on disk is already another one (the new app
+                    // wants its libhot_deps.so). Else it is a .so half written
+                    // (dev builds write it in place) or broken: the old app
+                    // stays and the next build retries (`seen` has this one).
+                    // It waited 10 min for a base that was never coming,
+                    // deaf to the builds that came meanwhile.
+                    Err(LoadErr::Open(e)) => match base_on_disk(cx, &exe).await {
+                        Some(id) if id != hot_deps::BASE_ID => {
+                            (format!("dlopen of the new app failed ({e}); the base on disk is {id}"), id)
+                        }
+                        _ => {
+                            report(&format!("reload failed, keeping the old app until the next build: dlopen: {e}"), true);
+                            continue;
+                        }
+                    },
                 };
                 // Relaunch: wait (up to 10 min) for a base binary with the new
-                // fingerprint, then exec it (same pid, a new window).
+                // fingerprint, then exec it (same pid, a new window). A newer
+                // app build meanwhile goes back to loading it.
                 report(&format!("{reason}; waiting for the new hot-app-base to relaunch"), false);
                 let start = Instant::now();
-                loop {
-                    let id = exe_base_id(&exe);
-                    let ready = match (&want, &id) {
-                        (Some(w), Some(id)) => w == id,
-                        (None, Some(id)) => id != hot_deps::BASE_ID,
-                        _ => false,
-                    };
-                    if ready {
-                        break;
+                let ready = loop {
+                    if base_on_disk(cx, &exe).await.as_ref() == Some(&want) {
+                        break true;
+                    }
+                    if mtime(&path) != seen {
+                        report("a newer app build came while waiting for the base: loading it", false);
+                        break false;
                     }
                     if start.elapsed() > Duration::from_secs(600) {
                         report("no new base after 10 min, keeping the old app", true);
-                        break;
+                        break false;
                     }
                     cx.background_executor().timer(tick).await;
-                }
-                if start.elapsed() > Duration::from_secs(600) {
+                };
+                if !ready {
                     continue;
                 }
                 let _ = handle.update(cx, |_, _, cx| {
