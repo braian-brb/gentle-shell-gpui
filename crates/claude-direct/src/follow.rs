@@ -1176,13 +1176,16 @@ impl Follow {
         // list did not name it yet when the bridge started (the desktop opens
         // the tab on zterm's first event, before `ls` says the file) answered
         // `get_messages` with nothing, and the conversation never came.
+        // zanagsu #6: written straight from `self.messages`, never cloned
+        // into an event first (a third copy of the conversation at the peak).
         if switched || self.answered {
-            let messages = self.messages.clone();
-            self.emit(
-                &[json!({"type": "session_replaced", "messages": messages})],
-                out,
-            )?;
+            trace_event(&json!({"type": "session_replaced"}));
+            write!(out, r#"{{"type":"session_replaced","messages":"#)?;
+            serde_json::to_writer(&mut *out, &self.messages)?;
+            writeln!(out, "}}")?;
+            out.flush()?;
         }
+        trim_heap();
         Ok(())
     }
 
@@ -1207,6 +1210,8 @@ impl Follow {
                 self.note_model(record, out)?;
                 self.observe(record);
             }
+            drop(history);
+            trim_heap();
             self.publish_lists(out)?;
         }
         if let Some(path) = self.transcript.clone() {
@@ -1259,7 +1264,7 @@ impl Follow {
         // and the tool call after it went to an empty row of its own).
         if let Some((head, text)) = &item
             && Some(head) != self.settled_head.as_ref()
-            && same_answer(text, &self.stream.recorded)
+            && same_bare_answer(text, &self.stream.recorded)
         {
             self.settled_head = Some(head.clone());
         }
@@ -2108,12 +2113,39 @@ fn pane_model(record: &Value, current: Option<&str>) -> Option<String> {
 /// zanagsu: whether the model Claude Code's settings name has `[1m]` — the
 /// suffix the transcript never carries (the records name the base id).
 fn settings_model_1m() -> bool {
-    let Some(settings) = settings_file() else {
+    // zanagsu #2: asked on every tick (`sync_tower`, each 250 ms, also with
+    // the tab hidden): the file is read and parsed again only when its
+    // modification time or size changed.
+    type Stamp = Option<(PathBuf, std::time::SystemTime, u64)>;
+    static SEEN: std::sync::Mutex<Option<(Stamp, bool)>> = std::sync::Mutex::new(None);
+    let stamp: Stamp = settings_path().and_then(|path| {
+        let meta = std::fs::metadata(&path).ok()?;
+        Some((path, meta.modified().ok()?, meta.len()))
+    });
+    let Ok(mut seen) = SEEN.lock() else {
         return false;
     };
-    settings["model"]
-        .as_str()
-        .is_some_and(|model| model.ends_with("[1m]"))
+    if let Some((was, answer)) = seen.as_ref()
+        && *was == stamp
+        && stamp.is_some()
+    {
+        return *answer;
+    }
+    let answer = settings_file().is_some_and(|settings| {
+        settings["model"]
+            .as_str()
+            .is_some_and(|model| model.ends_with("[1m]"))
+    });
+    *seen = Some((stamp, answer));
+    answer
+}
+
+fn settings_path() -> Option<PathBuf> {
+    let dir = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
+    };
+    Some(dir.join("settings.json"))
 }
 
 /// The settings file Claude Code owns (`~/.claude/settings.json` or its
@@ -2559,6 +2591,8 @@ struct Stream {
     kept: Option<String>,
     /// zanagsu: the text of this turn's answers the records wrote (since the
     /// last prompt): the pane drawing one of them late is no live text.
+    /// zanagsu #3: kept already [`bare`]: the live read compared it on every
+    /// tick, bare-ing the whole turn's text each time.
     recorded: String,
 }
 
@@ -2750,8 +2784,7 @@ impl Stream {
                     events.push(self.update(index, "text_start", json!({})));
                     events.push(self.update(index, "text_delta", json!({"delta": text})));
                     events.push(self.update(index, "text_end", json!({"content": text})));
-                    self.recorded.push_str(&text);
-                    self.recorded.push('\n');
+                    self.recorded.push_str(&bare(&text));
                     self.blocks.push(json!({"type": "text", "text": text}));
                 }
                 Some("thinking") => {
@@ -3102,6 +3135,22 @@ fn carries_item(record: &Value) -> bool {
 /// moment the pane showed the text.
 /// The file is opened once, on the first event (it was opened and closed on
 /// every one).
+/// zanagsu #6: the heap a big conversation's opening freed goes back to the
+/// system. glibc keeps it otherwise: the bridge stayed at ~11x the jsonl
+/// (90 MB after a 5000-record one) even back on a small conversation.
+fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's own call, no arguments to get wrong.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
 fn trace_event(record: &Value) {
     use std::io::Write as _;
     static TRACE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
@@ -3189,10 +3238,13 @@ fn kept_answer(kept: &str, record: &str) -> bool {
 /// one holds the other once both are [`bare`] (the screen may show only the
 /// end of a long one, or the record the end of what scrolled).
 fn same_answer(screen: &str, record: &str) -> bool {
-    let (screen, record) = (bare(screen), bare(record));
-    !screen.is_empty()
-        && !record.is_empty()
-        && (record.contains(&screen) || screen.contains(&record))
+    same_bare_answer(screen, &bare(record))
+}
+
+/// zanagsu #3: [`same_answer`] with the record already [`bare`].
+fn same_bare_answer(screen: &str, record: &str) -> bool {
+    let screen = bare(screen);
+    !screen.is_empty() && !record.is_empty() && (record.contains(&screen) || screen.contains(record))
 }
 
 /// zanagsu: whether `text` (the pane's live item) is one of the texts of the
