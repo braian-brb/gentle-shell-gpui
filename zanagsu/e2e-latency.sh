@@ -1,0 +1,277 @@
+#!/bin/sh
+# zanagsu: how late the follow bridge (gsg-claude-direct --follow-pane) tells
+# the desktop what a pane's Claude Code does. No desktop and no Claude Code:
+# an isolated zterm server (its own XDG_RUNTIME_DIR in /tmp, session
+# e2e-latency-<pid>) runs a stand-in Claude Code in each pane that draws the
+# screens and writes the .jsonl records this script asks for, at known times.
+# The live zterm and Hyprland are never touched; no keys go anywhere but the
+# fake panes.
+#
+#   1. pane -> delta    the pane draws a new line of the answer -> the bridge's
+#                       first event carrying it (live block).
+#   2. .jsonl -> event  a record lands in the transcript (text, tool call,
+#                       tool result, queued prompt) -> the bridge's event.
+#   3. prompt -> event  the app's RPC `prompt` -> the bridge's event for it:
+#                       idle (the user message), mid-turn (`queue_update`),
+#                       closing (the user message). Informative: the stand-in
+#                       writes the record the moment the line reaches the pane,
+#                       so Claude Code's own 200-240 ms (pane -> record) is not
+#                       in it, and the app's local bubble (drawn by the app on
+#                       Enter) is not measured here.
+#   4. open             start -> the `get_messages` answer for a transcript
+#                       of 5000 records (the bridge's half of opening a tab).
+#
+# Fails (exit 1) when the p95 of 1 or 2 is over LIMIT_MS (100), when the
+# median of 4 is over OPEN_LIMIT_MS (200), or when an event never comes.
+#
+#   sh zanagsu/e2e-latency.sh            (target/dist/gsg-claude-direct)
+#   BR=/path/gsg-claude-direct  ZTERM_BIN=/path/zterm  N=30  KEEP=1
+#
+# Run outside Claude Code's sandbox (zterm --server).
+set -u
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+BR=$(realpath "${BR:-$here/target/dist/gsg-claude-direct}")
+ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
+AGENT_STATE=${ZTERM_AGENT_STATE:-$HOME/.local/bin/zterm-agent-state}
+LIMIT_MS=${LIMIT_MS:-100}
+OPEN_LIMIT_MS=${OPEN_LIMIT_MS:-200}
+OPEN_RECORDS=${OPEN_RECORDS:-5000}
+N=${N:-30}
+[ -x "$BR" ] || { echo "FAIL: no bridge at $BR (build target/dist first)"; exit 1; }
+for tool in jq perl "$ZTERM" "$AGENT_STATE"; do
+    command -v "$tool" >/dev/null || { echo "FAIL: $tool is needed"; exit 1; }
+done
+
+# /tmp, short: the zterm socket path must fit in SUN_LEN.
+tmp=$(mktemp -d /tmp/gsl.XXXXXX)
+S=e2e-latency-$$
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK \
+    ZTERM_SESSION ZTERM_PANE ZTERM_AGENT_ID ZTERM_AGENT_PID GSG_FOLLOW_TRACE
+export XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" \
+    ZTERM_STATE_DIR="$tmp/agents" ZTERM_CONFIG="$tmp/zterm.toml" \
+    ZTERM_BIN="$ZTERM" SHELL=/bin/sh
+mkdir -p "$XDG_RUNTIME_DIR/zterm" "$ZTERM_STATE_DIR" "$XDG_STATE_HOME" "$tmp/w"
+chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
+: >"$ZTERM_CONFIG"
+
+pids=""
+cleanup() {
+    for p in $pids; do kill "$p" 2>/dev/null; done
+    "$ZTERM" --kill-session "$S" >/dev/null 2>&1
+    [ -n "${ZP:-}" ] && kill "$ZP" 2>/dev/null
+    if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+z() { "$ZTERM" "$@" --session "$S"; }
+now() { date +%s%3N; }
+red=""
+fail() { echo "FAIL: $*"; red="$red x"; }
+
+# The stand-in Claude Code: draws the screen files and sets the agent state
+# the driver asks for through the fifo $1 ("SCREEN file" / "STATE s jsonl"),
+# and writes the record of each line typed into the pane (a user record, or a
+# queued prompt when $3/mode says `queue`), stamping each in $2.
+cat >"$tmp/fakecc.sh" <<EOF
+#!/bin/sh
+fifo=\$1 log=\$2 dir=\$3
+mkfifo "\$fifo" 2>/dev/null
+exec 3<>"\$fifo"
+( while IFS= read -r line; do
+    t=\$(date +%s%3N); j=\$(cat "\$dir/jsonl")
+    case \$(cat "\$dir/mode" 2>/dev/null) in
+      queue) printf '{"type":"queue-operation","operation":"enqueue","content":"%s","sessionId":"fake","timestamp":"2026-01-01T00:00:00.000Z"}\n' "\$line" >>"\$j" ;;
+      *) printf '{"type":"user","uuid":"p%s","isSidechain":false,"sessionId":"fake","timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"user","content":"%s"}}\n' "\$t" "\$line" >>"\$j" ;;
+    esac
+    echo "\$t typed \$line" >>"\$log"
+  done ) </dev/tty &
+while read -r cmd a b <&3; do
+  case \$cmd in
+    SCREEN) t=\$(date +%s%3N); printf '\033[H\033[2J'; cat "\$a"; echo "\$t screen \$a" >>"\$log" ;;
+    STATE) printf '{"session_id":"fake-%s","transcript_path":"%s","hook_event_name":"X"}' "\$(basename "\$b" .jsonl)" "\$b" |
+        ZTERM_AGENT_PID=\$\$ "$AGENT_STATE" claude "\$a" ;;
+  esac
+done
+EOF
+
+# One fake pane per phase: D (its dir), J (its transcript), F (its fifo), P.
+new_pane() {
+    D=$tmp/$1; mkdir -p "$D/scr"; J=$D/t.jsonl; : >"$J"; F=$D/fifo
+    echo "$J" >"$D/jsonl"
+    P=$(z tab new --space 1 --cwd "$tmp/w" --run "sh $tmp/fakecc.sh $F $D/pane.log $D" | jq -r .pane)
+    n=0; until [ -p "$F" ]; do n=$((n + 1)); [ $n -gt 50 ] && { echo "FAIL: pane $P never ran the stand-in"; exit 1; }; sleep 0.05; done
+}
+cmd() { printf '%s\n' "$*" >"$F"; }
+# screen NAME <<text: Claude Code's header, the items, its rule and its box.
+screen() {
+    { echo " ✿ work  ~/w  rail"; echo; cat; echo; echo "─ ✿ working ───────────────────────────────────────────────"; echo; echo "› "; } >"$D/scr/$1"
+    cmd SCREEN "$D/scr/$1"
+}
+uid=0
+rec() { uid=$((uid + 1)); printf '%s\n' "$1" | sed "s/^{/{\"uuid\":\"u$uid\",\"isSidechain\":false,\"sessionId\":\"fake\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",/" >>"$J"; }
+a_text() { rec "{\"type\":\"assistant\",\"message\":{\"id\":\"$1\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"$2\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":5}}}"; }
+a_tool() { rec "{\"type\":\"assistant\",\"message\":{\"id\":\"$1\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"$2\",\"name\":\"Read\",\"input\":{\"file_path\":\"$3\"}}],\"usage\":{\"input_tokens\":1,\"output_tokens\":5}}}"; }
+u_result() { rec "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$1\",\"content\":\"$2\"}]}}"; }
+u_prompt() { rec "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$1\"}}"; }
+enqueue() { rec "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"content\":\"$1\"}"; }
+turn_done() { rec '{"type":"system","subtype":"turn_duration","durationMs":1234}'; }
+
+# The bridge for pane P, its stdout stamped (ms) into $D/out.ts as it comes;
+# its stdin is fd 3 of this script.
+start_bridge() {
+    mkfifo "$D/in" "$D/out"
+    perl -MTime::HiRes=time -ne '$|=1; printf "%d %s", time()*1000, $_' <"$D/out" >"$D/out.ts" &
+    pids="$pids $!"
+    "$BR" --host zterm --host-session "$S" --follow-pane "$P" <"$D/in" >"$D/out" 2>"$D/err.log" &
+    BP=$!; pids="$pids $BP"
+    exec 3>"$D/in"
+}
+stop_bridge() { exec 3>&-; sleep 0.2; kill "$BP" 2>/dev/null; z close "$P" >/dev/null 2>&1; }
+rpc() { printf '%s\n' "$1" >&3; }
+# The stamp of the first event that carries $1 (empty when none did).
+seen_at() { awk -v m="$1" 'index($0, m) { print $1; exit }' "$D/out.ts"; }
+# wait_seen MARK: up to 3 s for an event carrying MARK.
+wait_seen() { n=0; until [ -n "$(seen_at "$1")" ]; do n=$((n + 1)); [ $n -gt 60 ] && return 1; sleep 0.05; done; }
+# sample FILE MARK SINCE: the ms from SINCE to the event carrying MARK.
+sample() {
+    at=$(seen_at "$2")
+    if [ -z "$at" ]; then echo "  no event carried $2"; missing=$((missing + 1)); return; fi
+    echo $((at - $3)) >>"$1"
+}
+stats() {
+    sort -n "$1" | awk '{ a[NR] = $1; s += $1 } END {
+        if (NR == 0) { print "n=0"; exit }
+        i = int(NR * 0.95); if (i < NR * 0.95) i++
+        printf "n=%d media=%d p50=%d p95=%d max=%d\n", NR, s / NR, a[int((NR + 1) / 2)], a[i], a[NR] }'
+}
+p95() { stats "$1" | sed -n 's/.* p95=\([0-9]*\).*/\1/p'; }
+p50() { stats "$1" | sed -n 's/.* p50=\([0-9]*\).*/\1/p'; }
+gaps="0.083 0.131 0.197 0.059 0.163 0.109 0.227 0.071"
+gap() { i=$(($1 % 8)); set -- $gaps; shift $i; sleep "$1"; }
+
+echo "== up: zterm $S ($ZTERM), bridge $BR"
+setsid "$ZTERM" --server --session "$S" --cwd "$tmp/w" >"$tmp/zterm.log" 2>&1 &
+ZP=$!
+n=0; until z ls >/dev/null 2>&1; do n=$((n + 1)); [ $n -gt 60 ] && { echo "FAIL: zterm server did not start"; exit 1; }; sleep 0.1; done
+
+# --- 1. pane -> delta ---------------------------------------------------
+new_pane pane
+u_prompt "escribí"; cmd STATE working "$J"; sleep 0.3
+start_bridge; sleep 1
+missing=0
+body=""
+k=1
+while [ $k -le "$N" ]; do
+    m=$(printf 'LIVE-%03d:' $k)
+    line="$m una línea más de la respuesta que se escribe"
+    if [ $k = 1 ]; then body="● $line"; else body="$body
+  $line"; fi
+    # The pane shows the answer's last 12 rows (it scrolls like a real one).
+    printf '%s\n' "$body" | tail -n 12 | screen $k
+    gap $k
+    k=$((k + 1))
+done
+sleep 0.6
+k=1
+while [ $k -le "$N" ]; do
+    m=$(printf 'LIVE-%03d:' $k)
+    t=$(awk -v f="$D/scr/$k" '$3 == f { print $1; exit }' "$D/pane.log")
+    sample "$tmp/1.ms" "$m" "$t"
+    k=$((k + 1))
+done
+stop_bridge
+echo "1. pane -> delta:   $(stats "$tmp/1.ms")"
+[ $missing = 0 ] || fail "1: $missing screen lines never reached the desktop"
+[ "$(p95 "$tmp/1.ms")" -le "$LIMIT_MS" ] 2>/dev/null || fail "1: pane -> delta p95 $(p95 "$tmp/1.ms") ms > $LIMIT_MS ms"
+
+# --- 2. .jsonl -> event -------------------------------------------------
+new_pane records
+u_prompt "leé"; cmd STATE working "$J"; screen empty </dev/null; sleep 0.3
+start_bridge; sleep 1
+missing=0
+: >"$D/times"
+k=1
+while [ $k -le "$N" ]; do
+    m=$(printf 'R%03dZ' $k)
+    t=$(now)
+    case $((k % 4)) in
+        1) a_text "m$k" "$m dicho en el texto" ;;
+        2) a_tool "m$k" "t$k" "/w/$m.txt" ;;
+        3) u_result "t$((k - 1))" "$m leído" ;;
+        0) enqueue "$m en la cola" ;;
+    esac
+    echo "$m $t" >>"$D/times"
+    gap $k
+    k=$((k + 1))
+done
+sleep 0.6
+while read -r m t; do sample "$tmp/2.ms" "$m" "$t"; done <"$D/times"
+stop_bridge
+echo "2. .jsonl -> event: $(stats "$tmp/2.ms")"
+[ $missing = 0 ] || fail "2: $missing records never reached the desktop"
+[ "$(p95 "$tmp/2.ms")" -le "$LIMIT_MS" ] 2>/dev/null || fail "2: .jsonl -> event p95 $(p95 "$tmp/2.ms") ms > $LIMIT_MS ms"
+
+# --- 3. prompt -> event (informative) -----------------------------------
+new_pane prompt
+u_prompt "hola"; a_text m0 "hola"; turn_done; cmd STATE done "$J"; screen empty </dev/null; sleep 0.3
+start_bridge; sleep 1
+missing=0
+for k in 1 2 3 4; do
+    # Idle: the prompt is the user's message.
+    echo idle >"$D/mode"
+    t=$(now); rpc "{\"id\":\"i$k\",\"type\":\"prompt\",\"message\":\"IDLE-$k-Z\"}"
+    wait_seen "IDLE-$k-Z"; sample "$tmp/3i.ms" "IDLE-$k-Z" "$t"
+    cmd STATE working "$J"; sleep 0.2
+    # Mid-turn: Claude Code queues it (the app's `N queued`).
+    echo queue >"$D/mode"
+    t=$(now); rpc "{\"id\":\"q$k\",\"type\":\"prompt\",\"message\":\"MID-$k-Z\"}"
+    wait_seen "MID-$k-Z"; sample "$tmp/3q.ms" "MID-$k-Z" "$t"
+    # Closing: the pane is done with its answer still live.
+    printf '● ANSWER-%s la respuesta en pantalla\n' $k | screen "a$k"; sleep 0.4
+    cmd STATE done "$J"; sleep 0.15
+    echo idle >"$D/mode"
+    t=$(now); rpc "{\"id\":\"c$k\",\"type\":\"prompt\",\"message\":\"CLOSE-$k-Z\"}"
+    wait_seen "CLOSE-$k-Z"; sample "$tmp/3c.ms" "CLOSE-$k-Z" "$t"
+    a_text "c$k" "ANSWER-$k la respuesta en pantalla"; turn_done
+    screen empty </dev/null; cmd STATE done "$J"; sleep 0.4
+done
+stop_bridge
+echo "3. prompt -> event (informative; no Claude Code delay, no app bubble):"
+echo "   idle:     $(stats "$tmp/3i.ms")"
+echo "   mid-turn: $(stats "$tmp/3q.ms")"
+echo "   closing:  $(stats "$tmp/3c.ms")"
+[ $missing = 0 ] || fail "3: $missing prompts never reached the desktop"
+
+# --- 4. open a transcript of OPEN_RECORDS records -------------------------
+new_pane open
+# Records shaped like a real session's (prompt, text, tool call, result).
+awk -v n="$OPEN_RECORDS" 'BEGIN {
+    pad = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod "
+    txt = pad pad pad pad pad pad pad pad; res = txt txt txt
+    for (i = 1; i <= n; i++) {
+        h = "\"uuid\":\"o" i "\",\"isSidechain\":false,\"sessionId\":\"fake\",\"timestamp\":\"2026-01-01T00:00:00.000Z\""
+        k = i % 4
+        if (k == 1) printf "{%s,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"pregunta %d %s\"}}\n", h, i, pad
+        else if (k == 2) printf "{%s,\"type\":\"assistant\",\"message\":{\"id\":\"m%d\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"respuesta %d %s\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":50}}}\n", h, i, i, txt
+        else if (k == 3) printf "{%s,\"type\":\"assistant\",\"message\":{\"id\":\"m%d\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t%d\",\"name\":\"Read\",\"input\":{\"file_path\":\"/w/f%d.txt\"}}],\"usage\":{\"input_tokens\":10,\"output_tokens\":50}}}\n", h, i - 1, i, i
+        else printf "{%s,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t%d\",\"content\":\"%s\"}]}}\n", h, i - 1, res
+    }
+    print "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":1000}"
+}' >"$J"
+cmd STATE done "$J"; sleep 0.5
+for r in 1 2 3 4 5; do
+    rm -f "$D/in" "$D/out"
+    t=$(now)
+    start_bridge
+    rpc '{"id":"g1","type":"get_messages"}'
+    n=0; until grep -q '"command":"get_messages"' "$D/out.ts" 2>/dev/null; do n=$((n + 1)); [ $n -gt 500 ] && break; sleep 0.01; done
+    sample "$tmp/4.ms" '"command":"get_messages"' "$t"
+    exec 3>&-; kill "$BP" 2>/dev/null; wait "$BP" 2>/dev/null
+done
+z close "$P" >/dev/null 2>&1
+echo "4. open $OPEN_RECORDS records ($(($(wc -c <"$J") / 1024)) KB) -> get_messages: $(stats "$tmp/4.ms")"
+[ "$(p50 "$tmp/4.ms")" -le "$OPEN_LIMIT_MS" ] 2>/dev/null || fail "4: opening $OPEN_RECORDS records took $(p50 "$tmp/4.ms") ms (median) > $OPEN_LIMIT_MS ms"
+
+[ -z "$red" ] || { KEEP=1; exit 1; }
+echo "ok: latency"
