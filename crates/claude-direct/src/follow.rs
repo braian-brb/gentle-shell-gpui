@@ -367,7 +367,7 @@ impl Follow {
             std::process::exit(0);
         };
         let working = matches!(info.state.as_deref(), Some("working" | "ask"));
-        self.follow_transcript(info.transcript, info.session_id);
+        self.follow_transcript(info.transcript, info.session_id, out)?;
         if working && !self.busy {
             self.busy = true;
             self.emit(&[json!({"type": "agent_start"})], out)?;
@@ -871,14 +871,14 @@ impl Follow {
             return Ok(());
         }
         let info = &event.info;
-        self.follow_transcript(info.transcript.clone(), info.session_id.clone());
+        self.follow_transcript(info.transcript.clone(), info.session_id.clone(), out)?;
         // zanagsu: a pane followed since before its first prompt, whose event
         // names no transcript: the host's list may know it by now.
         if self.transcript.is_none()
             && let Ok(panes) = self.host.list()
             && let Some(listed) = panes.into_iter().find(|listed| listed.id == self.pane)
         {
-            self.follow_transcript(listed.transcript, listed.session_id);
+            self.follow_transcript(listed.transcript, listed.session_id, out)?;
         }
         // zanagsu: the pane left its ask without the app answering it (it was
         // answered in the terminal): the app's dialog goes too.
@@ -931,16 +931,37 @@ impl Follow {
     }
 
     /// Read the transcript from the start when the pane names another one.
-    fn follow_transcript(&mut self, transcript: Option<String>, session_id: Option<String>) {
+    ///
+    /// zanagsu: another one after the first (a `/clear`, a resume, a
+    /// compaction) closes what the tab had open (the message, the turn) and
+    /// hands the app the new conversation (`session_replaced`): resetting only
+    /// the bridge left the old chat on screen and its last message streaming
+    /// for good, with the new turn under it.
+    fn follow_transcript(
+        &mut self,
+        transcript: Option<String>,
+        session_id: Option<String>,
+        out: &mut impl Write,
+    ) -> Result<()> {
         if session_id.is_some() {
             self.claude_session = session_id;
         }
         let Some(transcript) = transcript else {
-            return;
+            return Ok(());
         };
         let path = PathBuf::from(transcript);
         if self.transcript.as_deref() == Some(path.as_path()) {
-            return;
+            return Ok(());
+        }
+        let switched = self.transcript.is_some();
+        if switched {
+            self.close_turn(out, false)?;
+            self.settled_head = None;
+            self.live_acc.clear();
+            self.live_acc_head = None;
+            self.live_gone = None;
+            self.stopping = None;
+            self.typed_here.clear();
         }
         self.messages = resume::load_file(&path);
         // zanagsu: the token use the opening history already says, so the tab
@@ -968,6 +989,11 @@ impl Follow {
         self.queued.clear();
         self.transcript = Some(path);
         self.stream = Stream::default();
+        if switched {
+            let messages = self.messages.clone();
+            self.emit(&[json!({"type": "session_replaced", "messages": messages})], out)?;
+        }
+        Ok(())
     }
 
     /// Copy what the transcript grew since the last read; a line written in
@@ -2991,6 +3017,36 @@ mod tests {
         assert_eq!(messages[0]["content"], "¿Seguís?");
         assert_eq!(messages[4]["toolCallId"], "t1");
         assert!(messages[4]["isError"] == true);
+    }
+
+    /// zanagsu: the pane moves to another transcript (`/clear`, a resume)
+    /// mid-turn: the turn closes and the app gets the new conversation.
+    #[test]
+    fn another_transcript_closes_the_turn_and_replaces_the_chat() {
+        let first = copy("follow-switch-a.jsonl");
+        let second = copy("follow-switch-b.jsonl");
+        let (mut follow, _) = follow(FakeHost::watch(&first));
+        follow.busy = true;
+        follow.closing = Some(Instant::now());
+        follow.live_acc.push("viejo".to_string());
+        let mut out = Vec::new();
+        follow
+            .follow_transcript(Some(second.display().to_string()), None, &mut out)
+            .unwrap();
+        let events = events_from(&out);
+        assert_eq!(of_type(&events, "agent_settled").len(), 1, "{events:?}");
+        let replaced = of_type(&events, "session_replaced");
+        assert_eq!(replaced.len(), 1, "{events:?}");
+        assert_eq!(replaced[0]["messages"], json!(follow.messages));
+        assert!(!follow.busy && follow.closing.is_none() && follow.live_acc.is_empty());
+        // The same transcript named again is no switch.
+        let mut out = Vec::new();
+        follow
+            .follow_transcript(Some(second.display().to_string()), None, &mut out)
+            .unwrap();
+        assert!(out.is_empty());
+        let _ = std::fs::remove_file(first);
+        let _ = std::fs::remove_file(second);
     }
 
     #[test]

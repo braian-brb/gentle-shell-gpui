@@ -169,6 +169,7 @@ marks what a real answer must carry.
 | `tool_execution_end` | `toolCallId`, `toolName`, `result.content[]`, `result.details`, `isError`, `durationMs` | Final card; `todo` results become the task list, `bash` output is scanned for a loopback URL |
 | `queue_update` | `steering[]`, `followUp[]` | Composer's queue count |
 | `compaction_start` / `compaction_end` | `aborted`, `success`, `errorMessage`, `result.tokensBefore`, `result.estimatedTokensAfter` | Context meter and notices |
+| `session_replaced` (zanagsu, followed pane) | `messages[]` (the new conversation, as `get_messages` answers) | The chat reloads: the pane moved to another transcript (`/clear`, a resume) |
 | `session_info_changed` | `name` | Tab title |
 | `thinking_level_changed` | `level` | Effort slider |
 | `bash_execution_update` | `delta` | Live `!command` output |

@@ -129,6 +129,13 @@ impl SessionView {
                 }
                 self.refresh_stats(cx);
             }
+            // zanagsu: a followed pane moved to another conversation (`/clear`,
+            // a resume): its messages replace the chat, an empty one too.
+            Some("session_replaced") => {
+                let messages = event["messages"].as_array().cloned().unwrap_or_default();
+                self.transcript.load_messages(&messages);
+                self.refresh_stats(cx);
+            }
             Some("session_info_changed") => {
                 self.session_name = event["name"].as_str().map(str::to_string);
             }
