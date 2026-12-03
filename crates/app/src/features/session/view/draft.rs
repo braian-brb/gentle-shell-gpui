@@ -45,6 +45,8 @@ const TICK: Duration = Duration::from_millis(30);
 /// few ms after it lands, so a box read right then still shows the one before.
 const SETTLE_READS: u32 = 6;
 const SETTLE_STEP: Duration = Duration::from_millis(25);
+/// How many of the boxes this side knew it remembers ([`DraftShare::knew`]).
+const SEEN: usize = 16;
 
 /// The box and a text as one draft: the box is read off the screen, where a
 /// trailing space does not show, so it never counts as a difference.
@@ -119,6 +121,10 @@ pub(in crate::features::session) struct DraftShare {
     /// to the box (reset with the share: a share that just started lets the
     /// box win over a stale composer).
     edited: bool,
+    /// What this side last knew the box to hold, newest last: a box that
+    /// shows one of them (or a cut of one) is Claude Code drawing late, not
+    /// somebody writing in the pane.
+    seen: std::collections::VecDeque<String>,
 }
 
 impl DraftShare {
@@ -126,6 +132,26 @@ impl DraftShare {
     fn typing(&self) -> bool {
         self.typed_at
             .is_some_and(|at| at.elapsed() < TYPING_PAUSE + READ_GRACE)
+    }
+
+    /// The box holds `text` now, as this side knows it.
+    fn know(&mut self, text: String) {
+        if self.seen.back() != Some(&text) {
+            if self.seen.len() == SEEN {
+                self.seen.pop_front();
+            }
+            self.seen.push_back(text.clone());
+        }
+        self.known = Some(text);
+    }
+
+    /// Whether a box showing `text` is one this side knew (or one Claude Code
+    /// has not finished erasing): anything else is somebody else's text.
+    fn knew(&self, text: &str) -> bool {
+        let text = text.trim_end();
+        self.seen
+            .iter()
+            .any(|seen| same(seen, text) || (!text.is_empty() && seen.starts_with(text)))
     }
 }
 
@@ -333,7 +359,7 @@ impl SessionView {
             match pushed {
                 Some(text) => {
                     self.draft.edited = false;
-                    self.draft.known = Some(text);
+                    self.draft.know(text);
                 }
                 None => self.draft.known = None,
             }
@@ -400,14 +426,14 @@ impl SessionView {
         // while the person was typing here: their text is the draft. The box
         // is only what this side knows now, and the composer goes to it.
         if self.draft.known.is_none() && self.draft.edited && !same(&composer, &text) {
-            self.draft.known = Some(text);
+            self.draft.know(text);
             self.draft.typed_at = Some(Instant::now());
             return;
         }
         let untouched = composer.is_empty()
             || self.draft.known.as_deref().is_some_and(|known| same(known, &composer))
             || (self.draft.known.is_none() && !text.is_empty());
-        self.draft.known = Some(text.clone());
+        self.draft.know(text.clone());
         // A box holding a long paste shows its token, not its text.
         if untouched && !same(&composer, &text) && !text.contains(PASTE_TOKEN) {
             self.set_composer(&text, window, cx);
@@ -434,10 +460,13 @@ impl SessionView {
             return;
         }
         // The person is editing here (the composer has the keyboard, or holds
-        // images or pastes only this side knows): the composer is the draft and
-        // goes again from what the box holds now, never the other way round.
-        if self.composer_owns(window) {
-            self.draft.known = Some(text);
+        // images or pastes only this side knows) and the box is one this side
+        // knew, drawn late: the composer is the draft and goes again from what
+        // the box holds now. A box with text this side never saw is somebody
+        // writing in zterm meanwhile: it wins below, even over the keyboard,
+        // or the next push would erase it.
+        if self.composer_owns(window) && (self.has_local_tokens() || self.draft.knew(&text)) {
+            self.draft.know(text);
             self.draft.typed_at = Some(Instant::now());
             return;
         }
@@ -446,11 +475,11 @@ impl SessionView {
         // goes again from what the box holds.
         let composer = self.composer.read(cx).value().to_string();
         if !text.is_empty() && composer.starts_with(text.trim_end()) {
-            self.draft.known = Some(text);
+            self.draft.know(text);
             self.draft.typed_at = Some(Instant::now());
             return;
         }
-        self.draft.known = Some(text.clone());
+        self.draft.know(text.clone());
         // A box showing a long paste shows its token, not its text: the
         // composer keeps what it had rather than a token for it.
         if text.contains(PASTE_TOKEN) {
@@ -605,7 +634,7 @@ impl SessionView {
         self.draft.typed_at = None;
         self.box_images.clear();
         self.draft.sent = self.draft.known.take().filter(|known| !known.is_empty());
-        self.draft.known = Some(String::new());
+        self.draft.know(String::new());
     }
 
     /// Send `message` now, or hold it while a push is filling the pane's box:
@@ -699,7 +728,7 @@ fn find_pasted(
 
 #[cfg(test)]
 mod tests {
-    use super::takes_push;
+    use super::{DraftShare, takes_push};
 
     /// The person typed in the composer and somebody typed in zterm meanwhile:
     /// the box is not what this side last saw, so it wins and no push goes.
@@ -717,5 +746,25 @@ mod tests {
         assert!(!takes_push(Some("texto"), None));
         assert!(!takes_push(None, Some("texto")));
         assert!(!takes_push(None, None));
+    }
+
+    /// A push found the box changed while the composer had the keyboard. A
+    /// box this side knew (or one Claude Code is still erasing) is a late
+    /// draw and the composer goes again; text it never saw was typed in
+    /// zterm and wins. This is the bug where typing in both within a push
+    /// wiped what was written in zterm.
+    #[test]
+    fn a_box_this_side_never_saw_is_somebody_elses() {
+        let mut share = DraftShare::default();
+        share.know("hola".into());
+        share.know("hola mundo".into());
+        assert!(share.knew("hola"));
+        assert!(share.knew("hola mundo "));
+        // Erasing " mundo" drawn halfway.
+        assert!(share.knew("hola mun"));
+        assert!(!share.knew("escrito en zterm"));
+        assert!(!share.knew(""));
+        share.know(String::new());
+        assert!(share.knew(""));
     }
 }
