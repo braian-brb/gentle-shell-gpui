@@ -684,14 +684,18 @@ impl SessionView {
         self.draft.typed_at = None;
         self.box_images.clear();
         self.draft.box_numbers.clear();
-        self.draft.sent = self
-            .draft
-            .known
-            .take()
-            .into_iter()
-            .chain(Some(message.to_string()))
-            .filter(|sent| !sent.trim().is_empty())
-            .collect();
+        // A prompt still held for a push is yet to be typed by the bridge:
+        // what it sent stays known beside this one.
+        if self.draft.held.is_empty() {
+            self.draft.sent.clear();
+        }
+        let known = self.draft.known.take();
+        self.draft.sent.extend(
+            known
+                .into_iter()
+                .chain(Some(message.to_string()))
+                .filter(|sent| !sent.trim().is_empty()),
+        );
         self.draft.know(String::new());
     }
 
@@ -732,7 +736,7 @@ impl SessionView {
 
 /// Whether a box read as `read` still shows the prompt just `sent`: as the
 /// box held it or as the bridge types it, whitespace aside (the screen wraps
-/// a long path anywhere), or the start of it while the bridge is still typing.
+/// a long path anywhere), or most of its start while the bridge is still typing.
 fn shows_sent(sent: &[String], read: &str) -> bool {
     let flat = |text: &str| {
         text.chars()
@@ -740,7 +744,13 @@ fn shows_sent(sent: &[String], read: &str) -> bool {
             .collect::<String>()
     };
     let read = flat(read);
-    !read.is_empty() && sent.iter().any(|sent| flat(sent).starts_with(&read))
+    // A start shorter than half of it is too little to tell it from a new
+    // draft that begins the same way (`s` after `sí, dale`).
+    !read.is_empty()
+        && sent
+            .iter()
+            .map(|sent| flat(sent))
+            .any(|sent| sent == read || (sent.starts_with(&read) && read.len() * 2 >= sent.len()))
 }
 
 /// zanagsu: what the reader knows about paste-thumbs' files: each file's
@@ -926,6 +936,8 @@ mod tests {
         ));
         assert!(!shows_sent(&sent, ""));
         assert!(!shows_sent(&sent, "otra cosa"));
+        // A new draft that starts like the prompt sent is the person's.
+        assert!(!shows_sent(&sent, "mi"));
         assert!(!shows_sent(&[], "mirá esto"));
     }
 }
