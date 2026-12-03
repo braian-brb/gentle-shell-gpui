@@ -16,6 +16,7 @@ use crate::features::app_profile;
 use crate::features::zterm_link::{self, chat_ready, pane_name};
 use super::menu::ZtermRename;
 use pane_host::PaneInfo;
+use crate::features::terminal::TerminalView;
 
 /// A pane's agent in its state's colour, like zterm's rail.
 fn state_color(state: Option<&str>) -> Hsla {
@@ -67,6 +68,14 @@ fn mark(row: Option<&PaneInfo>) -> (Option<char>, Hsla) {
     (agent, state_color(row.and_then(|r| r.state.as_deref())))
 }
 
+/// zanagsu: a hot reload drops the workspace; the link parks what the
+/// person did with the mirror for the next build (`Link::park`).
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        self.zterm_link.park();
+    }
+}
+
 impl Workspace {
     /// Watch the profile's zterm session, if it names one.
     pub(super) fn zterm_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -81,6 +90,7 @@ impl Workspace {
                     .await;
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     this.zterm_link.user_nav = false;
+                    this.zterm_adopt_kept(window, cx);
                     if this.zterm_link.poll_once() {
                         this.zterm_open_awaited(window, cx);
                         this.zterm_unfollowed(window, cx);
@@ -97,6 +107,42 @@ impl Workspace {
                 };
             }
         }));
+    }
+
+    /// zanagsu: the terminals a hot reload left attached to the host's panes
+    /// are the restored tabs holding their keep key: they are built (the
+    /// parked terminal is taken back, nothing new runs) and are those panes'
+    /// terminals again, so nothing attaches a second one.
+    fn zterm_adopt_kept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.zterm_link.kept_terminals.is_empty() {
+            return;
+        }
+        let kept = std::mem::take(&mut self.zterm_link.kept_terminals);
+        for (number, key) in kept {
+            let unbuilt = self.spaces.iter().enumerate().find_map(|(s, space)| {
+                space.tabs.iter().position(|tab| {
+                    tab.state.unbuilt().is_some_and(|saved| {
+                        saved
+                            .layout
+                            .leaves()
+                            .iter()
+                            .any(|pane| pane.keep.as_deref() == Some(key.as_str()))
+                    })
+                })
+                .map(|t| (s, t))
+            });
+            if let Some((space, tab)) = unbuilt {
+                self.ensure_tab_built(space, tab, window, cx);
+            }
+            let found = self.panes.iter().find_map(|(id, pane)| {
+                let view = pane.item.view.clone().downcast::<TerminalView>().ok()?;
+                (view.read(cx).keep_key() == Some(key.as_str())).then_some(*id)
+            });
+            if let Some(id) = found {
+                self.zterm_link.terminals.insert(number, id);
+                self.zterm_link.terminal_keys.insert(number, key);
+            }
+        }
     }
 
     /// Whether the sidebar shows zterm's spaces instead of the desktop's.
@@ -1358,6 +1404,14 @@ impl Workspace {
         self.open_tab(PaneKind::Terminal, cwd, None, None, window, cx);
         if let Some(id) = self.tab().and_then(|tab| tab.focused()) {
             self.zterm_link.terminals.insert(pane, id);
+            let key = self
+                .panes
+                .get(&id)
+                .and_then(|p| p.item.view.clone().downcast::<TerminalView>().ok())
+                .and_then(|view| view.read(cx).keep_key().map(str::to_string));
+            if let Some(key) = key {
+                self.zterm_link.terminal_keys.insert(pane, key);
+            }
         }
         cx.notify();
     }

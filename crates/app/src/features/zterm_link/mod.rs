@@ -155,7 +155,29 @@ pub struct Link {
     /// zanagsu: one worker sends focus and renames to the host in order;
     /// of the focus requests waiting, only the latest goes.
     ops: Option<std::sync::mpsc::Sender<Op>>,
+    /// zanagsu: the hot-reload key of each terminal in `terminals` (its
+    /// `TerminalView::keep_key`): a reload builds new pane ids, and the
+    /// terminal is found again by this key.
+    pub terminal_keys: HashMap<u64, String>,
+    /// zanagsu: terminals a hot reload left to find again by their key in
+    /// the restored tabs (the workspace adopts them once they are there).
+    pub kept_terminals: HashMap<u64, String>,
 }
+
+/// zanagsu: what a hot reload keeps of the link (stable types only, see
+/// `gentle_keep`): the session it was for, the closed chats, the open
+/// spaces, the chosen one, the ⌘⇧U terminals, each attached terminal's
+/// keep key, and whether the first read already chose a space.
+type KeptLink = (
+    String,
+    std::collections::HashSet<u64>,
+    std::collections::HashSet<u64>,
+    Option<u64>,
+    std::collections::HashSet<u64>,
+    HashMap<u64, String>,
+    bool,
+);
+const KEEP: &str = "zterm-link";
 
 /// zanagsu: what the host worker sends.
 enum Op {
@@ -170,6 +192,56 @@ enum Op {
 const REREAD: Duration = Duration::from_millis(500);
 
 impl Link {
+    /// zanagsu: a hot reload is dropping the workspace: what the person did
+    /// with the mirror (closed chats, open and chosen spaces, attached
+    /// terminals) is parked for the next build's link. Without it every
+    /// reload opened the closed chats again, jumped the rail to the first
+    /// space and attached a second terminal to each pane that had one.
+    pub fn park(&self) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if !gentle_keep::reloading() {
+            return;
+        }
+        let keys: HashMap<u64, String> = self
+            .terminal_keys
+            .iter()
+            .filter(|(pane, _)| self.terminals.contains_key(pane))
+            .map(|(pane, key)| (*pane, key.clone()))
+            .chain(self.kept_terminals.clone())
+            .collect();
+        let kept: KeptLink = (
+            session,
+            self.dismissed.clone(),
+            self.open.clone(),
+            self.selected,
+            self.manual.clone(),
+            keys,
+            self.seeded,
+        );
+        gentle_keep::park(KEEP, kept);
+    }
+
+    /// zanagsu: take back what the last build's link parked, when it was for
+    /// this session.
+    fn unpark(&mut self, session: &str) {
+        let Some((was, dismissed, open, selected, manual, keys, seeded)) =
+            gentle_keep::take::<KeptLink>(KEEP)
+        else {
+            return;
+        };
+        if was != session {
+            return;
+        }
+        self.dismissed = dismissed;
+        self.open = open;
+        self.selected = selected;
+        self.manual = manual;
+        self.kept_terminals = keys;
+        self.seeded = seeded;
+    }
+
     /// The panes as the last read reported them.
     pub fn rows(&self) -> &[PaneInfo] {
         &self.rows
@@ -193,6 +265,7 @@ impl Link {
     /// it also re-reads every few seconds in case a change was missed.
     pub fn start(&mut self, config: &PaneHostConfig) {
         self.session = Some(config.session.clone());
+        self.unpark(&config.session);
         let host = match from_config(&config.kind, &config.session) {
             Ok(host) => Arc::<dyn PaneHost>::from(host),
             Err(error) => {
@@ -705,6 +778,41 @@ mod tests {
         assert_eq!(agent_glyph("claude"), '\u{2733}');
         assert_eq!(agent_glyph("gs"), '\u{273f}');
         assert_eq!(agent_glyph("algo"), '\u{25cf}');
+    }
+
+    /// A hot reload keeps what the person did with the mirror: the closed
+    /// chats stay closed, the rail stays on its space and each attached
+    /// terminal is found again by its key. What another session parked is
+    /// not this link's.
+    #[test]
+    fn a_hot_reload_keeps_the_mirror_as_it_was() {
+        let kept: KeptLink = (
+            "s".into(),
+            [7].into(),
+            [2, 3].into(),
+            Some(3),
+            [9].into(),
+            [(9, "term-9".to_string())].into(),
+            true,
+        );
+        gentle_keep::park(KEEP, kept.clone());
+        let mut link = Link::default();
+        link.unpark("s");
+        assert!(link.dismissed.contains(&7));
+        assert_eq!(link.selected, Some(3));
+        assert!(link.open.contains(&2) && link.open.contains(&3));
+        assert!(link.manual.contains(&9));
+        assert_eq!(link.kept_terminals.get(&9).map(String::as_str), Some("term-9"));
+        assert!(link.seeded);
+        // Taken once: a second link starts fresh.
+        let mut again = Link::default();
+        again.unpark("s");
+        assert!(again.dismissed.is_empty() && !again.seeded);
+        // Another session's mirror is dropped, not applied.
+        gentle_keep::park(KEEP, kept);
+        let mut other = Link::default();
+        other.unpark("otra");
+        assert!(other.dismissed.is_empty() && other.selected.is_none());
     }
 
     #[test]
