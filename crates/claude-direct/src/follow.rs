@@ -33,7 +33,7 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use pane_host::{Ask, PaneEvent, PaneHost};
+use pane_host::{Ask, PaneEvent, PaneHost, PaneInfo};
 use serde_json::{Value, json};
 
 use crate::args::{self, Options};
@@ -261,7 +261,7 @@ impl Follow {
             match receiver.recv_timeout(self.poll()) {
                 Ok(Incoming::Command(command)) => self.command(&command, &mut out)?,
                 Ok(Incoming::State(event)) => {
-                    if pane_gone(&*self.host, self.pane, &event) {
+                    if self.pane_left(&event) {
                         withdraw_ask(&mut self.ask, &mut out)?;
                         break;
                     }
@@ -283,6 +283,24 @@ impl Follow {
             }
         }
         Ok(())
+    }
+
+    /// zanagsu: whether `event` says the followed pane is gone. #38b: after a
+    /// (re)opened event stream (`ready`, zterm restarted) the restored panes
+    /// are renumbered, so the pane listed under this number may be another
+    /// one: a pane running another Claude Code session is gone as well, or
+    /// the tab would follow someone else's chat.
+    fn pane_left(&self, event: &PaneEvent) -> bool {
+        if event.ev != "ready" {
+            return pane_gone(&*self.host, self.pane, event);
+        }
+        let Ok(panes) = self.host.list() else {
+            return false;
+        };
+        match panes.iter().find(|info| info.id == self.pane) {
+            None => true,
+            Some(info) => other_session(info, self.claude_session.as_deref(), self.transcript.as_deref()),
+        }
     }
 
     /// zanagsu: how long the loop waits for a command or an event before it
@@ -1892,6 +1910,19 @@ pub(crate) fn pane_gone(host: &dyn PaneHost, pane: u64, event: &PaneEvent) -> bo
     }
 }
 
+/// #38b: whether the pane listed runs another Claude Code session than the
+/// one followed (`session`, `transcript`). Only what both sides know counts:
+/// a pane whose session is not known yet is not taken for another.
+fn other_session(info: &PaneInfo, session: Option<&str>, transcript: Option<&Path>) -> bool {
+    if let (Some(listed), Some(followed)) = (info.session_id.as_deref(), session) {
+        return listed != followed;
+    }
+    if let (Some(listed), Some(followed)) = (info.transcript.as_deref(), transcript) {
+        return Path::new(listed) != followed;
+    }
+    false
+}
+
 /// zanagsu: withdraw the dialog of an ask the app did not answer. Pi has no
 /// record for it; the app reads `extension_ui_cancel` as "drop dialog `id`".
 pub(crate) fn withdraw_ask(ask: &mut Option<(String, Ask)>, out: &mut impl Write) -> Result<()> {
@@ -3175,6 +3206,27 @@ mod tests {
         assert_eq!(messages[0]["content"], "¿Seguís?");
         assert_eq!(messages[4]["toolCallId"], "t1");
         assert!(messages[4]["isError"] == true);
+    }
+
+    /// #38b: zterm restarted (`ready`) and renumbered its restored panes:
+    /// the pane listed under the followed number running another session is
+    /// gone for the tab; the same session, or one not known yet, is not.
+    #[test]
+    fn a_renumbered_pane_after_ready_is_gone() {
+        let path = copy("follow-switch-a.jsonl");
+        let (mut follow, _) = follow(FakeHost::watch(&path));
+        let ready = PaneEvent { ev: "ready".to_string(), ..PaneEvent::default() };
+        assert_eq!(follow.claude_session.as_deref(), Some("abc"));
+        assert!(!follow.pane_left(&ready), "the same session stays");
+        follow.claude_session = Some("other".to_string());
+        assert!(follow.pane_left(&ready), "another session in pane 7 is gone");
+        let state = PaneEvent { ev: "state".to_string(), pane: 7, ..PaneEvent::default() };
+        assert!(!follow.pane_left(&state), "only a ready looks again");
+        let mut listed = PaneInfo { session_id: None, transcript: Some("/x/b.jsonl".to_string()), ..PaneInfo::default() };
+        assert!(other_session(&listed, None, Some(Path::new("/x/a.jsonl"))));
+        assert!(!other_session(&listed, None, Some(Path::new("/x/b.jsonl"))));
+        listed.transcript = None;
+        assert!(!other_session(&listed, Some("abc"), Some(Path::new("/x/a.jsonl"))), "nothing known is not another");
     }
 
     /// zanagsu: the pane moves to another transcript (`/clear`, a resume)
