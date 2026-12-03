@@ -729,8 +729,12 @@ impl Follow {
         }
         // zanagsu: `!cmd` runs in the box's bash mode: Claude Code writes it
         // to the transcript and answers nothing, so it starts no turn (one
-        // started here would never end and leave the tab running).
-        if !self.busy && message.trim_start().starts_with('!') {
+        // started here would never end and leave the tab running). Only a
+        // leading `!` is one: the app sends ` !…` (a space first) for a prompt
+        // that starts with `!` and is no command, and Claude Code answers it.
+        // A `!cmd` Claude Code does answer with a turn turns the pane
+        // `working`, which opens the tab's turn (`on_event`).
+        if !self.busy && message.starts_with('!') {
             return self.respond(out, id, "prompt", json!({"disposition": "handled"}), true);
         }
         if self.busy {
