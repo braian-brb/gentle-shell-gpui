@@ -1005,7 +1005,10 @@ impl Follow {
         self.stream = Stream::default();
         if switched {
             let messages = self.messages.clone();
-            self.emit(&[json!({"type": "session_replaced", "messages": messages})], out)?;
+            self.emit(
+                &[json!({"type": "session_replaced", "messages": messages})],
+                out,
+            )?;
         }
         Ok(())
     }
@@ -2096,11 +2099,18 @@ fn agent_id(path: &Path) -> Option<String> {
 /// (else its `.meta.json`) was last written. `None` when neither can be read.
 fn finished_at(dir: &Option<PathBuf>, agent: &str) -> Option<u64> {
     let dir = dir.as_ref()?;
-    [format!("agent-{agent}.jsonl"), format!("agent-{agent}.meta.json")]
-        .iter()
-        .find_map(|name| std::fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok())
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|since| since.as_millis() as u64)
+    [
+        format!("agent-{agent}.jsonl"),
+        format!("agent-{agent}.meta.json"),
+    ]
+    .iter()
+    .find_map(|name| {
+        std::fs::metadata(dir.join(name))
+            .and_then(|m| m.modified())
+            .ok()
+    })
+    .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+    .map(|since| since.as_millis() as u64)
 }
 
 /// A subagent transcript's records name their agent in camel case
@@ -2719,7 +2729,9 @@ fn bare(text: &str) -> String {
 /// end of a long one, or the record the end of what scrolled).
 fn same_answer(screen: &str, record: &str) -> bool {
     let (screen, record) = (bare(screen), bare(record));
-    !screen.is_empty() && !record.is_empty() && (record.contains(&screen) || screen.contains(&record))
+    !screen.is_empty()
+        && !record.is_empty()
+        && (record.contains(&screen) || screen.contains(&record))
 }
 
 /// zanagsu: whether `text` (the pane's live item) is one of the texts of the
@@ -3435,7 +3447,10 @@ mod tests {
         );
         assert_eq!(of_type(&events, "agent_settled").len(), 1);
         // The record lands, with its markdown: nothing new in the chat.
-        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m9", "content": [{"type": "text", "text": "Sí, **terminé** todo."}]}})).unwrap();
         file.flush().unwrap();
         let mut out = Vec::new();
@@ -3470,12 +3485,20 @@ mod tests {
         follow.closing = Some(Instant::now() - RECORD_WAIT - Duration::from_millis(100));
         let mut out = Vec::new();
         follow.tick(&mut out).unwrap();
-        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m9", "content": [{"type": "text", "text": "Sí, terminé todo. Y además revisé los tests."}]}})).unwrap();
         file.flush().unwrap();
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
-        assert_eq!(of_type(&events_from(&out), "message_end").len(), 1, "{:?}", events_from(&out));
+        assert_eq!(
+            of_type(&events_from(&out), "message_end").len(),
+            1,
+            "{:?}",
+            events_from(&out)
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -4429,7 +4452,11 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
-        assert!(now - ended > 3_600_000, "ended {} s ago: {agents}", (now - ended) / 1000);
+        assert!(
+            now - ended > 3_600_000,
+            "ended {} s ago: {agents}",
+            (now - ended) / 1000
+        );
         let _ = std::fs::remove_dir_all(transcript.parent().unwrap());
     }
 
