@@ -36,8 +36,11 @@ impl SessionView {
             self.note("Wait for the conversation fork to finish.".into(), cx);
             return;
         }
-        // zanagsu: the box's images go as the prompt's own (draft.rs).
-        self.adopt_box_images(window, cx);
+        // zanagsu: the box's images go as the prompt's own (draft.rs); a `!`
+        // command carries none, so they stay the box's and never stop it.
+        if !self.composer.read(cx).value().trim_start().starts_with('!') {
+            self.adopt_box_images(window, cx);
+        }
         let typed = self.composer.read(cx).value().trim().to_string();
         if self.pasted.is_empty()
             && let Some((name, _)) = builtins::split_command(&typed)
@@ -216,6 +219,14 @@ impl SessionView {
 
         if let Some(command) = text.strip_prefix('!').filter(|_| shell) {
             self.draft_sent();
+            // zanagsu: a followed Claude Code pane runs `!cmd` in its own box
+            // (its bash mode) and writes it to the transcript; the bridge has
+            // no shell of its own to run it in.
+            if self.follow.is_some() {
+                self.send_prompt_with(text, Vec::new(), cx);
+                cx.notify();
+                return;
+            }
             self.run_shell(command, cx);
             cx.notify();
             return;
