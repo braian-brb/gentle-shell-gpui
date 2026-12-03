@@ -321,16 +321,13 @@ impl Follow {
         let Ok(panes) = self.host.list() else {
             return false;
         };
-        match panes.iter().find(|info| info.id == self.pane) {
-            None => true,
-            // zanagsu: another session where the followed pane sat is that
-            // pane after a `/clear` while the stream was down (#44): it
-            // stays, and its new transcript comes with its next event.
-            Some(info) => {
-                other_session(info, self.claude_session.as_deref(), self.transcript.as_deref())
-                    && self.place.as_ref() != Some(&(info.space, info.tab, info.cwd.clone()))
-            }
-        }
+        left_on_ready(
+            &panes,
+            self.pane,
+            self.claude_session.as_deref(),
+            self.transcript.as_deref(),
+            self.place.as_ref(),
+        )
     }
 
     /// zanagsu: how long the loop waits for a command or an event before it
@@ -2169,6 +2166,38 @@ pub(crate) fn pane_gone(host: &dyn PaneHost, pane: u64, event: &PaneEvent) -> bo
     }
 }
 
+/// zanagsu: after a (re)opened stream, whether the followed pane (`pane`,
+/// running `session` / `transcript`, at `place`) is gone from `panes`.
+/// Another session where it sat is that pane after a `/clear` while the
+/// stream was down: it stays, and its new transcript comes with its next
+/// event. #44: unless its own session is listed under another number: a
+/// zterm restart renumbered the panes (two Claude Code in split, same tab
+/// and folder, can swap numbers), and the place matched the wrong one. The
+/// pane is told by its session, not by its folder or its order.
+fn left_on_ready(
+    panes: &[PaneInfo],
+    pane: u64,
+    session: Option<&str>,
+    transcript: Option<&Path>,
+    place: Option<&(u64, u64, String)>,
+) -> bool {
+    let Some(info) = panes.iter().find(|info| info.id == pane) else {
+        return true;
+    };
+    if !other_session(info, session, transcript) {
+        return false;
+    }
+    let ours = |other: &PaneInfo| {
+        let known = (other.session_id.is_some() && session.is_some())
+            || (other.transcript.is_some() && transcript.is_some());
+        known && !other_session(other, session, transcript)
+    };
+    if panes.iter().any(|other| other.id != pane && ours(other)) {
+        return true;
+    }
+    place != Some(&(info.space, info.tab, info.cwd.clone()))
+}
+
 /// #38b: whether the pane listed runs another Claude Code session than the
 /// one followed (`session`, `transcript`). Only what both sides know counts:
 /// a pane whose session is not known yet is not taken for another.
@@ -3769,6 +3798,40 @@ mod tests {
         assert!(!other_session(&listed, None, Some(Path::new("/x/b.jsonl"))));
         listed.transcript = None;
         assert!(!other_session(&listed, Some("abc"), Some(Path::new("/x/a.jsonl"))), "nothing known is not another");
+    }
+
+    /// zanagsu (#44): two Claude Code in split, same zterm tab and folder;
+    /// after a zterm restart the bridge knows its pane by its session, not
+    /// by the place (both share it) nor by the number (it can be the other's).
+    #[test]
+    fn after_a_restart_the_pane_is_told_by_its_session() {
+        let pane = |id: u64, session: &str| PaneInfo {
+            id,
+            space: 1,
+            tab: 1,
+            cwd: "/w".to_string(),
+            session_id: Some(session.to_string()),
+            transcript: Some(format!("/x/{session}.jsonl")),
+            ..PaneInfo::default()
+        };
+        let place = (1, 1, "/w".to_string());
+        let ours = Path::new("/x/a.jsonl");
+        // Followed pane 1 ran session a. The restart swapped the numbers.
+        let swapped = [pane(1, "b"), pane(2, "a")];
+        assert!(left_on_ready(&swapped, 1, Some("a"), Some(ours), Some(&place)), "the place matched the other Claude");
+        // Same numbers: stays.
+        let same = [pane(1, "a"), pane(2, "b")];
+        assert!(!left_on_ready(&same, 1, Some("a"), Some(ours), Some(&place)));
+        // A `/clear` while the stream was down: a new session, the old one is
+        // nowhere, same place: the same pane.
+        let cleared = [pane(1, "c"), pane(2, "b")];
+        assert!(!left_on_ready(&cleared, 1, Some("a"), Some(ours), Some(&place)));
+        // Gone, or another session somewhere else.
+        assert!(left_on_ready(&[pane(2, "b")], 1, Some("a"), Some(ours), Some(&place)));
+        let elsewhere = (1, 2, "/w".to_string());
+        assert!(left_on_ready(&cleared, 1, Some("a"), Some(ours), Some(&elsewhere)));
+        // Nothing known about the followed session yet: not taken for another.
+        assert!(!left_on_ready(&swapped, 1, None, None, Some(&place)));
     }
 
     /// zanagsu: the pane moves to another transcript (`/clear`, a resume)
