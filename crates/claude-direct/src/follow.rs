@@ -338,6 +338,7 @@ impl Follow {
                     Ok(host) => host,
                     Err(_) => return,
                 };
+                let opened = Instant::now();
                 let mut events = match host.events(&[pane]) {
                     Ok(events) => events,
                     Err(_) => {
@@ -359,7 +360,16 @@ impl Follow {
                     }
                 }
                 drop(events);
-                backoff = Duration::from_millis(200);
+                // zanagsu: a stream that ends at once (zterm down, the session
+                // restarting: `zterm events` starts and exits) backs off like
+                // one that fails to start; it was opened again every 200 ms
+                // for as long as the host stayed away. One that ran a while
+                // ended for its own reasons: it is opened again soon.
+                backoff = if opened.elapsed() >= Duration::from_secs(2) {
+                    Duration::from_millis(200)
+                } else {
+                    (backoff * 2).min(Duration::from_secs(5))
+                };
                 std::thread::sleep(backoff);
             }
         });
