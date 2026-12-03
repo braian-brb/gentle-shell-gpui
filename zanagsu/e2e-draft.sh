@@ -43,7 +43,9 @@ GS=$(realpath "${GS_BIN:-$here/target/dist/gentle-shell-gpui}")
 BRIDGE=$(realpath "${BRIDGE_BIN:-$(dirname "$GS")/gsg-claude-direct}")
 ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-draft.XXXXXX")
-S=e2e-draft
+# Its own session name: another e2e-draft (another worktree) may run at the
+# same time, and the bridge is told apart by it below.
+S=e2e-draft-$$
 
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK \
     ZTERM_SESSION ZTERM_PANE ZTERM_AGENT_ID ZTERM_AGENT_PID
@@ -122,7 +124,7 @@ echo "== real claude (haiku) in pane $pane"
 z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state WAYLAND_DISPLAY=$WAYLAND_DISPLAY claude --model claude-haiku-5-5" >/dev/null
 z keys "$pane" Enter >/dev/null
 wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
-wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--follow-pane $pane( |\$)'" || fail "the desktop never followed pane $pane"
+wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane $pane( |\$)'" || fail "the desktop never followed pane $pane"
 sleep 3
 is_box "" || fail "the box is not empty at the start: '$(box)'"
 shot 0-up
