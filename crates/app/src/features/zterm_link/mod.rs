@@ -96,6 +96,16 @@ enum Msg {
     /// `true` for the snapshot a new stream starts with.
     Focus(u64, bool),
     Error,
+    /// zanagsu: a command of ours the host refused (what it said): Alt+C
+    /// (`Space`) and Alt+A (`Tab`) stop waiting for what they asked.
+    Failed(Asked, String),
+}
+
+/// zanagsu: what a refused command had asked the host for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Asked {
+    Space,
+    Tab,
 }
 
 /// The link's live state, owned by the workspace.
@@ -120,9 +130,11 @@ pub struct Link {
     pub open: std::collections::HashSet<u64>,
     /// The space the rail last chose: whose tabs the top strip shows.
     pub selected: Option<u64>,
-    /// zanagsu: Alt+C asked the host for a space; the spaces there were then.
-    /// The first read with one more opens its pane here.
-    pub awaiting_space: Option<std::collections::HashSet<u64>>,
+    /// zanagsu: Alt+C asked the host for a space; the spaces there were then,
+    /// and when it asked. The first read with one more opens its pane here;
+    /// it stops waiting when the host refuses, or after 15 s (a space that
+    /// shows up later is not pulled onto the screen).
+    pub awaiting_space: Option<(std::collections::HashSet<u64>, std::time::Instant)>,
     /// zanagsu: Alt+A asked the host for a tab in this space; the panes
     /// there were then, and when it asked. The first read with a new pane in it
     /// opens it here; after 15 s (the tab never came) it stops waiting.
@@ -130,6 +142,11 @@ pub struct Link {
     /// The first read already chose the space to open.
     seeded: bool,
     rx: Option<Receiver<Msg>>,
+    /// zanagsu: where the commands run off the UI thread say they failed.
+    tx: Option<std::sync::mpsc::Sender<Msg>>,
+    /// zanagsu: what the host refused since the workspace last looked, for
+    /// it to say (a notice); taken with [`Link::take_failures`].
+    failures: Vec<String>,
     /// A thread may read the panes again now.
     dirty: Option<Arc<AtomicBool>>,
     /// Where it polls and drops the finished work; set by the workspace.
@@ -318,6 +335,7 @@ impl Link {
         });
         let (tx, rx) = std::sync::mpsc::channel();
         self.rx = Some(rx);
+        self.tx = Some(tx.clone());
         let dirty = Arc::new(AtomicBool::new(true));
         self.dirty = Some(dirty.clone());
 
@@ -481,6 +499,14 @@ impl Link {
                         changed = true;
                     }
                 }
+                Ok(Msg::Failed(asked, said)) => {
+                    match asked {
+                        Asked::Space => self.awaiting_space = None,
+                        Asked::Tab => self.awaiting_tab = None,
+                    }
+                    self.failures.push(said);
+                    changed = true;
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
             }
@@ -608,27 +634,50 @@ impl Link {
     }
 
     /// A new tab in `space` (when named) working in `cwd`, running `run`
-    /// instead of the shell when given, off the UI thread.
+    /// instead of the shell when given, off the UI thread. zanagsu: when the
+    /// host refuses, Alt+A stops waiting for it and the workspace says so.
     pub fn create_tab(&self, space: Option<u64>, cwd: &str, run: Option<&str>) {
-        let Some(host) = self.host.clone() else {
-            return;
-        };
         let cwd = cwd.to_string();
         let run = run.map(str::to_string);
-        std::thread::spawn(move || {
-            let _ = host.create_tab(space, &cwd, run.as_deref());
+        self.off_thread(Asked::Tab, "open a tab", move |host| {
+            host.create_tab(space, &cwd, run.as_deref())
         });
     }
 
-    /// A new space working in `cwd`, off the UI thread.
+    /// A new space working in `cwd`, off the UI thread. zanagsu: when the
+    /// host refuses, Alt+C stops waiting for it and the workspace says so.
     pub fn create_space(&self, cwd: &str) {
+        let cwd = cwd.to_string();
+        self.off_thread(Asked::Space, "open a space", move |host| {
+            host.create_space(&cwd)
+        });
+    }
+
+    /// zanagsu: run `op` on the host off the UI thread; its failure comes
+    /// back to [`Link::poll_once`] as what the host said, `what` naming it.
+    fn off_thread(
+        &self,
+        asked: Asked,
+        what: &'static str,
+        op: impl FnOnce(&dyn PaneHost) -> anyhow::Result<()> + Send + 'static,
+    ) {
         let Some(host) = self.host.clone() else {
             return;
         };
-        let cwd = cwd.to_string();
+        let tx = self.tx.clone();
+        let kind = host.kind();
         std::thread::spawn(move || {
-            let _ = host.create_space(&cwd);
+            if let Err(error) = op(host.as_ref())
+                && let Some(tx) = tx
+            {
+                let _ = tx.send(Msg::Failed(asked, format!("{kind} could not {what}: {error}")));
+            }
         });
+    }
+
+    /// zanagsu: what the host refused since the last call, oldest first.
+    pub fn take_failures(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.failures)
     }
 
     /// zanagsu: move space `space` one place down (`by` = 1) or up (`by` =

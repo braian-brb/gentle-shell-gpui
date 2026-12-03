@@ -92,6 +92,11 @@ impl Workspace {
                     this.zterm_link.user_nav = false;
                     this.zterm_adopt_kept(window, cx);
                     if this.zterm_link.poll_once() {
+                        // zanagsu: what zterm refused (Alt+C, Alt+A) is said,
+                        // not dropped.
+                        for said in this.zterm_link.take_failures() {
+                            window.push_notification(Notification::warning(said), cx);
+                        }
                         this.zterm_open_awaited(window, cx);
                         this.zterm_unfollowed(window, cx);
                         this.zterm_autoopen(window, cx);
@@ -1435,7 +1440,7 @@ impl Workspace {
     /// host lists it (`zterm_open_awaited`).
     pub(super) fn zterm_new_space_in(&mut self, cwd: &Path) {
         let known = self.zterm_link.rows().iter().map(|row| row.space).collect();
-        self.zterm_link.awaiting_space = Some(known);
+        self.zterm_link.awaiting_space = Some((known, std::time::Instant::now()));
         self.zterm_link.create_space(&cwd.display().to_string());
         self.zterm_link.refresh_now();
     }
@@ -1463,7 +1468,15 @@ impl Workspace {
             self.zterm_link.user_moved();
             self.open_zterm_pane(&row, window, cx);
         }
-        let Some(known) = self.zterm_link.awaiting_space.as_ref() else {
+        if self
+            .zterm_link
+            .awaiting_space
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(15))
+        {
+            self.zterm_link.awaiting_space = None;
+        }
+        let Some((known, _)) = self.zterm_link.awaiting_space.as_ref() else {
             return;
         };
         let Some(row) = self
