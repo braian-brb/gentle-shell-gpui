@@ -250,7 +250,15 @@ impl SessionView {
         let mut images = std::mem::take(&mut self.attachments);
         let files = std::mem::take(&mut self.files);
         // What the prompt says: the text, then where the agent reads the files.
-        let message = self.prompt_message(&text, &files);
+        let mut message = self.prompt_message(&text, &files);
+        // zanagsu: a prompt whose text starts with `!` (a paste that does) is
+        // no shell command, but a followed Claude Code pane takes a leading
+        // `!` in its box as bash mode however it got there, and ran it. A
+        // space ahead keeps the box in prompt mode (Claude Code trims it), and
+        // a held prompt is told from a held `!cmd` by its first character.
+        if self.follow.is_some() && message.starts_with('!') {
+            message.insert(0, ' ');
+        }
         // zanagsu: the pane's box held this draft too, and it goes with it.
         self.draft_sent(&message);
         // zanagsu: a push still filling the pane's box goes first.
