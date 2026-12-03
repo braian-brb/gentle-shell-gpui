@@ -319,3 +319,29 @@ mod tests {
         assert_eq!(spans[&7].took, None);
     }
 }
+
+/// zanagsu (fluidez #8): how often the chat's moving "working" indicators
+/// (the ✿ and its shimmering label, the composer's orbit) redraw the live
+/// layer: the working glyph's step, so the three share one clock (one frame
+/// key per view and delay) at ~8 fps instead of 30.
+pub(in crate::features::session) const INDICATOR_FRAME: Duration = Duration::from_millis(120);
+
+/// `build`'s indicators built still (they ask no 33 ms frames), redrawn
+/// every [`INDICATOR_FRAME`] instead. Only on the live layer: the slot's
+/// held copy, painted inside `owner` (the conversation), asks for nothing.
+pub(in crate::features::session) fn on_indicator_clock(
+    owner: EntityId,
+    build: impl FnOnce() -> Div,
+) -> Div {
+    crate::shared::ui::still(build).child(
+        canvas(
+            move |_, window, cx| {
+                if window.current_view() != owner {
+                    crate::shared::ui::request_frame_in(INDICATOR_FRAME, window, cx);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .size_0(),
+    )
+}

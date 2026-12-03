@@ -35,7 +35,7 @@ impl SessionView {
     /// overlay. Round buttons get a round lap (the orbit's corner radius
     /// clamps to a circle); Bar's framed Stop follows its corners; Prompt's
     /// words get none.
-    fn action_ring(&self, style: InputStyle) -> Option<Div> {
+    fn action_ring(&self, style: InputStyle, owner: EntityId) -> Option<Div> {
         /// How far outside the button the light runs.
         const GAP: f32 = 3.;
         let radius = match style {
@@ -46,7 +46,8 @@ impl SessionView {
         self.busy().then(|| {
             self.live_slots
                 .slot("action-ring", move || {
-                    ui::orbit(ui::petal(), radius).into_any_element()
+                    super::live::on_indicator_clock(owner, || ui::orbit(ui::petal(), radius))
+                        .into_any_element()
                 })
                 .absolute()
                 .top(px(-GAP))
@@ -705,7 +706,7 @@ impl SessionView {
             .relative()
             .flex_shrink_0()
             .child(action_button)
-            .children(self.action_ring(style));
+            .children(self.action_ring(style, cx.entity_id()));
         let spacer = || div().flex_1().min_w_0();
         let row = || h_flex().w_full().min_w_0().gap_1p5().items_center();
         // The line or frame a focused composer lights up.
