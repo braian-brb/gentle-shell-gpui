@@ -30,6 +30,7 @@
 # so they build nothing themselves and can run at once.
 # Lanes: every lane runs at once; the steps of one lane run in order. draft,
 # live and hot-follow run split in groups (name:group), one process each.
+# A step listed in $alone leaves its lane and runs after the lanes, alone.
 # A red step listed in $retry gets ONE more run, alone, after the lanes
 # ("ok (reintento a solas)"); live, draft and hot-follow spend the real
 # account and are never retried. GATE_JOBS=1: everything in series.
@@ -45,7 +46,14 @@ set -u
 lanes=${GATE_LANES:-"hot-daily hot-follow:a hot-follow:b zterm-keys sync live:1 live:2 live:3 chat-media draft:a draft:b draft:c chat latency"}
 # Steps (by name) that run under nice -n 10, and those retried once alone.
 niced=""
-retry="latency sync"
+retry="latency"
+# Steps that run after the lanes, one by one and with nothing else: sync
+# (e2e-sync, 250 ms limits) failed EVERY parallel run (1-10 s late: the
+# follow tab, a rename) and passed alone each time. It is not CPU: it passed
+# beside the five lanes that spend no account plus 12 busy loops (load 16-23);
+# what delays it are the lanes running a real Claude Code (live, draft,
+# hot-follow). Run after them by design instead of failing and retrying.
+alone="sync"
 # chat (e2e-chat.sh) and latency (e2e-latency.sh) came with their branches: a
 # tree without them skips them, and says so.
 optional="chat latency"
@@ -166,7 +174,18 @@ if [ $# -gt 0 ]; then
     lanes=$kept
 fi
 order=$(echo "$lanes" | tr , ' ')
-[ "${GATE_JOBS:-}" = 1 ] && lanes=$(echo $order | tr ' ' ,)
+# The $alone steps leave their lanes: they run after them (below).
+after=""
+kept=""
+for lane in $lanes; do
+    l=""
+    for step in $(echo "$lane" | tr , ' '); do
+        if has "$alone" "${step%%:*}"; then after="$after $step"; else l=${l:+$l,}$step; fi
+    done
+    [ -n "$l" ] && kept="$kept $l"
+done
+lanes=$kept
+[ "${GATE_JOBS:-}" = 1 ] && lanes=$(echo $lanes | tr ' ' ,)
 
 # One step: runs it, prints its line and leaves "<result> <secs>" in $run/<step>.res.
 step() {
@@ -203,6 +222,10 @@ for lane in $lanes; do
     ( for st in $(echo "$lane" | tr , ' '); do step "$st"; done ) &
 done
 wait
+for st in $after; do
+    echo "note  $st: after the lanes, alone"
+    step "$st"
+done
 
 # Retries: alone, after every lane is done (latency is timing-sensitive).
 for st in $order; do
