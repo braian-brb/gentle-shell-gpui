@@ -40,6 +40,12 @@
 #      pasted again on every pause)
 #  15. a long paste that starts with `!`, sent: a prompt to the model, not a
 #      bash command (bug #34: the pane ran it in its shell)
+#  16. a long paste in zterm's box, then typed on in the composer: the paste
+#      stays (bug #31: the push typed over it with Ctrl+U)
+#  17. a prompt stopped right after it was sent: what Claude Code gives back to
+#      its box comes back to the composer (bug #65: the desktop kept hiding
+#      it as "just sent" and the next send wiped it). Skipped when the
+#      model answered before the stop.
 #
 # USES THE REAL CLAUDE ACCOUNT (haiku): cases 7 and 8 send two short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
@@ -317,5 +323,36 @@ sent_bang() { cat "$proj"/*.jsonl 2>/dev/null | grep -q 'e2e-paste-bang'; }
 wait_for 20 sent_bang || fail "15: the paste never reached the pane's transcript"
 cat "$proj"/*.jsonl | grep -q 'bash-input>echo e2e-paste-bang' && fail "15: the pane ran the paste as a bash command"
 wait_for 60 turn_over || fail "15: the turn did not end"
+
+echo "== 16. a long paste in zterm's box survives typing in the composer"
+swaymsg -q 'workspace 2'
+z send "$pane" "$(seq 1 10 | sed 's/^/fila /')" >/dev/null
+has_token() { box | grep -q 'Pasted text'; }
+wait_for 4 has_token || fail "16: the paste did not fold in the box: '$(box)'"
+sleep 1
+swaymsg -q 'workspace 1'
+sleep 1
+wtype -s 300 " fin"
+sleep 3
+case "$(box)" in *"Pasted text"*fin) ;; *) fail "16: the paste in the box was typed over: '$(box)'" ;; esac
+z keys "$pane" ctrl+e ctrl+u ctrl+u ctrl+u ctrl+u >/dev/null
+box_settles "" "16 box emptied in zterm"
+sleep 1
+
+echo "== 17. a prompt stopped right after sending comes back to the composer"
+stopped="escribi un poema muy largo sobre el mar e2e-stop"
+wtype -s 5 "$stopped" -k Return
+sleep 0.3
+wtype -s 50 -k Escape -k Escape
+sleep 2
+if box | grep -q 'e2e-stop'; then
+    back() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -q 'e2e-stop'; }
+    wait_for 5 back || fail "17: the box holds the stopped prompt but the composer never took it: $(grep -a draft-trace "$tmp/gs.log" | tail -n2)"
+    n_bs=${#stopped}; bs
+    box_settles "" "17 erased"
+else
+    echo "17 skipped: Claude Code did not give the prompt back (it answered first)"
+    wait_for 60 turn_over || true
+fi
 
 echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt)"
