@@ -36,9 +36,11 @@ mkdir -p "$tmp/bin"
 # With $tmp/state-on it also says "claude idle" like the SessionStart hook (step 7).
 cat >"$tmp/bin/claude" <<EOF
 #!/bin/sh
+# Its pid, for cleanup: the session going away does not take this along.
+echo \$\$ >>"$tmp/fake.pids"
 echo "FAKE-CLAUDE \$*"
 [ -e "$tmp/state-on" ] && ZTERM_AGENT_PID=\$\$ "$HOME/.local/bin/zterm-agent-state" claude idle </dev/null
-sleep 600
+exec sleep 600
 EOF
 chmod +x "$tmp/bin/claude"
 export PATH="$tmp/bin:$PATH"
@@ -50,6 +52,7 @@ EOF
 
 pids=""
 cleanup() {
+    [ -f "$tmp/fake.pids" ] && kill $(cat "$tmp/fake.pids") 2>/dev/null || true
     "$ZTERM" --kill-session "$S" >/dev/null 2>&1 || true
     for p in $pids; do kill "$p" 2>/dev/null || true; done
     if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
