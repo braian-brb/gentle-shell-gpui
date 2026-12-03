@@ -15,8 +15,10 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 GS=$(realpath "${GS_BIN:-$here/target/debug/gentle-shell-gpui}")
 ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-e2e-sync.XXXXXX")
-S=e2e-sync
-LIMIT_MS=1000
+# Its own session name per run: pgrep below matches by it, and another
+# worktree may be running this same e2e at once.
+S=e2e-sync-$$
+LIMIT_MS=${LIMIT_MS:-250}
 
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK \
     ZTERM_SESSION ZTERM_PANE ZTERM_AGENT_ID ZTERM_AGENT_PID
@@ -91,10 +93,10 @@ rwait() {
     [ "$ms" -le "$limit" ]
 }
 shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
-procs() { pgrep -af "gsg-claude-direct|gentle-shell-gpui" | grep -F host-session || true; }
+procs() { pgrep -af "gsg-claude-direct|gentle-shell-gpui" | grep -F -- "--host-session $S " || true; }
 # 1 when a follow bridge for $1 runs here, 0 when not (so rwait checks it).
 follow_pids() { pgrep -f "gsg-claude-direct.*--host-session $S .*--follow-pane $1( |\$)" >/dev/null && echo 1 || echo 0; }
-attached() { pgrep -f "pane-attach $1( |\$)" >/dev/null && echo yes || echo no; }
+attached() { pgrep -f "pane-attach $1 --session $S( |\$)" >/dev/null && echo yes || echo no; }
 agent_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .agent // "none"'; }
 key() { wtype -s 300 "$@"; sleep 0.4; }
 typed_in() {
