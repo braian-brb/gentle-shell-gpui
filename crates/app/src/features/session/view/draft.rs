@@ -1063,7 +1063,7 @@ fn find_pasted(
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftShare, box_numbers, same, shows_sent, takes_push};
+    use super::{DraftShare, box_numbers, first_read, same, shows_sent, takes_push};
 
     /// The person typed in the composer and somebody typed in zterm meanwhile:
     /// the box is not what this side last saw, so it wins and no push goes.
