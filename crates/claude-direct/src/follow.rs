@@ -2685,7 +2685,13 @@ impl Stream {
                 self.index
             }
         };
-        events.push(self.update(index, "text_end", json!({"content": text})));
+        // zanagsu: the same text grown at its end (the usual case while the
+        // pane writes) goes as its new part; only a change above it (a line
+        // re-wrapped, the head scrolled) sends the whole text again.
+        match self.live.as_ref().and_then(|(_, shown)| text.strip_prefix(shown.as_str())) {
+            Some(tail) => events.push(self.update(index, "text_delta", json!({"delta": tail}))),
+            None => events.push(self.update(index, "text_end", json!({"content": text}))),
+        }
         self.live = Some((index, text.to_string()));
         events
     }
@@ -3118,6 +3124,24 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use pane_host::{EventStream, PaneInfo};
+
+    /// The live text after each update that changes it: a whole text
+    /// (`text_end`) or the last one grown by its new part (`text_delta`).
+    fn live_texts(events: &[Value]) -> Vec<String> {
+        let mut texts: Vec<String> = Vec::new();
+        for update in events.iter().map(|event| &event["assistantMessageEvent"]) {
+            match update["type"].as_str() {
+                Some("text_end") => texts.push(update["content"].as_str().unwrap().to_string()),
+                Some("text_delta") => {
+                    let grown = texts.last().cloned().unwrap_or_default()
+                        + update["delta"].as_str().unwrap();
+                    texts.push(grown);
+                }
+                _ => {}
+            }
+        }
+        texts
+    }
 
     pub(super) fn fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/follow-transcript.jsonl")
@@ -3591,11 +3615,7 @@ mod tests {
         follow.live(&mut out).unwrap();
         let events = events_from(&out);
         assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
-        let texts: Vec<_> = events
-            .iter()
-            .filter(|event| event["assistantMessageEvent"]["type"] == "text_end")
-            .map(|event| event["assistantMessageEvent"]["content"].as_str().unwrap())
-            .collect();
+        let texts = live_texts(&events);
         assert_eq!(texts, ["Miro los", "Miro los videos  \nuno por uno."]);
 
         // Its record lands in the same message, once, and the screen's item
@@ -3823,11 +3843,7 @@ mod tests {
         let events = events_from(&out);
         assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
         assert!(of_type(&events, "message_end").is_empty(), "{events:?}");
-        let texts: Vec<_> = events
-            .iter()
-            .filter(|event| event["assistantMessageEvent"]["type"] == "text_end")
-            .map(|event| event["assistantMessageEvent"]["content"].as_str().unwrap())
-            .collect();
+        let texts = live_texts(&events);
         assert_eq!(
             texts,
             ["Miro los videos", "Miro los videos  \nuno por uno."],
