@@ -1733,10 +1733,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(space) = self.zterm_link.current_space() else {
+        let focused = self.zterm_focused_row();
+        // zanagsu (#84): the space of the pane on screen when it is one of
+        // zterm's, not the one the rail chose last (another space's chat may
+        // be the one in front).
+        let Some(space) = focused
+            .as_ref()
+            .map(|row| row.space)
+            .or_else(|| self.zterm_link.current_space())
+        else {
             return false;
         };
-        let focused = self.zterm_focused_row();
         let (want_agent, cwd) = match &focused {
             Some(row) => (row.agent.is_none(), PathBuf::from(&row.cwd)),
             None => (kind != Some(PaneKind::Agent), cwd),
