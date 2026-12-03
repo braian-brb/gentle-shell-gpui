@@ -458,7 +458,7 @@ impl Link {
                         self.dismissed.clear();
                         self.manual.clear();
                     }
-                    self.rows = rows;
+                    let before = std::mem::replace(&mut self.rows, rows);
                     // A state an event gave since this read started is newer
                     // than the read: kept, or the rail jumps back to the old
                     // state until the next read (half a second).
@@ -469,6 +469,12 @@ impl Link {
                             row.state = state.clone();
                         }
                     }
+                    // zanagsu (#80): the same panes as before redraw nothing:
+                    // a read every half second marked a change each time, and
+                    // the whole window redrew twice a second at rest.
+                    if self.rows != before || self.error.is_some() || !self.listed {
+                        changed = true;
+                    }
                     self.error = None;
                     self.failing_since = None;
                     self.listed = true;
@@ -478,8 +484,8 @@ impl Link {
                         self.open.insert(first.space);
                         self.selected = Some(first.space);
                         self.seeded = true;
+                        changed = true;
                     }
-                    changed = true;
                 }
                 Ok(Msg::State(pane, state)) => {
                     let state = event_state(&state);
@@ -1023,6 +1029,31 @@ mod tests {
         tx.send(Msg::Rows(vec![row])).unwrap();
         link.poll_once();
         assert!(link.dismissed.is_empty() && link.listed());
+    }
+
+    /// #80: a read with the same panes is no change (no redraw at rest).
+    #[test]
+    fn the_same_read_again_changes_nothing() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut link = Link {
+            rx: Some(rx),
+            ..Default::default()
+        };
+        let row = PaneInfo {
+            id: 1,
+            space: 1,
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![row.clone()])).unwrap();
+        assert!(link.poll_once());
+        tx.send(Msg::Rows(vec![row.clone()])).unwrap();
+        assert!(!link.poll_once());
+        let renamed = PaneInfo {
+            label: "otro".into(),
+            ..row
+        };
+        tx.send(Msg::Rows(vec![renamed])).unwrap();
+        assert!(link.poll_once());
     }
 
     #[test]
