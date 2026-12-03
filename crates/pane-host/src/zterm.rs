@@ -5,6 +5,7 @@
 //! `zterm close` (`zterm --skill` has the shape). The session's `--session`
 //! is only passed when it is not the default one, like zterm's own ctl.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -118,12 +119,25 @@ impl PaneHost for ZtermHost {
         if !output.status.success() {
             return Err(anyhow!("no {KIND} session {}", self.session));
         }
-        let mut panes = parse_panes(&String::from_utf8_lossy(&output.stdout));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut panes = parse_panes(&stdout);
         // zanagsu: Claude Code says it is there (its SessionStart hook) seconds
         // after it is on screen: until then its process in the pane says it,
         // so the pane is a chat from the start.
         if panes.iter().any(|pane| pane.agent.is_none()) {
-            let started = started_claudes(&self.session);
+            let started = match foreground_pids(&stdout) {
+                // zanagsu (#78): a zterm that names each pane's foreground
+                // process: only those are read, not every process's.
+                Some(fg) => fg
+                    .into_iter()
+                    .filter(|(_, pid)| {
+                        std::fs::read(format!("/proc/{pid}/cmdline"))
+                            .is_ok_and(|cmdline| interactive_claude(&cmdline))
+                    })
+                    .map(|(pane, _)| pane)
+                    .collect(),
+                None => started_claudes_cached(&self.session),
+            };
             for pane in &mut panes {
                 if pane.agent.is_none() && started.contains(&pane.id) {
                     pane.agent = Some("claude".to_string());
@@ -465,6 +479,43 @@ fn runs_in_pane(environ: &[u8], pane: &str, session: &str) -> bool {
     in_pane && own_session == session
 }
 
+/// zanagsu (#78): each pane's foreground process as `zterm ls` names it
+/// (`fg_pid`), or `None` for a zterm that does not (then `/proc` is swept).
+fn foreground_pids(ls: &str) -> Option<Vec<(u64, u32)>> {
+    let mut named = false;
+    let mut out = Vec::new();
+    for line in ls.lines() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let (Some(pane), Some(pid)) = (value["pane"].as_u64(), value["fg_pid"].as_u64()) else {
+            continue;
+        };
+        named = true;
+        out.push((pane, pid as u32));
+    }
+    named.then_some(out)
+}
+
+/// zanagsu (#78): [`started_claudes`] at most every 2 s per session: the
+/// sweep reads every process's `/proc` (235-328 ms measured with ~600) and
+/// the rail lists every half second. A `claude` typed in a shell pane of an
+/// older zterm turns into its chat up to 2 s later.
+fn started_claudes_cached(session: &str) -> std::collections::HashSet<u64> {
+    type Swept = (std::time::Instant, std::collections::HashSet<u64>);
+    static CACHE: std::sync::Mutex<Option<HashMap<String, Swept>>> = std::sync::Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if let Some((at, panes)) = cache.get(session)
+        && at.elapsed() < std::time::Duration::from_secs(2)
+    {
+        return panes.clone();
+    }
+    let panes = started_claudes(session);
+    cache.insert(session.to_string(), (std::time::Instant::now(), panes.clone()));
+    panes
+}
+
 /// zanagsu: the panes of `session` whose foreground process is an interactive
 /// Claude Code (`claude` without `-p`/`--print`: a script's one-shot run in a
 /// shell pane is not the pane's agent).
@@ -613,6 +664,14 @@ mod tests {
         assert_eq!(transcript_path(&projects, "/home/x/Dev/a.b", "s2"), Some(other.join("s2.jsonl")));
         assert_eq!(transcript_path(&projects, "/home/x/Dev/a.b", "s3"), None);
         std::fs::remove_dir_all(&projects).unwrap();
+    }
+
+    #[test]
+    fn a_zterm_that_names_the_foreground_process_spares_the_sweep() {
+        let new = "{\"pane\":1,\"fg\":\"fish\",\"fg_pid\":40}\n{\"pane\":2}\n{\"pane\":3,\"fg\":\"claude\",\"fg_pid\":77}";
+        assert_eq!(super::foreground_pids(new), Some(vec![(1, 40), (3, 77)]));
+        // An older zterm: no `fg_pid` anywhere, `/proc` is swept.
+        assert_eq!(super::foreground_pids("{\"pane\":1}\n{\"pane\":2}"), None);
     }
 
     #[test]
