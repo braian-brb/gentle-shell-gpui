@@ -4,7 +4,8 @@
 # its own headless sway (Hyprland never sees them), and fails if any fails.
 # A fix that breaks an older fix shows up here instead of in the user's hands.
 #
-#   sh zanagsu/gate.sh            all of them (~6-8 min)
+#   sh zanagsu/gate.sh            all of them (~8-10 min; e2e-hot-follow spends
+#                                 three short haiku turns of the real account)
 #   sh zanagsu/gate.sh sync live  only e2e-sync.sh and e2e-live.sh
 #
 # Builds target/dist from this tree first (cargo is incremental: seconds when
@@ -41,8 +42,8 @@ export BRIDGE_BIN BR
 # target/dist/gentle-shell-gpui in profile zanagsu execs the hot base when
 # target/hot-daily/live holds one (exec_hot_base): the e2e then drive the live
 # hot build, not the tree being checked. GSG_HOT=0 keeps them on GS_BIN.
-# The live desktop runs hot, though: e2e-hot-daily unsets
-# it itself and runs the tree's own hot build (target/hot) in a throwaway
+# The live desktop runs hot, though: e2e-hot-daily and e2e-hot-follow unset
+# it themselves and run the tree's own hot build (target/hot) in a throwaway
 # copy of the daily layout.
 export GSG_HOT=0
 
@@ -50,7 +51,7 @@ export GSG_HOT=0
 # fix/chat-2-latencia) come with their branches: until they are merged a
 # tree without them skips them, and says so.
 optional="chat latency"
-names=${*:-zterm-keys sync live chat-media hot-daily draft chat latency}
+names=${*:-zterm-keys sync live chat-media hot-daily draft chat latency hot-follow}
 logs=${TMPDIR:-/tmp}
 red=""
 skipped=""
