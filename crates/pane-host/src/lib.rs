@@ -304,7 +304,8 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     };
     // The prompt line and the rows under it that belong to the box, each with
     // whether it continues the row above.
-    let mut rows: Vec<(&str, Join)> = vec![(prompt_text(lines[marker])?, Join::Line)];
+    let mut rows: Vec<(&str, Join)> =
+        vec![(without_hint(prompt_text(lines[marker])?), Join::Line)];
     let mut last = lines[marker];
     // Every row of the draft under the prompt line keeps the box's two-column
     // padding, a wrapped one and a row the person broke (Shift+Enter) alike;
@@ -457,6 +458,21 @@ pub fn image_hashes_from_screen(screen: &str) -> Vec<String> {
 fn prompt_text(line: &str) -> Option<&str> {
     let rest = line.strip_prefix(['\u{203a}', '>'])?;
     Some(rest.strip_prefix([' ', '\u{a0}']).unwrap_or(rest))
+}
+
+/// zanagsu: Claude Code 2.1.336 draws its hint (`ctrl+y to paste deleted
+/// text`, after a Ctrl+U) at the right end of the prompt line itself, past a
+/// run of spaces: box, not text. Read as the draft, the composer took the
+/// hint and pushed it back. The draft is what comes before that run.
+fn without_hint(text: &str) -> &str {
+    let trimmed = text.trim_end();
+    if !HINTS.iter().any(|hint| trimmed.ends_with(hint)) {
+        return text;
+    }
+    match trimmed.rfind("   ") {
+        Some(gap) => text[..gap].trim_end_matches(' '),
+        None => text,
+    }
 }
 
 /// A rule of the box: a line drawn with `─`, a badge or a hint sitting in it
@@ -650,6 +666,19 @@ pub fn parse_event(line: &str) -> Option<PaneEvent> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_hint_at_the_end_of_the_prompt_line_is_not_the_draft() {
+        // Claude Code 2.1.336, right after a Ctrl+U: empty box, hint at the right.
+        let rule = format!("─ ✿ waiting for input {}", "─".repeat(58));
+        let empty = format!("{rule}\n›{}ctrl+y to paste deleted text\n", " ".repeat(49));
+        assert_eq!(draft_from_screen(&empty).as_deref(), Some(""));
+        let typed = format!("{rule}\n› hola{}ctrl+y to paste deleted text\n", " ".repeat(44));
+        assert_eq!(draft_from_screen(&typed).as_deref(), Some("hola"));
+        // A draft that only says the words, with no gap before them, stays.
+        let said = format!("{rule}\n› ctrl+y to paste deleted text\n");
+        assert_eq!(draft_from_screen(&said).as_deref(), Some("ctrl+y to paste deleted text"));
+    }
     /// zanagsu: an image pasted in zterm: the box's chip comes back as
     /// `[Image #1]` without zterm's caps, and the badge row names its hash.
     #[test]
