@@ -3,7 +3,7 @@
 # Never pushes. On a rebase conflict, a failed build or a red gate the
 # previous desktop stays and notify-send says what broke.
 #
-# The gate (zanagsu/gate.sh, every app e2e, ~5 min, outside the sandbox) runs
+# The gate (zanagsu/gate.sh, every app e2e, ~10 min, outside the sandbox) runs
 # on the new build before anything reaches the live desktop: a rebase git
 # merged without a word can undo a zanagsu fix. UPDATE_SKIP_GATE=1 installs
 # without it (the gate itself broken, an urgent upstream fix), and says so.
@@ -44,14 +44,9 @@ if ! HOT_DAILY=1 HOT_LINKER=${HOT_LINKER:-lld} sh zanagsu/hot-app.sh; then
   git reset -q --hard "$old"
   fail "hot build failed on $(git rev-parse --short origin/main); branch back to ${old%${old#???????}}, previous desktop kept"
 fi
-# A failed cargo build leaves target/dist's binary as it was.
-if ! cargo build --profile dist --locked -p gentle-shell-gpui; then
-  git reset -q --hard "$old"
-  fail "build failed on $(git rev-parse --short origin/main); branch back to ${old%${old#???????}}, previous binary kept"
-fi
 # The claude profile's bridge, under the name the profile spawns, built
-# before the gate (its e2e run it) and the install (app and bridge land
-# together). Optional: a checkout without the crate just says so.
+# after the gate and before the install (app and bridge land together). Optional: a
+# checkout without the crate just says so.
 bridge() {
   [ -f crates/claude-direct/Cargo.toml ] || { echo "update.sh: no crates/claude-direct, the claude profile has no bridge"; return 0; }
   if ! cargo build --profile dist --locked -p claude-direct; then
@@ -68,18 +63,22 @@ bridge() {
     echo "update.sh: claude-direct built no binary; the claude profile has none" >&2
   fi
 }
-bridge
+# The gate builds the tree into target/gate (main checkout) and runs its e2e
+# there: target/dist, where the live desktop launches its bridge from and the
+# hot base falls back to, stays untouched until the gate is green.
 if [ "${UPDATE_SKIP_GATE:-}" = 1 ]; then
   echo "update.sh: UPDATE_SKIP_GATE=1: installing without the gate" >&2
   command -v notify-send >/dev/null && notify-send "gentle-shell-gpui (zanagsu)" "update without the gate (UPDATE_SKIP_GATE=1)"
-elif ! GS_BIN="$PWD/target/dist/gentle-shell-gpui" sh zanagsu/gate.sh; then
-  # target/dist already holds the new binaries (the live desktop launches
-  # its bridge from there): build the previous tree's back.
+elif ! sh zanagsu/gate.sh; then
   git reset -q --hard "$old"
-  cargo build --profile dist --locked -p gentle-shell-gpui || echo "update.sh: could not rebuild the previous target/dist" >&2
-  bridge
   fail "gate RED on $(git rev-parse --short origin/main) (logs: ${TMPDIR:-/tmp}/gate-*.log); branch back to ${old%${old#???????}}, nothing installed"
 fi
+# A failed cargo build leaves target/dist's binary as it was.
+if ! cargo build --profile dist --locked -p gentle-shell-gpui; then
+  git reset -q --hard "$old"
+  fail "build failed on $(git rev-parse --short origin/main); branch back to ${old%${old#???????}}, previous binary kept"
+fi
+bridge
 HOT_DAILY=1 sh zanagsu/hot-app.sh install || fail "could not install target/hot-daily/live"
 back
 echo "update.sh: built target/dist/gentle-shell-gpui on $(git rev-parse --short origin/main)"
