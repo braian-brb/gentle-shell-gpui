@@ -472,7 +472,10 @@ impl Desktop {
         // its subagent was listed) ends with it.
         if let Some(job) = self.jobs.get_mut(id) {
             job.status = status.to_string();
-            job.ended_at = ended_at;
+            // zanagsu: the notification read again when Claude Code takes it
+            // into a turn (its queue entry already ended the job) keeps the
+            // first end.
+            job.ended_at = job.ended_at.or(ended_at);
             moved = true;
         }
         moved

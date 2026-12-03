@@ -1448,7 +1448,14 @@ impl Follow {
         let content = record["content"].as_str().unwrap_or_default().to_string();
         // A job or subagent announcing its end waits in the same queue, but
         // it is no prompt of the person's: the Desktop lists take it instead.
+        // zanagsu: its enqueue is already the job's end. The `user` record
+        // that repeats it comes only when Claude Code takes it into a turn,
+        // which may never happen (the session ended, the tab closed first):
+        // the job stayed `running` for good.
         if content.trim_start().starts_with("<task-notification>") {
+            if record["operation"] == "enqueue" && self.observe(record) {
+                self.publish_lists(out)?;
+            }
             return Ok(());
         }
         match record["operation"].as_str() {
@@ -1553,17 +1560,33 @@ impl Follow {
         let absorbed = record["type"] == "attachment"
             && record["attachment"]["type"] == "queued_command"
             && record["attachment"]["commandMode"] == "task-notification";
-        if record["type"] != "user" && !absorbed {
+        // zanagsu: and before either, the queue entry Claude Code files it as
+        // the moment the job ends (see `queue_operation`).
+        let queued = record["type"] == "queue-operation"
+            && record["operation"] == "enqueue"
+            && record["content"]
+                .as_str()
+                .is_some_and(|text| text.trim_start().starts_with("<task-notification>"));
+        if record["type"] != "user" && !absorbed && !queued {
             return Vec::new();
         }
-        if absorbed || record["origin"]["kind"] == "task-notification" {
-            let content = match absorbed {
-                true => &record["attachment"]["prompt"],
-                false => &record["message"]["content"],
+        if absorbed || queued || record["origin"]["kind"] == "task-notification" {
+            let content = if absorbed {
+                &record["attachment"]["prompt"]
+            } else if queued {
+                &record["content"]
+            } else {
+                &record["message"]["content"]
             };
             let Some(note) = Notification::parse(content) else {
                 return Vec::new();
             };
+            // zanagsu: the queue also carries the notifications of a
+            // subagent's own jobs, which never reach this transcript as a
+            // `user` record: only one for a call of the session's counts.
+            if queued && !self.calls.contains_key(&note.tool_use) {
+                return Vec::new();
+            }
             let mut records = Vec::new();
             let spawn = self
                 .calls
@@ -1605,6 +1628,27 @@ impl Follow {
             .filter_map(|block| {
                 let call = block["tool_use_id"].as_str()?;
                 let (name, input) = self.calls.get(call)?;
+                // zanagsu: a TaskStop (KillShell before it) ends the job or
+                // subagent it names with its own tool result; Claude Code
+                // writes no `task-notification` for it, so the job read
+                // `running` until the tab closed.
+                if matches!(name.as_str(), "TaskStop" | "KillShell" | "KillBash") {
+                    if block["is_error"] == true {
+                        return None;
+                    }
+                    let task = ["toolUseResult", "tool_use_result"]
+                        .iter()
+                        .find_map(|key| record[key]["task_id"].as_str())
+                        .or(input["task_id"].as_str())
+                        .or(input["shell_id"].as_str())?;
+                    return Some(json!({
+                        "type": "system",
+                        "subtype": "task_updated",
+                        "task_id": task,
+                        "patch": {"status": "killed"},
+                        "timestamp": record["timestamp"],
+                    }));
+                }
                 if name != "Bash" || input["run_in_background"] != true {
                     return None;
                 }
@@ -5054,6 +5098,86 @@ mod tests {
                 .any(|line| line.contains("\"event\":\"jobs_update\"")),
             "{widgets:?}"
         );
+    }
+
+    /// zanagsu: ⚡2 with nothing running. A job stopped with TaskStop gets no
+    /// `task-notification`, only TaskStop's own result; a finished one whose
+    /// notification Claude Code only queued (never taken into a turn) ended
+    /// at that queue entry. Both read `running` for good.
+    #[test]
+    fn stopped_and_queued_jobs_end_and_only_the_live_one_runs() {
+        let (mut follow, _) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        let bash = |id: &str, desc: &str| {
+            json!({"type": "assistant", "message": {"id": format!("m-{id}"), "role": "assistant", "content": [
+                {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "sleep 99", "description": desc, "run_in_background": true}}
+            ]}})
+        };
+        let started = |call: &str, task: &str| {
+            json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": call, "content": format!("Command running in background with ID: {task}. Output is being written to: /tmp/{task}.output")}
+            ]}})
+        };
+        for (call, task, desc) in [
+            ("t-done", "jdone", "Gate done"),
+            ("t-stop", "jstop", "Gate stopped"),
+            ("t-live", "jlive", "Gate live"),
+        ] {
+            follow.record(&bash(call, desc), &mut out).unwrap();
+            follow.record(&started(call, task), &mut out).unwrap();
+        }
+        // The finished one: only its queue entry.
+        follow
+            .record(
+                &json!({"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>\n<task-id>jdone</task-id>\n<tool-use-id>t-done</tool-use-id>\n<status>completed</status>\n<summary>Background command \"Gate done\" completed (exit code 0)</summary>\n</task-notification>"}),
+                &mut out,
+            )
+            .unwrap();
+        // The stopped one: TaskStop and its result.
+        follow
+            .record(
+                &json!({"type": "assistant", "message": {"id": "m-stop", "role": "assistant", "content": [
+                    {"type": "tool_use", "id": "t-kill", "name": "TaskStop", "input": {"task_id": "jstop"}}
+                ]}}),
+                &mut out,
+            )
+            .unwrap();
+        follow
+            .record(
+                &json!({"type": "user", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t-kill", "content": "{\"message\":\"Successfully stopped task: jstop (sleep 99)\",\"task_id\":\"jstop\"}"}
+                ]}, "toolUseResult": {"message": "Successfully stopped task: jstop (sleep 99)", "task_id": "jstop", "task_type": "local_bash"}}),
+                &mut out,
+            )
+            .unwrap();
+        let jobs = follow
+            .desktop
+            .answer(&json!({"method": "list_jobs"}))
+            .unwrap();
+        let status = |id: &str| {
+            jobs["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|job| job["id"] == id)
+                .map(|job| job["status"].as_str().unwrap_or_default().to_string())
+        };
+        assert_eq!(status("jdone").as_deref(), Some("done"), "{jobs}");
+        assert_eq!(status("jstop").as_deref(), Some("cancelled"), "{jobs}");
+        assert_eq!(status("jlive").as_deref(), Some("running"), "{jobs}");
+        // A subagent's own job queued in the session's transcript is no job
+        // of the session.
+        follow
+            .record(
+                &json!({"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>\n<task-id>jsub</task-id>\n<tool-use-id>t-other</tool-use-id>\n<status>completed</status>\n</task-notification>"}),
+                &mut out,
+            )
+            .unwrap();
+        let jobs = follow
+            .desktop
+            .answer(&json!({"method": "list_jobs"}))
+            .unwrap();
+        assert_eq!(jobs["jobs"].as_array().unwrap().len(), 3, "{jobs}");
     }
 
     #[test]
