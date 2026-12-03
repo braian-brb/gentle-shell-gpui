@@ -947,6 +947,10 @@ impl SessionView {
             self.usage.cost = stats["cost"].as_f64().unwrap_or(0.0);
             let context = &stats["contextUsage"];
             let percent = context["percent"].as_f64();
+            // zanagsu: «N% until auto-compact», as Claude Code says it.
+            self.usage.auto_compact_left = context["autoCompactLeft"]
+                .as_f64()
+                .map(|left| left.clamp(0.0, 100.0).round() as u32);
             // zanagsu: the used tokens and window the answer itself carries (a
             // backend without a session feed asks for them this way); a
             // compaction's estimate still stands until it is better or gone.

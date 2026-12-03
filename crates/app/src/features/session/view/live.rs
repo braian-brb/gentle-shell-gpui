@@ -34,6 +34,9 @@ pub(in crate::features::session) struct Live {
     pub(in crate::features::session) history_scroll: ScrollHandle,
     pub(super) permission_picker: bool,
     pub(super) review_picker: bool,
+    /// zanagsu: the «Background jobs» card is open (its chip or the jobs
+    /// row over the composer opened it).
+    pub(super) jobs_open: bool,
     pub(super) model_cursor: usize,
     pub(super) model_query: String,
     pub(super) model_scroll: ScrollHandle,

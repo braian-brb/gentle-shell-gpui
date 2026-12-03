@@ -511,8 +511,6 @@ impl SessionView {
     /// The background jobs that run now, newest first: id, short name and
     /// start. What another view (a row over the composer) reads to draw them;
     /// the same list the Jobs chip counts as running.
-    // zanagsu: no reader yet; the row over the composer comes next.
-    #[allow(dead_code)]
     pub fn running_jobs(&self) -> Vec<RunningJob> {
         self.job_rows()
             .iter()

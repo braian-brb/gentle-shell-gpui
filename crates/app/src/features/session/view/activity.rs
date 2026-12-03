@@ -152,7 +152,9 @@ impl SessionView {
                             .child(tool),
                     )
                 })
-            });
+            })
+            // zanagsu: the background jobs that run, after «working…».
+            .children(self.render_jobs_row(busy, cx));
 
         let width = self.pane_width.get();
         // Only what needs you shows by itself; the rest waits one hover away.
@@ -215,6 +217,18 @@ impl SessionView {
                         .child(Icon::new(IconName::Info).xsmall())
                         .when(folded.len() > 1, |d| d.child(folded.len().to_string()))
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                )
+            })
+            // zanagsu: how near Claude Code's auto-compact is, as it says
+            // it, just left of the changes chip.
+            .when_some(self.usage.auto_compact_left, |this, left| {
+                this.child(
+                    div()
+                        .debug_selector(|| "auto-compact-left".into())
+                        .flex_none()
+                        .px_1()
+                        .text_color(ui::muted())
+                        .child(format!("{left}% until auto-compact")),
                 )
             })
             // The working tree has changes: `±` and the count; a click
@@ -297,6 +311,50 @@ impl SessionView {
         }
     }
 
+    /// zanagsu: one quiet line over the composer while background jobs run:
+    /// `◌ 2 running · gate 6b2a1b35 3m48s`, the oldest one named, its clock
+    /// ticking. A click opens the «Background jobs» card.
+    fn render_jobs_row(&self, busy: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let jobs = self.running_jobs();
+        // Newest first: the oldest is the last.
+        let oldest = jobs.last()?;
+        let now = now_ms();
+        let dot = || div().text_color(ui::faint()).child("·");
+        Some(
+            h_flex()
+                .id("jobs-row")
+                .debug_selector(|| "jobs-row".into())
+                .flex_none()
+                .gap_1p5()
+                .cursor_pointer()
+                .text_color(ui::muted())
+                .when(busy, |d| d.child(dot()))
+                .child(ui::spinner(gpui_kit::component::Size::XSmall, ui::muted()))
+                .child(format!("{} running", jobs.len()))
+                .child(dot())
+                .child(
+                    div()
+                        .font_family(ui::mono())
+                        .text_size(ui::code_rems(11.))
+                        .child(oldest.name.clone()),
+                )
+                .when_some(oldest.elapsed_ms(now), |d, ms| {
+                    d.child(
+                        div()
+                            .font_family(ui::mono())
+                            .text_size(ui::code_rems(11.))
+                            .child(job_clock(ms)),
+                    )
+                    .child(ui::each_second())
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.live.jobs_open = true;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// Background jobs, while the session has any: the running count, in
     /// accent while one runs and muted at rest. The card lists up to 20
     /// (label, status, elapsed) in two groups, each newest first under its
@@ -365,6 +423,15 @@ impl SessionView {
             ChipPopoverOptions::new("jobs", IconName::Activity, color, tally.label())
                 .title("Background jobs")
                 .count(format!("{}/{}", tally.running, tally.total))
+                .open_flag(self.live.jobs_open, {
+                    let weak = weak.clone();
+                    std::rc::Rc::new(move |open, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.live.jobs_open = open;
+                            cx.notify();
+                        });
+                    })
+                })
                 .row_click(std::rc::Rc::new(move |ix, _, cx| {
                     if let Some(id) = ids.get(ix) {
                         let _ = weak.update(cx, |this, cx| this.show_job(id, cx));
@@ -791,6 +858,9 @@ pub(super) struct ChipPopoverOptions {
     footer_action: Option<ChipFooterAction>,
     row_click: Option<ChipRowClick>,
     mono: bool,
+    /// zanagsu: the card's open state kept outside, so another control can
+    /// open it too.
+    open_flag: Option<(bool, std::rc::Rc<dyn Fn(bool, &mut App)>)>,
     ring: Option<(
         f32,
         ButtonCustomVariant,
@@ -819,6 +889,7 @@ impl ChipPopoverOptions {
             footer_action: None,
             row_click: None,
             mono: false,
+            open_flag: None,
             ring: None,
         }
     }
@@ -873,6 +944,12 @@ impl ChipPopoverOptions {
         self
     }
 
+    /// The card opens and closes through `open` and `set`, not on its own.
+    pub(super) fn open_flag(mut self, open: bool, set: std::rc::Rc<dyn Fn(bool, &mut App)>) -> Self {
+        self.open_flag = Some((open, set));
+        self
+    }
+
     /// The trigger's label in `ui::mono()`, for figures.
     pub(super) fn mono(mut self) -> Self {
         self.mono = true;
@@ -898,6 +975,7 @@ pub(super) fn chip_popover(
         footer_action,
         row_click,
         mono,
+        open_flag,
         ring,
     } = options;
     let ring_session = ring
@@ -956,6 +1034,11 @@ pub(super) fn chip_popover(
         .trigger(trigger)
         .w(rems(360. / 16.))
         .appearance(false)
+        .when_some(open_flag, |popover, (open, set)| {
+            popover
+                .open(open)
+                .on_open_change(move |open, _, cx| set(*open, cx))
+        })
         .when_some(ring_session, |popover, (session, open)| {
             popover.open(open).on_open_change(move |open, _, cx| {
                 let _ = session.update(cx, |session, cx| {
@@ -1159,5 +1242,15 @@ mod tests {
         assert_eq!(limit_label("seven_day"), "7d");
         assert_eq!(limit_label("five_hour"), "5h");
         assert_eq!(limit_label("seven_day_opus"), "7d opus");
+    }
+}
+
+/// zanagsu: a job's clock in the jobs row: `12s`, `3m48s`, `1h02m`.
+fn job_clock(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m{:02}s", secs / 60, secs % 60),
+        _ => format!("{}h{:02}m", secs / 3600, secs % 3600 / 60),
     }
 }

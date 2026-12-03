@@ -177,6 +177,9 @@ pub(super) struct Usage {
     pub(super) context_stats_received: bool,
     #[cfg(test)]
     pub(super) context_test_ready: bool,
+    /// zanagsu: how much is left until Claude Code auto-compacts, in percent,
+    /// while the bridge says Claude Code shows it.
+    pub(super) auto_compact_left: Option<u32>,
     pub(super) context_details_open: bool,
     pub(super) session_details_expanded: bool,
     /// Full-session totals from the existing get_session_stats read.
