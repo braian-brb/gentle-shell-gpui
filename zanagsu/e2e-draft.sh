@@ -32,6 +32,14 @@
 #  12. !echo sent from the composer runs in the pane's own box (bash mode):
 #      the transcript has it and the box is back to normal (bug: "bash is not
 #      supported by a followed pane")
+#  13. a tail typed fast that is `--release` reaches the box (bug #32: zterm took
+#      it as its own option, the push failed for good; `--submit` sent a
+#      half-typed box)
+#  14. a draft of 4 lines (Shift+Enter) shows in the box as its 4 lines, and
+#      typing on adds only the end (bug #40: `[Pasted text #1 +3 lines]`,
+#      pasted again on every pause)
+#  15. a long paste that starts with `!`, sent: a prompt to the model, not a
+#      bash command (bug #34: the pane ran it in its shell)
 #
 # USES THE REAL CLAUDE ACCOUNT (haiku): cases 7 and 8 send two short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
@@ -279,4 +287,35 @@ grep -aq "not supported by a followed pane" "$tmp/gs.log" && fail "12: the bridg
 wtype -s 300 "otra"
 box_settles "otra" "12 mirrored after !echo"
 
-echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane)"
+n_bs=4; bs
+box_settles "" "12 erased"
+
+echo "== 13. a tail that is --release reaches the box"
+wtype -s 300 "cargo test "
+box_settles "cargo test" "13 typed"
+wtype -s 1 -k minus -k minus release
+box_settles "cargo test --release" "13 --release typed fast"
+n_bs=20; bs
+box_settles "" "13 erased"
+
+echo "== 14. a draft of 4 lines shows as its lines"
+nl() { wtype -M shift -k Return -m shift; }
+wtype -s 100 "linea uno"; nl; wtype -s 100 "linea dos"; nl; wtype -s 100 "linea tres"; nl; wtype -s 100 "linea cuatro"
+box_settles "linea uno linea dos linea tres linea cuatro" "14 four lines"
+z read "$pane" --visible | grep -q 'Pasted text' && fail "14: the box folded the draft into a paste token"
+wtype -s 100 " y mas"
+box_settles "linea uno linea dos linea tres linea cuatro y mas" "14 typed on"
+n_bs=60; bs
+box_settles "" "14 erased"
+
+echo "== 15. a long paste starting with ! goes as a prompt"
+printf '!echo e2e-paste-bang\nlinea 2\nlinea 3\nlinea 4\nlinea 5\nlinea 6: respondé solo ok' | wl-copy
+sleep 0.5
+wtype -s 300 -M ctrl v -m ctrl; sleep 1
+wtype -s 300 -k Return
+sent_bang() { cat "$proj"/*.jsonl 2>/dev/null | grep -q 'e2e-paste-bang'; }
+wait_for 20 sent_bang || fail "15: the paste never reached the pane's transcript"
+cat "$proj"/*.jsonl | grep -q 'bash-input>echo e2e-paste-bang' && fail "15: the pane ran the paste as a bash command"
+wait_for 60 turn_over || fail "15: the turn did not end"
+
+echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt)"
