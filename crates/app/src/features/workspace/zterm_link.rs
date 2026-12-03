@@ -1575,10 +1575,14 @@ impl Workspace {
         // its old one: its bridge exits (it finds its session there too) and
         // the pane opens again under its new number, so the tab never shows
         // the chat that took the old number. Not dismissed: it moved.
+        // Only panes with a session or a transcript take part: a folder is no
+        // identity (a shell beside the Claude Code shares it), and a pane
+        // listed without one for a moment (a restart, a `/clear`) keeps the
+        // key it had.
         let keys: HashMap<u64, String> = link
             .rows()
             .iter()
-            .map(|row| (row.id, crate::features::zterm_link::row_key(row)))
+            .filter_map(|row| Some((row.id, crate::features::zterm_link::identity_key(row)?)))
             .collect();
         for moved in crate::features::zterm_link::moved_follows(&link.follow_keys, &keys) {
             link.panes.remove(&moved);
@@ -1586,7 +1590,7 @@ impl Workspace {
         link.follow_keys = link
             .panes
             .keys()
-            .filter_map(|pane| Some((*pane, keys.get(pane)?.clone())))
+            .filter_map(|pane| Some((*pane, keys.get(pane).or_else(|| link.follow_keys.get(pane))?.clone())))
             .collect();
         link.panes.retain(|pane, _| listed.contains(pane));
         link.terminals.retain(|pane, _| listed.contains(pane));
