@@ -714,7 +714,12 @@ impl Follow {
             _ => (message, Vec::new()),
         };
         // A prompt sent while the last turn waits for its record starts a
-        // turn of its own, not one queued behind it.
+        // turn of its own, not one queued behind it. zanagsu: what the
+        // transcript holds by now goes first: closing on the screen's text
+        // alone kept a partial answer, and its record doubled it.
+        if self.closing.is_some() {
+            self.tail(out)?;
+        }
         if self.closing.is_some() {
             self.close_turn(out, false)?;
         }
@@ -889,6 +894,11 @@ impl Follow {
         }
         let info = &event.info;
         self.follow_transcript(info.transcript.clone(), info.session_id.clone(), out)?;
+        // zanagsu: the records written before the pane changed state come
+        // before the change: a turn closed on `working`/`done` ahead of them
+        // kept the screen's text (doubled when its record landed) and ended
+        // before its last answer.
+        self.tail(out)?;
         // zanagsu: a pane followed since before its first prompt, whose event
         // names no transcript: the host's list may know it by now.
         if self.transcript.is_none()
@@ -1069,7 +1079,10 @@ impl Follow {
     /// written yet goes out as a live block of the open message, replaced by
     /// the real one when its record arrives.
     fn live(&mut self, out: &mut impl Write) -> Result<()> {
-        if !self.busy || self.ask.is_some() || self.stopping.is_some() || self.closing.is_some() {
+        // zanagsu: a turn the pane ended (`closing`) still reads the screen:
+        // Claude Code draws the rest of its answer after going done, and a
+        // frozen live block closed the turn on part of it.
+        if !self.busy || self.ask.is_some() || self.stopping.is_some() {
             return Ok(());
         }
         let Some(screen) = self.host.screen(self.pane) else {
@@ -1531,6 +1544,13 @@ impl Follow {
     fn close_turn(&mut self, out: &mut impl Write, aborted: bool) -> Result<()> {
         self.closing = None;
         let mut events = self.stream.close();
+        // zanagsu: what the screen shows now is the chat's (its record, or
+        // the live text the close kept): the next turn must not draw it live
+        // again (a prompt sent right after a fast answer doubled it).
+        self.live_acc.clear();
+        self.live_acc_head = None;
+        self.live_gone = None;
+        self.settle();
         if self.busy {
             self.busy = false;
             events.push(
@@ -2326,26 +2346,29 @@ impl Stream {
             return Vec::new();
         }
         // zanagsu: the late record of an answer a close already showed with
-        // its live text: it is in the chat, and opening it again doubled it.
+        // its live text (`kept`): it takes that message's place in the chat
+        // (`replacesKept`), whole and with its markdown. Opening another one
+        // doubled the answer whenever the screen's text was not the very same
+        // (a part of it, a wrapped line drawn twice, a text + tool_use record).
+        let mut replaces = false;
         if let Some(kept) = self.kept.take() {
             let parts = message["content"].as_array().cloned().unwrap_or_default();
-            let texts: Vec<&str> = parts
+            let text = parts
                 .iter()
                 .filter(|part| part["type"] == "text")
                 .filter_map(|part| part["text"].as_str())
-                .collect();
-            // Only the very same answer (markdown and line breaks aside) is
-            // that message: a record that merely holds the kept text (a short
-            // `Sí.`, or a screen that showed part of a long answer) is another
-            // answer, or the whole of it, and goes out rather than be lost.
-            if texts.len() == parts.len() && !texts.is_empty() {
-                if bare(&kept) == bare(&texts.join("\n")) {
-                    self.ended = Some(id.to_string());
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.trim().is_empty() {
+                // Its thinking, written before the text: the text may come
+                // (the message is shown already; the thinking waits for the
+                // history).
+                if parts.iter().all(|part| part["type"] == "thinking") {
+                    self.kept = Some(kept);
                     return Vec::new();
                 }
-            } else if parts.iter().all(|part| part["type"] == "thinking") {
-                // Its thinking, written before the text: the text may come.
-                self.kept = Some(kept);
+            } else {
+                replaces = kept_answer(&kept, &text);
             }
         }
         let mut events = Vec::new();
@@ -2358,7 +2381,7 @@ impl Stream {
             true => self.live.take(),
             false => None,
         };
-        if self.open && self.id.is_none() && self.live_opened {
+        if !replaces && self.open && self.id.is_none() && self.live_opened {
             self.id = Some(id.to_string());
             self.usage = usage(&message["usage"]);
             self.live_opened = false;
@@ -2370,17 +2393,18 @@ impl Stream {
             && parts.iter().all(|part| part["type"] == "tool_use");
         // One API message arrives as one record per block, all under the same
         // id: the first opens the message, the rest add to it.
-        if self.id.as_deref() != Some(id) && !more_calls {
+        if (self.id.as_deref() != Some(id) && !more_calls) || replaces {
             events.extend(self.close());
             self.id = Some(id.to_string());
             self.open = true;
             self.blocks.clear();
             self.index = 0;
             self.usage = usage(&message["usage"]);
-            events.push(json!({
-                "type": "message_start",
-                "message": {"role": "assistant", "content": [], "usage": self.usage},
-            }));
+            let mut start = json!({"role": "assistant", "content": [], "usage": self.usage});
+            if replaces {
+                start["replacesKept"] = json!(true);
+            }
+            events.push(json!({"type": "message_start", "message": start}));
         }
         for part in parts {
             match part["type"].as_str() {
@@ -2594,24 +2618,28 @@ impl Stream {
         // zanagsu: a live block still shown (the turn ended before its record,
         // which can land 6-11 s late) stays as the message's text: ending it
         // empty took the answer away until the record came, or for good.
+        let mut kept = false;
         if let Some((_, text)) = self.live.take()
             && !text.trim().is_empty()
         {
             content.push(json!({"type": "text", "text": text}));
             self.kept = Some(text);
+            kept = true;
         }
         if content.is_empty() && !live_opened {
             return Vec::new();
         }
-        vec![json!({
-            "type": "message_end",
-            "message": {
-                "role": "assistant",
-                "content": content,
-                "usage": self.usage,
-                "stopReason": "stop",
-            },
-        })]
+        let mut message = json!({
+            "role": "assistant",
+            "content": content,
+            "usage": self.usage,
+            "stopReason": "stop",
+        });
+        // The app remembers it: the record that lands later replaces it.
+        if kept {
+            message["kept"] = json!(true);
+        }
+        vec![json!({"type": "message_end", "message": message})]
     }
 }
 
@@ -2778,6 +2806,25 @@ fn bare(text: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+/// zanagsu: a kept live text and the first record that lands after it are the
+/// same answer: one holds the other, or they start alike (the screen draws no
+/// markdown, may wrap a line twice or show only part of a long answer).
+fn kept_answer(kept: &str, record: &str) -> bool {
+    let (kept, record) = (bare(kept), bare(record));
+    if kept.is_empty() || record.is_empty() {
+        return false;
+    }
+    if kept.contains(&record) || record.contains(&kept) {
+        return true;
+    }
+    let common = kept
+        .chars()
+        .zip(record.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    common >= kept.chars().count().min(record.chars().count()).min(24)
 }
 
 /// zanagsu: the pane's live text and a record's text are the same answer:
@@ -3540,7 +3587,9 @@ mod tests {
             json!([{"type": "text", "text": "Sí, terminé  \ntodo."}])
         );
         assert_eq!(of_type(&events, "agent_settled").len(), 1);
-        // The record lands, with its markdown: nothing new in the chat.
+        assert_eq!(ends[0]["message"]["kept"], true);
+        // The record lands, with its markdown: it takes the kept message's
+        // place (the app reopens that item), no second message.
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -3550,8 +3599,14 @@ mod tests {
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
         let events = events_from(&out);
-        assert!(of_type(&events, "message_start").is_empty(), "{events:?}");
-        assert!(of_type(&events, "message_end").is_empty(), "{events:?}");
+        let starts = of_type(&events, "message_start");
+        assert_eq!(starts.len(), 1, "{events:?}");
+        assert_eq!(starts[0]["message"]["replacesKept"], true);
+        let ends = of_type(&events, "message_end");
+        assert_eq!(
+            ends[0]["message"]["content"],
+            json!([{"type": "text", "text": "Sí, **terminé** todo."}])
+        );
         // The next answer is chat as ever.
         writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m10", "content": [{"type": "text", "text": "Otra cosa."}]}})).unwrap();
         file.flush().unwrap();

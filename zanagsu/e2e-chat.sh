@@ -230,7 +230,7 @@ T
     a_text m1 'DNUM-1\nDNUM-2\nDNUM-3 **fin**'; turn_done; u_prompt "MSG-B"
     sleep 0.5
     a_text m2 "DRESP-B"; turn_done; cmd STATE done "$J"
-    finish 1.5 DNUM-1 "DNUM-3 fin" DRESP-B
+    finish 1.5 DNUM-1 DNUM-3 DRESP-B
     expect '.needles["DNUM-1"].count == 1' "the answer is in the chat more than once"
     expect '.needles["DNUM-1"].gone == []' "the answer blinked out"
     out_expect 'map(select(.type == "agent_end")) | length == 2' "not one agent_end per turn (2)"

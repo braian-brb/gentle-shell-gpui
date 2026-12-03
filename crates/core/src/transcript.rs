@@ -220,6 +220,10 @@ pub struct Transcript {
     /// Item whose message came marked `"live": true` (a followed pane's
     /// screen shown before its record): its text draws while it streams.
     live_item: Option<usize>,
+    /// zanagsu: the assistant message a followed pane's bridge ended with the
+    /// screen's text (`"kept": true`, the turn closed before its record): the
+    /// record that lands later replaces it in place (`"replacesKept": true`).
+    kept_item: Option<usize>,
     pub running: bool,
     pub last_usage: Option<Usage>,
     /// Changes not yet taken by the view: see [`Transcript::take_dirty`].
@@ -241,6 +245,7 @@ impl Default for Transcript {
             open_turn: None,
             streaming: None,
             live_item: None,
+            kept_item: None,
             running: false,
             last_usage: None,
             dirty: Some(Dirty {
@@ -622,6 +627,7 @@ impl Transcript {
         self.turn_ends.clear();
         self.open_turn = None;
         self.streaming = None;
+        self.kept_item = None;
         self.running_shells = 0;
         self.running_tools = 0;
         self.dirty = Some(Dirty {
@@ -766,6 +772,23 @@ impl Transcript {
             }
             Some("assistant") => {
                 self.close_stream();
+                // zanagsu: the record of a message already shown with the
+                // screen's text takes its place: a second item doubled the
+                // answer (the screen's copy, partial or wrapped, and the
+                // record's).
+                let kept = self.kept_item.take();
+                if message["replacesKept"] == true
+                    && let Some(ix) = kept
+                    && let Some(Item::Assistant { streaming, .. }) = self.items.get_mut(ix)
+                {
+                    *streaming = true;
+                    self.streaming = Some(ix);
+                    if self.live_item == Some(ix) {
+                        self.live_item = None;
+                    }
+                    self.touch(ix);
+                    return;
+                }
                 self.push(Item::Assistant {
                     blocks: parse_blocks(&message["content"]),
                     streaming: true,
@@ -828,6 +851,9 @@ impl Transcript {
         let Some(index) = self.streaming.take() else {
             return;
         };
+        if message["kept"] == true {
+            self.kept_item = Some(index);
+        }
         if let Some(Item::Assistant {
             blocks,
             streaming,
