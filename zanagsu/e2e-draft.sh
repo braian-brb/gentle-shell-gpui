@@ -96,15 +96,15 @@ trap cleanup EXIT
 z() { "$ZTERM" "$@" --session "$S"; }
 shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
 fail() {
-    z read "$pane" --visible >"$tmp/screen.txt" 2>&1 || true
+    z read "${pane:-}" --visible >"$tmp/screen.txt" 2>&1 || true
     # A mod that throws over the box (Claude Code prints "threw while drawn")
     # takes the whole AbovePrompt site down: no image badge, no band. That's a
     # mod or a stale binpatch of Claude Code, not the desktop; say so up front
     # (03/12: an old binpatch broke Image in 2.1.336 and #6 read as a desktop bug).
-    threw=$(grep -a -m1 -o 'hooks: [^;]*threw while drawn[^;]*' "$tmp/screen.txt" || true)
+    threw=$(grep -a -m1 -oE '(hooks: )?[^ ]+( \([A-Za-z]+\))? threw while drawn[^;]*' "$tmp/screen.txt" || true)
     [ -n "$threw" ] && set -- "$* [Claude Code: $threw; check cc-binpatch status and the mod, not the desktop]"
     echo "FAIL: $*"; shot fail
-    echo "--- screen"; z read "$pane" --visible 2>&1 | tail -n 30 || true
+    echo "--- screen"; z read "${pane:-}" --visible 2>&1 | tail -n 30 || true
     tail -n 15 "$tmp/gs.log" 2>/dev/null | sed 's/^/gs| /'
     KEEP=1; exit 1
 }
