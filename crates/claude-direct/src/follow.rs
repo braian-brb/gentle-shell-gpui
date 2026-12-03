@@ -812,7 +812,16 @@ impl Follow {
         // runs (a steer).
         let typed = self.type_over_ask(&message, &images, out);
         match typed {
-            Ok(()) => {}
+            // zanagsu: zterm sent it blind (a pane with no hook): the tab
+            // says so, nothing will tell whether it was answered (#87).
+            Ok(Some(note)) => {
+                let notice = json!({
+                    "type": "message_end",
+                    "message": {"role": "notice", "content": note},
+                });
+                self.emit(&[notice], out)?;
+            }
+            Ok(None) => {}
             Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
         }
         // zanagsu: `!cmd` runs in the box's bash mode: Claude Code writes it
@@ -842,7 +851,7 @@ impl Follow {
         message: &str,
         images: &[std::path::PathBuf],
         out: &mut impl Write,
-    ) -> Result<()> {
+    ) -> Result<Option<&'static str>> {
         // The images already in the box, so a retry does not paste them again.
         let mut pasted = 0;
         let refused = match self.type_prompt(message, images, &mut pasted) {
@@ -876,18 +885,21 @@ impl Follow {
         message: &str,
         images: &[std::path::PathBuf],
         pasted: &mut usize,
-    ) -> Result<()> {
+    ) -> Result<Option<&'static str>> {
         match self.host.draft(self.pane) {
             Some(draft) if draft == message && images.is_empty() => {
-                return self.host.send(self.pane, "", true);
+                return self.host.send_noted(self.pane, "", true);
             }
             Some(draft) if !draft.is_empty() => {
                 // zanagsu: with images the app pushes nothing to the box (its
                 // tokens are its own), so a box that is not this message (or
                 // its start, pushed before the image came) holds what the
                 // person typed in the pane: emptying it lost that text, and
-                // failing to empty it glued it to this prompt.
-                if !images.is_empty() && !message.trim().starts_with(draft.trim()) {
+                // failing to empty it glued it to this prompt. The box's own
+                // `[Image #N]` chips are the images this prompt sends (an
+                // image pasted in zterm, the composer mirroring the text).
+                let typed = crate::images::strip_tokens(&draft);
+                if !images.is_empty() && !message.trim().starts_with(typed.trim()) {
                     anyhow::bail!(
                         "zterm's box holds text that was not sent: send or clear it there first"
                     );
@@ -900,7 +912,7 @@ impl Follow {
             _ => {}
         }
         crate::images::paste(self.host.as_ref(), self.pane, images, pasted)?;
-        self.host.send(self.pane, message, true)
+        self.host.send_noted(self.pane, message, true)
     }
 
     /// Esc in the pane, Claude Code's own interrupt — always, even when this
@@ -3428,6 +3440,8 @@ mod tests {
         screen: Arc<Mutex<String>>,
         /// zanagsu: submits refused as an ask (`"code":"ask"`) before one goes.
         refuse_submits: Arc<Mutex<usize>>,
+        /// zanagsu: the pane has no hook: zterm sends blind and says so (#87).
+        blind: bool,
     }
 
     impl FakeHost {
@@ -3474,6 +3488,11 @@ mod tests {
             let stdout = child.stdout.take().unwrap();
             Ok(EventStream::from_parts(child, stdout))
         }
+        fn send_noted(&self, pane: u64, text: &str, submit: bool) -> Result<Option<&'static str>> {
+            self.send(pane, text, submit)?;
+            Ok(self.blind.then_some("This pane has no hook: there is no telling whether it is done."))
+        }
+
         fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()> {
             let mut refuse = self.refuse_submits.lock().unwrap();
             if submit && *refuse > 0 {
@@ -4173,6 +4192,35 @@ mod tests {
         assert_eq!(events[0]["data"]["disposition"], "queued");
         assert!(of_type(&events, "agent_start").is_empty());
         assert!(follow.busy);
+    }
+
+    /// zanagsu #87: a prompt zterm sent blind (the pane has no hook) leaves a
+    /// notice in the tab; one sent to a pane that reports leaves none.
+    #[test]
+    fn a_prompt_sent_blind_says_so_in_the_tab() {
+        let (mut blind, _calls) = follow(FakeHost {
+            blind: true,
+            ..FakeHost::default()
+        });
+        let mut out = Vec::new();
+        blind
+            .command(&json!({"id": "1", "type": "prompt", "message": "hola"}), &mut out)
+            .unwrap();
+        let notices: Vec<_> = of_type(&events_from(&out), "message_end")
+            .into_iter()
+            .filter(|event| event["message"]["role"] == "notice")
+            .map(|event| event["message"]["content"].clone())
+            .collect();
+        assert_eq!(
+            notices,
+            [json!("This pane has no hook: there is no telling whether it is done.")]
+        );
+
+        let (mut seen, _calls) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        seen.command(&json!({"id": "1", "type": "prompt", "message": "hola"}), &mut out)
+            .unwrap();
+        assert!(of_type(&events_from(&out), "message_end").is_empty());
     }
 
     /// zanagsu: each image goes to a file whose path is pasted on its own
