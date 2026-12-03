@@ -141,6 +141,8 @@ pub struct Link {
     pub awaiting_tab: Option<(u64, std::collections::HashSet<u64>, std::time::Instant)>,
     /// The first read already chose the space to open.
     seeded: bool,
+    /// zanagsu: a read of the panes worked since the link started.
+    listed: bool,
     rx: Option<Receiver<Msg>>,
     /// zanagsu: where the commands run off the UI thread say they failed.
     tx: Option<std::sync::mpsc::Sender<Msg>>,
@@ -295,6 +297,12 @@ impl Link {
         self.error.as_deref()
     }
 
+    /// zanagsu: whether the rows are what the host listed last (a read
+    /// worked and none failed since): a pane missing from them is gone.
+    pub fn listed(&self) -> bool {
+        self.listed && self.error.is_none() && self.failing_since.is_none()
+    }
+
     /// Whether a desktop pane here already shows pane `pane`.
     pub fn shows(&self, pane: u64) -> bool {
         self.panes.contains_key(&pane) || self.terminals.contains_key(&pane)
@@ -441,6 +449,15 @@ impl Link {
                         .iter()
                         .map(|space| follow(*space, &self.rows, &rows))
                         .collect();
+                    // zanagsu (#38): the host is back after it was gone (the
+                    // rail said it was not running): a restarted zterm gives
+                    // its restored panes new numbers, so what this side keeps
+                    // by number (closed chats, ⌘⇧U terminals) is another
+                    // pane's now.
+                    if self.listed && self.error.is_some() {
+                        self.dismissed.clear();
+                        self.manual.clear();
+                    }
                     self.rows = rows;
                     // A state an event gave since this read started is newer
                     // than the read: kept, or the rail jumps back to the old
@@ -454,6 +471,7 @@ impl Link {
                     }
                     self.error = None;
                     self.failing_since = None;
+                    self.listed = true;
                     if !self.seeded
                         && let Some(first) = self.rows.first()
                     {
@@ -971,6 +989,40 @@ mod tests {
         tx.send(Msg::Rows(Vec::new())).unwrap();
         link.poll_once();
         assert!(link.rows().is_empty() && link.error().is_none());
+    }
+
+    /// #38: back after the host was gone, the closed chats kept by number
+    /// are forgotten (a restarted zterm numbers its panes again).
+    #[test]
+    fn a_host_back_from_an_outage_forgets_numbers() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut link = Link {
+            rx: Some(rx),
+            ..Default::default()
+        };
+        let row = PaneInfo {
+            id: 6,
+            space: 1,
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![row.clone()])).unwrap();
+        link.poll_once();
+        link.dismissed.insert(6);
+        // A blip: nothing forgotten.
+        tx.send(Msg::Error).unwrap();
+        tx.send(Msg::Rows(vec![row.clone()])).unwrap();
+        link.poll_once();
+        assert!(link.dismissed.contains(&6));
+        // Gone long enough for the rail to say so, then back.
+        tx.send(Msg::Error).unwrap();
+        link.poll_once();
+        link.failing_since = Some(Instant::now() - ERROR_GRACE * 2);
+        tx.send(Msg::Error).unwrap();
+        link.poll_once();
+        assert!(link.error().is_some() && link.rows().is_empty());
+        tx.send(Msg::Rows(vec![row])).unwrap();
+        link.poll_once();
+        assert!(link.dismissed.is_empty() && link.listed());
     }
 
     #[test]

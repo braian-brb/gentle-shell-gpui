@@ -98,6 +98,7 @@ impl Workspace {
                             window.push_notification(Notification::warning(said), cx);
                         }
                         this.zterm_open_awaited(window, cx);
+                        this.zterm_gone(window, cx);
                         this.zterm_unfollowed(window, cx);
                         this.zterm_autoopen(window, cx);
                         this.zterm_promote(window, cx);
@@ -1506,6 +1507,26 @@ impl Workspace {
         // Alt+C asked for it: the person's pick, zterm's focus goes too.
         self.zterm_link.user_moved();
         self.open_zterm_pane(&row, window, cx);
+    }
+
+    /// zanagsu (#38): no number of a host pane that is gone is kept here
+    /// (closed chat, terminal, ⌘⇧U, follow): zterm hands a number out again
+    /// (a restart numbers the restored panes from the highest one saved), and
+    /// a new pane with an old number was never opened by itself (it was a
+    /// closed chat) or showed the old pane's tab. The follow tab itself goes
+    /// with its bridge, which exits when its pane closes.
+    fn zterm_gone(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        if !self.zterm_link.listed() {
+            return;
+        }
+        let listed: std::collections::HashSet<u64> =
+            self.zterm_link.rows().iter().map(|row| row.id).collect();
+        let link = &mut self.zterm_link;
+        link.panes.retain(|pane, _| listed.contains(pane));
+        link.terminals.retain(|pane, _| listed.contains(pane));
+        link.terminal_keys.retain(|pane, _| listed.contains(pane));
+        link.dismissed.retain(|pane| listed.contains(pane));
+        link.manual.retain(|pane| listed.contains(pane));
     }
 
     /// zanagsu/e2e-sync.sh: a follow tab whose desktop pane is gone (the
