@@ -108,6 +108,24 @@ fn takes_push(box_now: Option<&str>, known: Option<&str>) -> bool {
     }
 }
 
+/// zanagsu: a read of the box while this side knows nothing of it yet (a
+/// share that just started, or a push that lost track of it): whether the
+/// read is learned as what the box holds, and if so whether the composer is
+/// pushed to it (`Some(push)`); `None` leaves it to the ordinary path.
+/// The box is learned when it holds nothing this side could wipe: empty, a
+/// text this side knew, or what the composer already shows. That holds also
+/// while the composer owns the draft (`owns`: it has the keyboard in the
+/// active window): skipped then, a desktop opened with the composer focused
+/// never learned the box, and nothing typed in it ever reached the pane.
+fn first_read(owns: bool, edited: bool, composer: &str, text: &str, knew: bool) -> Option<bool> {
+    let safe = text.trim().is_empty() || knew || same(composer, text);
+    if !(owns || edited) || !safe {
+        return None;
+    }
+    let differs = !same(composer, text);
+    Some(differs && (edited || !composer.trim().is_empty()))
+}
+
 /// The composer's draft and the followed pane's input box as one.
 #[derive(Default)]
 pub(in crate::features::session) struct DraftShare {
@@ -540,10 +558,10 @@ impl SessionView {
                 .draft
                 .pushed_at
                 .is_some_and(|at| at.elapsed() < PUSH_GRACE)
-            || self.composer_owns(window)
         {
             return;
         }
+        let owns = self.composer_owns(window);
         let composer = self.composer.read(cx).value().to_string();
         // A screen that is not the box says nothing: the composer stays.
         let Some(text) = draft else {
@@ -576,13 +594,20 @@ impl SessionView {
         // when the box came back empty or as this side knew it. Text this
         // side never saw was written in zterm meanwhile (the person answered
         // the dialog there and typed on): it wins below, as any box does.
+        // zanagsu: the same while the composer owns the draft (see
+        // `first_read`): the box is learned, the composer never replaced.
         if self.draft.known.is_none()
-            && self.draft.edited
-            && !same(&composer, &text)
-            && (text.trim().is_empty() || self.draft.knew(&text))
+            && let Some(push) =
+                first_read(owns, self.draft.edited, &composer, &text, self.draft.knew(&text))
         {
             self.draft.know(text);
-            self.draft.typed_at = Some(Instant::now());
+            if push {
+                self.draft.typed_at = Some(Instant::now());
+            }
+            return;
+        }
+        // A read never replaces a composer that owns the draft.
+        if owns {
             return;
         }
         let untouched = composer.is_empty()
@@ -1129,5 +1154,28 @@ mod tests {
         // A new draft that starts like the prompt sent is the person's.
         assert!(!shows_sent(&sent, "mi"));
         assert!(!shows_sent(&[], "mirá esto"));
+    }
+
+    /// Bug 03/12 15:55: the desktop reopened with the composer focused (it
+    /// owns the draft) on a pane whose Claude Code had just started, its box
+    /// empty. The first read was dropped, the box stayed unknown and nothing
+    /// typed in the composer ever reached it. The box is learned; the
+    /// composer is pushed when it holds something else, and a box with text
+    /// this side never saw is still left to the ordinary path.
+    #[test]
+    fn a_focused_composer_still_learns_the_box() {
+        // Focused, both empty: learned, nothing to push.
+        assert_eq!(first_read(true, false, "", "", false), Some(false));
+        // Focused, typed before the first read: learned and pushed.
+        assert_eq!(first_read(true, true, "hola", "", false), Some(true));
+        // Focused with a composer kept from before: pushed into the empty box.
+        assert_eq!(first_read(true, false, "hola", "", false), Some(true));
+        // The box holds text written in zterm: not learned here (never wiped).
+        assert_eq!(first_read(true, true, "hola", "escrito en zterm", false), None);
+        // The box shows what the composer has: learned, nothing to push.
+        assert_eq!(first_read(true, false, "hola", "hola", false), Some(false));
+        // Not focused nor edited: the ordinary path, as before.
+        assert_eq!(first_read(false, false, "", "", false), None);
+        assert_eq!(first_read(false, true, "hola", "", false), Some(true));
     }
 }
