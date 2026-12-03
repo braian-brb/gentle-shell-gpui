@@ -32,7 +32,9 @@ impl Workspace {
     }
 
     /// Re-root on the focused pane's project when it differs from the one
-    /// `followed` last time.
+    /// `followed` last time. zanagsu (#97): the first look only notes it: the
+    /// root the workspace starts with is the one it saved (after a reload, the
+    /// folder picked by hand in Files), kept until the focused pane moves.
     fn follow_focused(&mut self, followed: &mut Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(pane) = self.focused_pane().and_then(|id| self.panes.get(&id)) else {
             return;
@@ -49,7 +51,9 @@ impl Workspace {
         if followed.as_ref() == Some(&root) {
             return;
         }
-        *followed = Some(root.clone());
+        if followed.replace(root.clone()).is_none() {
+            return;
+        }
         self.set_root(root, cx);
     }
 }
