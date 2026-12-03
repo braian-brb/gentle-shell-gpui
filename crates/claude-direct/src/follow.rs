@@ -3307,8 +3307,13 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         let first = lines[..end].iter().position(|line| {
             line.starts_with("  ") && !line.trim().is_empty() && !line.trim_end().ends_with('»')
         })?;
+        // zanagsu: a code block of the answer is drawn with a bar (`  ▎ L28-11:
+        // …`): those rows are its text. Only a tool card in there is no answer;
+        // taking every `▎` row as one gave no item once a fenced answer's `●`
+        // scrolled off, the live block closed (kept) a second later and its
+        // record ended it again (e2e-live #28, twice with a code fence).
         if lines[first..end].iter().any(|line| {
-            !line.is_empty() && (!line.starts_with("  ") || line.trim_start().starts_with('▎'))
+            !line.is_empty() && (!line.starts_with("  ") || is_card(line.trim_start()))
         }) {
             return None;
         }
@@ -3523,6 +3528,38 @@ mod tests {
             joined,
             "Pasos para empezar con el proyecto y dejarlo andando en la máquina local en esta computadora:\n\n- instalar las dependencias\n- correr los tests con cuidado de no olvidar nada\n\n```sh\ncargo build\ncargo test\n```\n\nListo.  \nSegunda línea.",
         );
+    }
+
+    #[test]
+    fn a_fenced_answer_scrolled_off_stays_the_live_item() {
+        // e2e-live #28 with haiku answering in a code fence: Claude Code draws
+        // its rows with a bar, the `●` scrolled off and a message waits
+        // under it. The answer is still the item (no item for a second closed
+        // the live block, and its record ended the answer a second time).
+        let scr = [
+            " ✿ w1  /tmp/gs-live.FxcFLN/w1                                   rail »",
+            "",
+            "  ▎ L28-9: Una cafetera hirviendo llena la cocina de vapor y de",
+            "  ▎ silencio.",
+            "  ▎ L28-10: Los pájaros cantan antes de que salga el sol.",
+            "  ▎ L28-11: El viento mueve las cortinas de la ventana abierta",
+            "",
+            "▎ MSG-28: cuando termines respondé solo OK-28        19:39 · 03/12/2026",
+            "▎ ✿ queued",
+            "  ⎿  Queued · ctrl+enter to send now",
+            "",
+            "─ ✿ working… ─────────────────────────────────────── esc to interrupt ─",
+            "",
+            "› Press up to edit queued messages",
+        ]
+        .join("\n");
+        let (_, text) = live_item(&scr).unwrap();
+        assert!(text.starts_with("▎ L28-9: Una cafetera"), "{text}");
+        assert!(text.ends_with("▎ L28-11: El viento mueve las cortinas de la ventana abierta"), "{text}");
+        assert!(!text.contains("MSG-28"), "{text}");
+        // A tool card in those rows is still no answer.
+        let card = scr.replace("  ▎ silencio.", "  ▎  read a.txt  ✓ 0.2s");
+        assert_eq!(live_item(&card), None);
     }
 
     #[test]
