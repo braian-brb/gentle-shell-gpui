@@ -226,6 +226,10 @@ while [ $k -le "$N" ]; do
 done
 sleep 0.6
 while read -r m t; do sample "$tmp/2.ms" "$m" "$t"; done <"$D/times"
+# #60: get_messages is the conversation as it grew, not the one at opening.
+rpc '{"id":"g2","type":"get_messages"}'
+wait_seen '"command":"get_messages"'
+grep '"command":"get_messages"' "$D/out.ts" | grep -q 'R001Z' || fail "2: get_messages answered the conversation of when the tab opened"
 stop_bridge
 echo "2. .jsonl -> event: $(stats "$tmp/2.ms")"
 [ $missing = 0 ] || fail "2: $missing records never reached the desktop"

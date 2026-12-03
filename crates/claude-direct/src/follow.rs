@@ -124,7 +124,7 @@ pub struct Follow {
     /// empty and the record opened another: the answer blinked out and back.
     /// The turn ends when the record lands, or after `RECORD_WAIT`.
     closing: Option<Instant>,
-    /// The conversation as it was when the tab opened, for `get_messages`.
+    /// The conversation as the transcript holds it, for `get_messages`.
     messages: Vec<Value>,
     busy: bool,
     /// zanagsu: a model asked for with `/model` and not confirmed by the
@@ -1080,6 +1080,10 @@ impl Follow {
             // Unreadable is no growth, as it was: the pane may be rewriting it.
             let records = self.transcript_tail.read(&path).unwrap_or_default();
             for record in &records {
+                // zanagsu: the conversation grows with the transcript, so
+                // `get_messages` and the counts are today's and not the
+                // opening's.
+                resume::append(&mut self.messages, record);
                 self.record(record, out)?;
             }
             // Only a record that carries an item (text or a tool call) means
