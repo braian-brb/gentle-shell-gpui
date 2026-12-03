@@ -1169,7 +1169,12 @@ fn watch_user_themes(agent: PathBuf, cx: &mut App) {
             .spawn(preview(user, HashMap::new()))
             .await;
         let mut last = stamp(&dirs);
+        // Ends with the build that started it: a hot reload mounts another one.
+        let generation = gentle_keep::mount_generation();
         loop {
+            if gentle_keep::mount_generation() != generation {
+                return;
+            }
             cx.background_executor().timer(THEME_POLL).await;
             crate::shared::diagnostics::tick();
             let (dirs_now, agent_now) = (dirs.clone(), agent.clone());
