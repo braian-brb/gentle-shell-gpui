@@ -4,6 +4,9 @@
 # Same isolated scaffold as e2e-live.sh (headless sway, zterm session of its
 # own, never Hyprland nor the live zterm); keys go to the headless desktop.
 #
+#   0. the desktop closed and reopened while the pane shows Claude Code's
+#      welcome (no transcript yet): case 1 runs on the reopened desktop
+#      (bug 03/12 15:55: nothing typed reached the box)
 #   1. typed in the composer -> the box holds it
 #   2. Backspace in the composer -> the box loses those chars and they do not
 #      come back (bug 02/12: "no me deja borrar")
@@ -131,7 +134,8 @@ wait_for 6 sh -c "ls $XDG_RUNTIME_DIR/wayland-* >/dev/null" || fail "sway did no
 WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
 export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
 (cd "$w1" && GSG_DRAFT_TRACE=1 exec "$GS") >"$tmp/gs.log" 2>&1 &
-pids="$pids $!"
+gs_pid=$!
+pids="$pids $gs_pid"
 wait_for 30 sh -c "[ \"\$(swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length')\" != 0 ]" || fail "no desktop window"
 sleep 3
 wtype -s 300 -k Escape; sleep 0.4
@@ -144,6 +148,22 @@ wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane 
 sleep 3
 is_box "" || fail "the box is not empty at the start: '$(box)'"
 shot 0-up
+
+echo "== 0. desktop reopened on the pane's welcome screen (no transcript yet)"
+# Bug 03/12 15:55: the desktop reopened while its tab's pane showed a Claude
+# Code just started (the welcome, «Waiting for the first message»); nothing
+# typed in the composer ever reached the box. Case 1 runs on this desktop.
+old_bridge=$(pgrep -f "gsg-claude-direct.*--host-session $S --follow-pane $pane( |\$)" | head -n1)
+kill "$gs_pid"; wait "$gs_pid" 2>/dev/null || true
+kill "$old_bridge" 2>/dev/null || true
+(cd "$w1" && GSG_DRAFT_TRACE=1 exec "$GS") >>"$tmp/gs.log" 2>&1 &
+gs_pid=$!
+pids="$pids $gs_pid"
+wait_for 30 sh -c "[ \"\$(swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length')\" != 0 ]" || fail "no desktop window after reopening"
+wait_for 20 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane $pane( |\$)' | grep -vx '$old_bridge'" || fail "the reopened desktop never followed pane $pane"
+sleep 3
+is_box "" || fail "the box is not empty after reopening: '$(box)'"
+z read "$pane" --visible | grep -q "Claude Code v" || fail "the pane is not on Claude Code's welcome screen"
 
 echo "== 1. typed in the composer -> the box"
 wtype -s 300 "hola desde el desktop"
