@@ -41,7 +41,11 @@ const PUSH_GRACE: Duration = Duration::from_millis(250);
 /// The step the window applies what the threads reported at.
 const TICK: Duration = Duration::from_millis(30);
 /// The longest the prompts held for a push wait on it once the share stops.
-const HELD_WAIT: Duration = Duration::from_secs(1);
+/// zanagsu: only a hung zterm reaches it. At 1 s a slow push (two rounds of
+/// clearing, a loaded machine) was still typing when the bridge pressed
+/// Enter, and the box got the prompt back; a push that lands, or a push
+/// thread that is gone, ends the wait at once.
+const HELD_WAIT: Duration = Duration::from_secs(10);
 /// How many times the push thread looks at a box that is not what this side
 /// last saw before it takes it as somebody else's: Claude Code draws a push a
 /// few ms after it lands, so a box read right then still shows the one before.
@@ -515,7 +519,10 @@ impl SessionView {
         }
         self.draft_push(cx);
         if !open {
-            // The push thread is gone: a held prompt still goes.
+            // The push thread is gone: a held prompt still goes, at once —
+            // no push of it can land any more (zanagsu: it waited the whole
+            // HELD_WAIT for one).
+            self.draft.pushing = false;
             self.draft_end(cx);
         }
         open
