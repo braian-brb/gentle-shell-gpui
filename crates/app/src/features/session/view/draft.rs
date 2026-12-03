@@ -758,58 +758,54 @@ fn shows_sent(sent: &[String], read: &str) -> bool {
 #[derive(Default)]
 struct Pasted {
     hashes: std::collections::HashMap<std::path::PathBuf, String>,
-    images: std::collections::HashMap<String, (usize, Attachment)>,
+    images: std::collections::HashMap<String, Attachment>,
 }
 
 /// zanagsu: the images of the box `draft`, by the hash on paste-thumbs'
-/// badges over it: each is the `<n>.png` it saved under
-/// `/tmp/claude-<uid>/paste-thumbs/<session>/` with that sha256, `n` being
-/// the image's `[Image #n]`. In the order the box's tokens sit, each with its
-/// number. All or none: a token with no image (its badge cut by a narrow
-/// pane, its file not found) would leave the rest numbered wrong, and the
-/// prompt would go without it (tried again on the next read).
+/// badges over it: each is a `<n>.png` it saved under
+/// `/tmp/claude-<uid>/paste-thumbs/<session>/` with that sha256. The badges
+/// sit in the order of the box's tokens, so each image takes the number of
+/// the token in its place (the same picture pasted twice has one hash, and
+/// its file's name could be either). All or none: a badge cut by a narrow
+/// pane, or a file not found, would leave the rest numbered wrong and the
+/// prompt without it (tried again on the next read).
 fn box_images(screen: &str, draft: &str, known: &mut Pasted) -> Vec<(usize, Attachment)> {
-    let mut by_number = std::collections::HashMap::new();
-    for hash in pane_host::image_hashes_from_screen(screen) {
+    let hashes = pane_host::image_hashes_from_screen(screen);
+    let numbers = box_numbers(draft);
+    if hashes.len() != numbers.len() {
+        return Vec::new();
+    }
+    let mut images = Vec::new();
+    for (n, hash) in numbers.into_iter().zip(hashes) {
         if !known.images.contains_key(&hash) {
             let Some(found) = find_pasted(&hash, &mut known.hashes) else {
                 return Vec::new();
             };
             known.images.insert(hash.clone(), found);
         }
-        let (n, image) = &known.images[&hash];
-        by_number.insert(*n, image.clone());
-    }
-    box_order(draft, &by_number)
-}
-
-/// The images `by_number` holds for the box's `[Image #N]` tokens, in the
-/// order they first sit in `draft`; none when one of them has no image.
-fn box_order<T: Clone>(
-    draft: &str,
-    by_number: &std::collections::HashMap<usize, T>,
-) -> Vec<(usize, T)> {
-    use crate::features::session::attachments::{Kind, find_tokens};
-    let mut images: Vec<(usize, T)> = Vec::new();
-    for (_, n) in find_tokens(draft, Kind::Image) {
-        if images.iter().any(|(seen, _)| *seen == n) {
-            continue;
-        }
-        let Some(image) = by_number.get(&n) else {
-            return Vec::new();
-        };
-        images.push((n, image.clone()));
+        images.push((n, known.images[&hash].clone()));
     }
     images
 }
 
-/// The image paste-thumbs saved whose sha256 starts with `hash`, with its
-/// number (the file's name); the
+/// The box's `[Image #N]` numbers, each once, in the order they first sit.
+fn box_numbers(draft: &str) -> Vec<usize> {
+    use crate::features::session::attachments::{Kind, find_tokens};
+    let mut numbers: Vec<usize> = Vec::new();
+    for (_, n) in find_tokens(draft, Kind::Image) {
+        if !numbers.contains(&n) {
+            numbers.push(n);
+        }
+    }
+    numbers
+}
+
+/// The image paste-thumbs saved whose sha256 starts with `hash`; the
 /// newest session's first, and no file hashed twice.
 fn find_pasted(
     hash: &str,
     hashes: &mut std::collections::HashMap<std::path::PathBuf, String>,
-) -> Option<(usize, Attachment)> {
+) -> Option<Attachment> {
     use sha2::Digest;
     use std::os::unix::fs::MetadataExt;
     let uid = std::fs::metadata("/proc/self").ok()?.uid();
@@ -843,8 +839,7 @@ fn find_pasted(
             }
             if hashes[&path] == hash {
                 let bytes = std::fs::read(&path).ok()?;
-                let n = stem.parse().ok()?;
-                return Some((n, Attachment::from_bytes(&name, bytes).ok()?));
+                return Attachment::from_bytes(&name, bytes).ok();
             }
         }
     }
@@ -853,7 +848,7 @@ fn find_pasted(
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftShare, box_order, shows_sent, takes_push};
+    use super::{DraftShare, box_numbers, shows_sent, takes_push};
 
     /// The person typed in the composer and somebody typed in zterm meanwhile:
     /// the box is not what this side last saw, so it wins and no push goes.
@@ -899,23 +894,17 @@ mod tests {
         assert!(share.knew(""));
     }
 
-    /// The box's images go in the order its tokens sit, each with its own
-    /// number, and all or none: a badge paste-thumbs drew cut (a narrow
-    /// pane) left a token with no image, and the prompt went without it or
-    /// with the images swapped.
+    /// The box's images take their numbers from its tokens in the order they
+    /// sit (paste-thumbs draws its badges in that order), each once. One
+    /// badge fewer than tokens (cut by a narrow pane) sends none: the prompt
+    /// went without it, or with the images swapped.
     #[test]
-    fn the_box_images_follow_its_tokens_all_or_none() {
-        let found: std::collections::HashMap<usize, &str> =
-            [(2, "b.png"), (3, "c.png"), (4, "d.png")]
-                .into_iter()
-                .collect();
+    fn the_box_images_follow_its_tokens() {
         assert_eq!(
-            box_order("mirá [Image #4] y [Image #2] otra vez [Image #4]", &found),
-            vec![(4, "d.png"), (2, "b.png")]
+            box_numbers("mirá [Image #4] y [Image #2] otra vez [Image #4]"),
+            vec![4, 2]
         );
-        // [Image #5]'s badge was not read: no image goes.
-        assert!(box_order("[Image #2] [Image #5]", &found).is_empty());
-        assert!(box_order("sin imágenes", &found).is_empty());
+        assert!(box_numbers("sin imágenes").is_empty());
     }
 
     /// A prompt sent with a file goes out with the file's path after the
