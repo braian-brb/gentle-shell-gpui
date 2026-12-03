@@ -88,6 +88,8 @@ impl Drop for Workspace {
             }
         }
         self.zterm_link.follow_slots = slots;
+        // #90: and the one in front, for the next build to show it again.
+        self.zterm_link.front = self.zterm_front();
         self.zterm_link.park();
     }
 }

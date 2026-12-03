@@ -240,6 +240,10 @@ pub(crate) const KEEP: &str = "zterm-link";
 /// zanagsu (#90): [`Link::follow_slots`] across a hot reload, apart from
 /// [`KeptLink`] so a build before it still takes that back.
 pub(crate) const KEEP_SLOTS: &str = "zterm-link-follow-slots";
+/// zanagsu (#90): the zterm pane whose follow tab was in front when a hot
+/// reload dropped the workspace: the restored layout holds no follow tab, so
+/// without it the reload came back on a saved tab (the shell beside the chat).
+pub(crate) const KEEP_FRONT: &str = "zterm-link-front";
 
 /// zanagsu: what the host worker sends.
 enum Op {
@@ -329,6 +333,7 @@ impl Link {
         );
         gentle_keep::park(KEEP, kept);
         gentle_keep::park(KEEP_SLOTS, (self.session.clone(), self.follow_slots.clone()));
+        gentle_keep::park(KEEP_FRONT, (self.session.clone(), self.front));
     }
 
     /// zanagsu: take back what the last build's link parked, when it was for
@@ -339,6 +344,11 @@ impl Link {
             && was == session
         {
             self.follow_slots = slots;
+        }
+        if let Some((Some(was), front)) = gentle_keep::take::<(Option<String>, Option<u64>)>(KEEP_FRONT)
+            && was == session
+        {
+            self.front = front;
         }
         let Some((was, dismissed, open, selected, manual, keys, seeded)) =
             gentle_keep::take::<KeptLink>(KEEP)
@@ -616,7 +626,8 @@ impl Link {
                         )
                     {
                         self.dismissed.extend(closed);
-                        self.front = front;
+                        // #90: the one a hot reload parked is newer.
+                        self.front = self.front.or(front);
                         if let Some(space) = space {
                             self.open.insert(space);
                             self.selected = Some(space);
