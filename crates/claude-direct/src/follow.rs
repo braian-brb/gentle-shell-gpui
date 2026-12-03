@@ -365,6 +365,20 @@ impl Follow {
         self.follow_transcript(info.transcript, info.session_id, out)?;
         if working && !self.busy {
             self.busy = true;
+            // zanagsu: what the pane shows now is the history the app just
+            // loaded (`get_messages`), not a live item: without this the
+            // first `live` drew its last item a second time. Only an answer
+            // the history does not hold yet (Claude Code writes it once whole,
+            // seconds late) is live.
+            if let Some(screen) = self.host.screen(self.pane) {
+                let item = live_item(&screen);
+                let streaming = item.as_ref().is_some_and(|(head, text)| {
+                    head.starts_with("● ") && !in_last_answer(&self.messages, text)
+                });
+                if !streaming {
+                    self.settled_head = item.map(|(head, _)| head);
+                }
+            }
             self.emit(&[json!({"type": "agent_start"})], out)?;
         }
         self.tail(out)
@@ -2655,6 +2669,36 @@ fn trace_event(record: &Value) {
 /// zanagsu: the last item Claude Code draws above its spinner, as its head
 /// line and the text to show live: an answer (`● …`) or a tool line (`▎ …`).
 /// `None` when the screen shows neither (thinking, a dialog, the welcome).
+/// zanagsu: a text as the screen and a record both hold it: letters and
+/// digits only (the screen draws no markdown, wraps lines and puts bullets).
+fn bare(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// zanagsu: the pane's live text and a record's text are the same answer:
+/// one holds the other once both are [`bare`] (the screen may show only the
+/// end of a long one, or the record the end of what scrolled).
+fn same_answer(screen: &str, record: &str) -> bool {
+    let (screen, record) = (bare(screen), bare(record));
+    !screen.is_empty() && !record.is_empty() && (record.contains(&screen) || screen.contains(&record))
+}
+
+/// zanagsu: whether `text` (the pane's live item) is one of the texts of the
+/// history's last answer, the assistant messages after the last prompt.
+fn in_last_answer(messages: &[Value], text: &str) -> bool {
+    messages
+        .iter()
+        .rev()
+        .take_while(|message| message["role"] != "user")
+        .filter(|message| message["role"] == "assistant")
+        .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+        .filter(|block| block["type"] == "text")
+        .any(|block| same_answer(text, block["text"].as_str().unwrap_or_default()))
+}
+
 fn live_item(screen: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = screen.lines().collect();
     let spinner = |line: &str| {
@@ -3279,6 +3323,49 @@ mod tests {
             json!([]),
             "{events:?}"
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// zanagsu: a tab opened (or the desktop restarted) while the pane is
+    /// mid-turn: the item the pane shows is the history the app loaded, so it
+    /// is not drawn again as live — it was, and the last item showed twice.
+    #[test]
+    fn a_tab_opened_mid_turn_does_not_draw_the_last_item_twice() {
+        let path = copy("follow-seed-working.jsonl");
+        let mut host = FakeHost::watch(&path);
+        host.state = Some("working");
+        let pane = |item: &str| {
+            format!("▎ ¿Seguís?\n\n{item}\n\n✻ Germinating… (3s)\n\n  ● main\n─ ✿ working… ─\n› \n")
+        };
+        // The history's last text, drawn with markdown gone and wrapped.
+        *host.screen.lock().unwrap() = pane("● Sigo: miro el\n  archivo.");
+        let screen = host.screen.clone();
+        let boxed: Box<dyn PaneHost> = Box::new(host);
+        let mut follow = Follow::new(args::Options::default(), boxed, 7);
+        let mut out = Vec::new();
+        follow.seed_from_list(&mut out).unwrap();
+        assert_eq!(of_type(&events_from(&out), "agent_start").len(), 1);
+        let mut out = Vec::new();
+        follow.live(&mut out).unwrap();
+        assert!(events_from(&out).is_empty(), "{:?}", events_from(&out));
+        // What the pane draws next is live.
+        *screen.lock().unwrap() = pane("● Ahora sigo.");
+        follow.live(&mut out).unwrap();
+        assert_eq!(of_type(&events_from(&out), "message_start").len(), 1);
+
+        // An answer still streaming when the tab opens (its record not
+        // written yet) is live from the start.
+        let host = FakeHost {
+            state: Some("working"),
+            ..FakeHost::watch(&path)
+        };
+        *host.screen.lock().unwrap() = pane("● Todavía no está\n  en el registro.");
+        let boxed: Box<dyn PaneHost> = Box::new(host);
+        let mut follow = Follow::new(args::Options::default(), boxed, 7);
+        let mut out = Vec::new();
+        follow.seed_from_list(&mut out).unwrap();
+        follow.live(&mut out).unwrap();
+        assert_eq!(of_type(&events_from(&out), "message_start").len(), 1);
         let _ = std::fs::remove_file(path);
     }
 
