@@ -881,8 +881,11 @@ impl Follow {
                 // tokens are its own), so a box that is not this message (or
                 // its start, pushed before the image came) holds what the
                 // person typed in the pane: emptying it lost that text, and
-                // failing to empty it glued it to this prompt.
-                if !images.is_empty() && !message.trim().starts_with(draft.trim()) {
+                // failing to empty it glued it to this prompt. The box's own
+                // `[Image #N]` chips are the images this prompt sends (an
+                // image pasted in zterm, the composer mirroring the text).
+                let typed = crate::images::strip_tokens(&draft);
+                if !images.is_empty() && !message.trim().starts_with(typed.trim()) {
                     anyhow::bail!(
                         "zterm's box holds text that was not sent: send or clear it there first"
                     );
