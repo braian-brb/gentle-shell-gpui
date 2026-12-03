@@ -189,11 +189,18 @@ impl PaneHost for ZtermHost {
 
     fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()> {
         let pane = pane.to_string();
-        let mut args = vec!["send", pane.as_str(), text];
+        let mut args = vec!["send", pane.as_str()];
         if submit {
             args.push("--submit");
         }
-        self.output(&args).map(|_| ())
+        // zanagsu: the text after `--` (and after the session, which `--`
+        // would take as text): a draft's tail that is `--submit` pressed
+        // Enter on a half-typed box, and any other `--word` failed the push
+        // for good ("opción desconocida").
+        let mut argv = self.argv(&args);
+        argv.push("--".to_string());
+        argv.push(text.to_string());
+        self.run(argv).map(|_| ())
     }
 
     fn keys(&self, pane: u64, keys: &[&str]) -> Result<()> {
