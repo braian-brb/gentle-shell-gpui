@@ -96,10 +96,24 @@ fi
 case " ${*:-hot} " in *hot*)
     if [ -f "$here/zanagsu/e2e-hot-daily.sh" ] && grep -q '^prebuild)' "$here/zanagsu/hot-app.sh"; then
         pre=$dir/hot/pre
-        (cd "$here" && HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib \
-            sh zanagsu/hot-app.sh prebuild "$pre" >"$state/hot-prebuild.log" 2>&1 9>&-) &
+        # The builds only differ by what goes into them: the same crates,
+        # Cargo files, hot-app.sh and rustc as the last prebuild reuse its A,
+        # B and salt (still two app builds of other -C metadata and another
+        # base: what the e2e check). A gate on a commit that only touched
+        # e2e scripts or docs skips the 40-85 s.
+        key=$(git -C "$here" rev-parse HEAD:crates HEAD:Cargo.toml HEAD:Cargo.lock HEAD:zanagsu/hot-app.sh 2>/dev/null |
+            tr '\n' ' ')$(rustc -V 2>/dev/null)
+        if [ -f "$pre/A/.ready" ] && [ -f "$pre/B/.ready" ] && [ -f "$pre/salt/.ready" ] &&
+            [ "$(cat "$pre/.key" 2>/dev/null)" = "$key" ]; then
+            echo "note  hot prebuild reused ($pre: same crates, Cargo files, hot-app.sh and rustc)"
+        else
+            rm -f "$pre/.key"
+            (cd "$here" && HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib \
+                sh zanagsu/hot-app.sh prebuild "$pre" >"$state/hot-prebuild.log" 2>&1 9>&- &&
+                echo "$key" >"$pre/.key") &
+            echo "note  hot prebuild started ($pre, log: $state/hot-prebuild.log)"
+        fi
         export HOT_A=$pre/A HOT_B=$pre/B HOT_SALT=$pre/salt
-        echo "note  hot prebuild started ($pre, log: $state/hot-prebuild.log)"
     fi ;;
 esac
 
