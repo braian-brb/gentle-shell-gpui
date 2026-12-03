@@ -25,7 +25,7 @@ use gentle_core::activity::{
     AgentTally, AgentTask, Progress, ProjectedProgress, Thread, ThreadItem, format_cost,
     helper_progress, is_active_status,
 };
-use gentle_core::gentle_state::{Job, JobOutcome, JobTally};
+use gentle_core::gentle_state::{Job, JobOutcome, JobTally, RunningJob};
 use gentle_core::transcript::format_tokens;
 
 /// How often the job output on screen is read again while the job runs.
@@ -506,6 +506,19 @@ impl SessionView {
     /// How many jobs run, of how many: the composer's Jobs chip.
     pub(super) fn job_tally(&self) -> JobTally {
         JobTally::of(self.job_rows().iter().map(JobRow::outcome))
+    }
+
+    /// The background jobs that run now, newest first: id, short name and
+    /// start. What another view (a row over the composer) reads to draw them;
+    /// the same list the Jobs chip counts as running.
+    // zanagsu: no reader yet; the row over the composer comes next.
+    #[allow(dead_code)]
+    pub fn running_jobs(&self) -> Vec<RunningJob> {
+        self.job_rows()
+            .iter()
+            .filter(|row| row.is_running())
+            .map(|row| RunningJob::new(&row.id, &row.label, row.started_at))
+            .collect()
     }
 
     /// What job `id`'s row shows of its output.

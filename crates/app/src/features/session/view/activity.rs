@@ -298,8 +298,9 @@ impl SessionView {
     }
 
     /// Background jobs, while the session has any: the running count, in
-    /// accent while one runs and muted at rest. The card lists the latest
-    /// 20 newest first (label, status, elapsed); a row opens that job's
+    /// accent while one runs and muted at rest. The card lists up to 20
+    /// (label, status, elapsed) in two groups, each newest first under its
+    /// small heading: «Running», then «Finished». A row opens that job's
     /// output in the Agents window's Jobs tab, which lists them all.
     fn render_jobs_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         // Counts use the full list, never the truncated display rows, so a
@@ -309,11 +310,35 @@ impl SessionView {
             return None;
         }
         let now = now_ms();
-        let rows: Vec<(String, String, String, Hsla, Option<String>)> = self
+        // zanagsu: running ones first, then the finished ones; the first row
+        // of each group carries its heading (inside the row, so a row's index
+        // is still the job's for the click and the keyboard).
+        let (running, finished): (Vec<_>, Vec<_>) = self
             .job_rows()
+            .into_iter()
+            .partition(|row| row.is_running());
+        let first_finished = running.len();
+        type Row = (
+            String,
+            String,
+            String,
+            Hsla,
+            Option<String>,
+            Option<&'static str>,
+        );
+        let rows: Vec<Row> = running
             .iter()
+            .chain(finished.iter())
             .take(20)
-            .map(|row| {
+            .enumerate()
+            .map(|(ix, row)| {
+                let heading = if ix == 0 && first_finished > 0 {
+                    Some("Running")
+                } else if ix == first_finished {
+                    Some("Finished")
+                } else {
+                    None
+                };
                 let color = match row.outcome() {
                     JobOutcome::Running => ui::accent(),
                     JobOutcome::Succeeded => ui::success(),
@@ -325,6 +350,7 @@ impl SessionView {
                     row.status(),
                     color,
                     row.elapsed(now),
+                    heading,
                 )
             })
             .collect();
@@ -346,11 +372,20 @@ impl SessionView {
                 })),
             move || {
                 rows.iter()
-                    .map(|(id, label, status, color, elapsed)| {
+                    .map(|(id, label, status, color, elapsed, heading)| {
                         let selector = format!("jobs-card-row-{id}");
                         v_flex()
                             .debug_selector(move || selector.clone())
                             .gap_0p5()
+                            .when_some(*heading, |d, heading| {
+                                let selector =
+                                    format!("jobs-card-group-{}", heading.to_lowercase());
+                                d.child(
+                                    ui::section_label(heading)
+                                        .debug_selector(move || selector.clone())
+                                        .pb_0p5(),
+                                )
+                            })
                             .child(
                                 h_flex()
                                     .gap_2()

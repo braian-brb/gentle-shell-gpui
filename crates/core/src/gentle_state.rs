@@ -140,6 +140,34 @@ pub fn newest_first<T>(jobs: &mut [T], started_at: impl Fn(&T) -> Option<u64>) {
     jobs.sort_by_key(|job| std::cmp::Reverse(started_at(job)));
 }
 
+/// A background job that runs now, for a view that lists them (a row over
+/// the composer): its id, a short name and its start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningJob {
+    pub id: String,
+    /// The label's first line, at most [`RunningJob::NAME_CHARS`] chars.
+    pub name: String,
+    /// Wall-clock Unix ms; `None` on the legacy records, which carry none.
+    pub started_at: Option<u64>,
+}
+
+impl RunningJob {
+    pub const NAME_CHARS: usize = 40;
+
+    pub fn new(id: &str, label: &str, started_at: Option<u64>) -> Self {
+        Self {
+            id: id.to_string(),
+            name: crate::text::first_line(label, Self::NAME_CHARS),
+            started_at,
+        }
+    }
+
+    /// How long it has run at `now_ms`, where its start is known.
+    pub fn elapsed_ms(&self, now_ms: u64) -> Option<u64> {
+        job_elapsed_ms(self.started_at, None, now_ms)
+    }
+}
+
 /// The composer's Jobs chip: how many jobs run, of how many the session has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct JobTally {
@@ -488,6 +516,17 @@ mod tests {
         assert_eq!(rest.label(), "0");
         assert!(rest.shows());
         assert!(!JobTally::of([]).shows());
+    }
+
+    #[test]
+    fn a_running_job_has_a_short_name_and_its_time() {
+        let long = "x".repeat(60);
+        let job = RunningJob::new("j1", &format!("{long}\nsecond line"), Some(1_000));
+        assert!(job.name.chars().count() <= RunningJob::NAME_CHARS + 1);
+        assert!(!job.name.contains("second"));
+        assert_eq!(job.elapsed_ms(4_000), Some(3_000));
+        let dateless = RunningJob::new("j2", "npm test", None);
+        assert_eq!(dateless.elapsed_ms(4_000), None);
     }
 
     #[test]
