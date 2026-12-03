@@ -183,6 +183,23 @@ fn load_sessions_in(
 /// The local UTC offset in seconds right now (DST drift across a 30-day
 /// chart is ignored). Falls back to UTC when it cannot be determined.
 pub(crate) fn local_offset_secs() -> i64 {
+    // zanagsu (#44): called inside `render` (once per tab on restore): the
+    // `date` it runs is asked once every 10 minutes, not on every call.
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<(Instant, i64)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, secs)) = *last
+        && at.elapsed() < Duration::from_secs(600)
+    {
+        return secs;
+    }
+    let secs = read_local_offset_secs();
+    *last = Some((Instant::now(), secs));
+    secs
+}
+
+fn read_local_offset_secs() -> i64 {
     #[cfg(not(windows))]
     {
         let output = pi_rpc::command("date").arg("+%z").output();

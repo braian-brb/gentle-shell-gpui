@@ -8,6 +8,8 @@ const PULSE: Duration = Duration::from_millis(460);
 const KISS_LIFE: Duration = Duration::from_millis(900);
 const KISS_GAP: Duration = Duration::from_millis(90);
 const KISSES_MAX: usize = 10;
+/// How often flying kisses redraw the live layer (~30 fps).
+const KISS_FRAME: Duration = Duration::from_millis(33);
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -35,7 +37,7 @@ impl SessionView {
     /// overlay. Round buttons get a round lap (the orbit's corner radius
     /// clamps to a circle); Bar's framed Stop follows its corners; Prompt's
     /// words get none.
-    fn action_ring(&self, style: InputStyle) -> Option<Div> {
+    fn action_ring(&self, style: InputStyle, owner: EntityId) -> Option<Div> {
         /// How far outside the button the light runs.
         const GAP: f32 = 3.;
         let radius = match style {
@@ -46,7 +48,8 @@ impl SessionView {
         self.busy().then(|| {
             self.live_slots
                 .slot("action-ring", move || {
-                    ui::orbit(ui::petal(), radius).into_any_element()
+                    super::live::on_indicator_clock(owner, || ui::orbit(ui::petal(), radius))
+                        .into_any_element()
                 })
                 .absolute()
                 .top(px(-GAP))
@@ -484,7 +487,7 @@ impl SessionView {
             let kisses = kisses.clone();
             canvas(
                 |_, _, _| {},
-                move |_, _, window, _| {
+                move |_, _, window, cx| {
                     let mut flying = false;
                     for (born, from, i) in &kisses {
                         let age = born.elapsed().as_secs_f32() / KISS_LIFE.as_secs_f32();
@@ -524,7 +527,9 @@ impl SessionView {
                     }
                     // Only the layer's copy paints: the slot's is invisible.
                     if flying {
-                        ui::request_animation_frame(window);
+                        // zanagsu (fluidez #33): ~30 fps on the layer, the
+                        // indicators' 33 ms key, not one frame per vsync.
+                        ui::request_frame_in(KISS_FRAME, window, cx);
                     }
                 },
             )
@@ -705,7 +710,7 @@ impl SessionView {
             .relative()
             .flex_shrink_0()
             .child(action_button)
-            .children(self.action_ring(style));
+            .children(self.action_ring(style, cx.entity_id()));
         let spacer = || div().flex_1().min_w_0();
         let row = || h_flex().w_full().min_w_0().gap_1p5().items_center();
         // The line or frame a focused composer lights up.

@@ -52,7 +52,7 @@ mod transcript_list;
 pub(super) use activity::parse_rate_limit;
 pub(super) use cards::markdown_custom;
 pub(super) use draft::DraftShare;
-use live::{ConfirmedSkill, Span, TICK, label_stamp, ticker_needed, track};
+use live::{ConfirmedSkill, Span, TICK, label_stamp, on_indicator_clock, ticker_needed, track};
 pub(super) use live::{Live, RateLimit};
 pub(super) use path_menu::PathMenu;
 pub(super) use paths::PathLookup;
@@ -1360,6 +1360,7 @@ impl SessionView {
                     let since = self.live.turn.map(|t| t.elapsed());
                     column = column.child(working_indicator(
                         &self.live_slots,
+                        cx.entity_id(),
                         ("working", ix),
                         "Working…",
                         since,
@@ -2517,14 +2518,26 @@ impl SessionView {
             Row::Tail(Tail::Pending(base)) => {
                 let since = self.live.pending.as_ref().map(|p| p.since.elapsed());
                 let indicator =
-                    working_indicator(&self.live_slots, ("pending", base), "Thinking…", since);
+                    working_indicator(
+                    &self.live_slots,
+                    cx.entity_id(),
+                    ("pending", base),
+                    "Thinking…",
+                    since,
+                );
                 self.list
                     .appear(("pending", base), now, div().w_full().child(indicator))
             }
             Row::Tail(Tail::Between(count)) => {
                 let since = self.live.turn.map(|t| t.elapsed());
                 let indicator =
-                    working_indicator(&self.live_slots, ("between", count), "Working…", since);
+                    working_indicator(
+                    &self.live_slots,
+                    cx.entity_id(),
+                    ("between", count),
+                    "Working…",
+                    since,
+                );
                 self.list
                     .appear(("between", count), now, div().w_full().child(indicator))
             }
@@ -4233,6 +4246,7 @@ fn code_block_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div {
 /// the petal and the label move on the live overlay, under `key`.
 fn working_indicator(
     slots: &LiveSlots,
+    owner: EntityId,
     key: impl Into<ElementId>,
     label: &'static str,
     elapsed: Option<Duration>,
@@ -4241,21 +4255,23 @@ fn working_indicator(
         .gap_2()
         .items_center()
         .child(slots.slot(key, move || {
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(ui::pulse(
-                    div()
-                        .text_size(rems(15. / 16.))
-                        .text_color(ui::petal())
-                        .child("✿"),
-                ))
-                .child(
-                    ui::shimmer(label, ui::muted(), ui::fg())
-                        .text_size(rems(13. / 16.))
-                        .italic(),
-                )
-                .into_any_element()
+            on_indicator_clock(owner, || {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(ui::pulse(
+                        div()
+                            .text_size(rems(15. / 16.))
+                            .text_color(ui::petal())
+                            .child("✿"),
+                    ))
+                    .child(
+                        ui::shimmer(label, ui::muted(), ui::fg())
+                            .text_size(rems(13. / 16.))
+                            .italic(),
+                    )
+            })
+            .into_any_element()
         }))
         .when_some(elapsed, |this, d| {
             this.child(
