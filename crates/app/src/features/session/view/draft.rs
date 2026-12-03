@@ -40,6 +40,8 @@ const READ_GRACE: Duration = Duration::from_millis(300);
 const PUSH_GRACE: Duration = Duration::from_millis(250);
 /// The step the window applies what the threads reported at.
 const TICK: Duration = Duration::from_millis(30);
+/// The longest the prompts held for a push wait on it once the share stops.
+const HELD_WAIT: Duration = Duration::from_secs(1);
 /// How many times the push thread looks at a box that is not what this side
 /// last saw before it takes it as somebody else's: Claude Code draws a push a
 /// few ms after it lands, so a box read right then still shows the one before.
@@ -300,9 +302,34 @@ impl SessionView {
 
     /// The prompts held for a push go now: the push landed, or the share is
     /// stopping (the tab left the screen, the pane changed) and nothing else
-    /// would send them.
+    /// would send them. A push still on its way when the share stops goes on
+    /// typing in the box: the prompts wait for it (the push thread counts
+    /// it in `epoch` when it lands), or the bridge would press Enter and the
+    /// push leave the prompt typed in the box again.
     fn draft_release(&mut self, cx: &mut Context<Self>) {
-        for (message, images) in std::mem::take(&mut self.draft.held) {
+        let held = std::mem::take(&mut self.draft.held);
+        if held.is_empty() {
+            return;
+        }
+        if !self.draft.pushing {
+            self.send_held(held, cx);
+            return;
+        }
+        let epoch = self.draft.epoch.clone();
+        let from = epoch.load(Ordering::SeqCst);
+        cx.spawn(async move |this, cx| {
+            let since = Instant::now();
+            while epoch.load(Ordering::SeqCst) == from && since.elapsed() < HELD_WAIT {
+                cx.background_executor().timer(TICK).await;
+            }
+            let _ = this.update(cx, |this, cx| this.send_held(held, cx));
+        })
+        .detach();
+    }
+
+    /// Send the prompts that were held, in order.
+    fn send_held(&mut self, held: Vec<(String, Vec<Attachment>)>, cx: &mut Context<Self>) {
+        for (message, images) in held {
             // A held `!cmd`: no images, and Claude Code takes a leading `!` as
             // its bash mode however it was typed.
             if images.is_empty() && message.starts_with('!') {
