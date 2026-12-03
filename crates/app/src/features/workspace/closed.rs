@@ -166,6 +166,15 @@ impl Workspace {
             }
         });
         let (Some(tree), Some(&focused)) = (tree, reopened.first()) else {
+            // zanagsu (#83): nothing in it opens again now (a file deleted
+            // since): said, and kept, so it can be tried again later.
+            let note = Notification::warning(format!(
+                "Could not reopen \u{201c}{}\u{201d}: nothing in it opens now. It stays to reopen ({}).",
+                closed.title.trim_end_matches(" •"),
+                REOPEN_KEY
+            ));
+            self.closed.push(closed);
+            window.push_notification(note, cx);
             return;
         };
 

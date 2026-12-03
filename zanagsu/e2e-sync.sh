@@ -41,6 +41,8 @@ chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/claude" <<EOF
 #!/bin/sh
+# Its pid, for cleanup: the session going away does not take this along.
+echo \$\$ >>"$tmp/fake.pids"
 echo "FAKE-CLAUDE \$*"
 [ -e "$tmp/state-on" ] && ZTERM_AGENT_PID=\$\$ "$AGENT_STATE" claude idle </dev/null
 # "STATE x" typed into the pane sets its agent state, like the hooks would.
@@ -50,7 +52,9 @@ while read line; do
     # "CLEAR id": Claude Code's /clear, SessionStart (idle) with a new session.
     case \$line in "CLEAR "*) printf '{"hook_event_name":"SessionStart","source":"clear","session_id":"%s","transcript_path":"$tmp/%s.jsonl"}' "\${line#CLEAR }" "\${line#CLEAR }" | ZTERM_AGENT_PID=\$\$ "$AGENT_STATE" claude idle ;; esac
 done
-sleep 600
+sleep 600 &
+echo \$! >>"$tmp/fake.pids"
+wait
 EOF
 chmod +x "$tmp/bin/claude"
 export PATH="$tmp/bin:$PATH"
@@ -61,6 +65,7 @@ EOF
 
 pids=""
 cleanup() {
+    [ -f "$tmp/fake.pids" ] && kill $(cat "$tmp/fake.pids") 2>/dev/null || true
     "$ZTERM" --kill-session "$S" >/dev/null 2>&1 || true
     for p in $pids; do kill "$p" 2>/dev/null || true; done
     if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
