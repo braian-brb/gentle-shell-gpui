@@ -108,7 +108,8 @@ wait_for() { n=0; lim=$(($1 * 10)); shift; until "$@" >/dev/null 2>&1; do n=$((n
 # zterm draws an image chip between two round caps (U+E0B6, U+E0B4): dropped.
 box() {
     z read "$pane" --visible 2>/dev/null | sed "s/\xc2\xa0/ /g; s/\xee\x82\xb6//g; s/\xee\x82\xb4//g" | awk '
-        /^›/ { on = 1; sub(/^› ?/, ""); t = $0; next }
+        # Claude Code 2.1.336 draws its Ctrl+U hint at the right end of the › row.
+        /^›/ { on = 1; sub(/^› ?/, ""); sub(/   +ctrl\+y to paste deleted text *$/, ""); t = $0; next }
         on && /^  [^ ]/ && !/Transcript|for shortcuts|paste deleted|⏵/ { sub(/^  /, ""); t = t " " $0; next }
         on { on = 0 }
         END { print t }' | tr -s ' ' | sed 's/^ *//; s/ *$//'
