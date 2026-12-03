@@ -4,7 +4,7 @@
 # its own headless sway (Hyprland never sees them), and fails if any fails.
 # A fix that breaks an older fix shows up here instead of in the user's hands.
 #
-#   sh zanagsu/gate.sh            all of them (~4-5 min)
+#   sh zanagsu/gate.sh            all of them (~6-8 min)
 #   sh zanagsu/gate.sh sync live  only e2e-sync.sh and e2e-live.sh
 #
 # Builds target/dist from this tree first (cargo is incremental: seconds when
@@ -41,15 +41,28 @@ export BRIDGE_BIN BR
 # target/dist/gentle-shell-gpui in profile zanagsu execs the hot base when
 # target/hot-daily/live holds one (exec_hot_base): the e2e then drive the live
 # hot build, not the tree being checked. GSG_HOT=0 keeps them on GS_BIN.
-# (e2e-hot-daily unsets it itself, it tests that path on purpose).
+# The live desktop runs hot, though: e2e-hot-daily unsets
+# it itself and runs the tree's own hot build (target/hot) in a throwaway
+# copy of the daily layout.
 export GSG_HOT=0
 
-names=${*:-zterm-keys sync live chat-media hot-daily draft}
+# chat (e2e-chat.sh, fix/chat-1-stream) and latency (e2e-latency.sh,
+# fix/chat-2-latencia) come with their branches: until they are merged a
+# tree without them skips them, and says so.
+optional="chat latency"
+names=${*:-zterm-keys sync live chat-media hot-daily draft chat latency}
 logs=${TMPDIR:-/tmp}
 red=""
+skipped=""
 for n in $names; do
     s=$here/zanagsu/e2e-$n.sh
-    [ -f "$s" ] || { echo "FAIL: no $s"; red="$red $n"; continue; }
+    if [ ! -f "$s" ]; then
+        case " $optional " in
+        *" $n "*) echo "SKIP  $n: no zanagsu/e2e-$n.sh in this tree (comes with its branch)"; skipped="$skipped $n" ;;
+        *) echo "FAIL: no $s"; red="$red $n" ;;
+        esac
+        continue
+    fi
     t=$(date +%s)
     if sh "$s" >"$logs/gate-$n.log" 2>&1; then
         echo "ok    $n ($(( $(date +%s) - t )) s)"
@@ -60,4 +73,4 @@ for n in $names; do
     fi
 done
 [ -z "$red" ] || { echo "gate: RED ($red ) — do not merge into zanagsu nor swap the live desktop"; exit 1; }
-echo "gate: green"
+if [ -n "$skipped" ]; then echo "gate: green, SKIPPED:$skipped"; else echo "gate: green"; fi
