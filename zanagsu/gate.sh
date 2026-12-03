@@ -24,8 +24,12 @@
 # change. The binaries land in <target>/release (in_cargo_target knows it).
 # GS_BIN=... or GATE_NO_BUILD=1 skips the build. GATE_BUILD_JOBS=n (cargo -j).
 #
-# Lanes: every lane runs at once; the steps of one lane run in order. Lane H
-# (hot-daily then hot-follow: both use target/hot/hot) runs under nice -n 10.
+# Hot builds: `hot-app.sh prebuild <target>/hot/pre` starts beside the cargo
+# build (A + salted base in parallel, then B); e2e-hot-daily and
+# e2e-hot-follow get them as HOT_A/HOT_B/HOT_SALT and wait for each .ready,
+# so they build nothing themselves and can run at once.
+# Lanes: every lane runs at once; the steps of one lane run in order. draft,
+# live and hot-follow run split in groups (name:group), one process each.
 # A red step listed in $retry gets ONE more run, alone, after the lanes
 # ("ok (reintento a solas)"); live, draft and hot-follow spend the real
 # account and are never retried. GATE_JOBS=1: everything in series.
@@ -38,9 +42,9 @@ set -u
 # A lane is one word; its steps are separated by commas. A step is an e2e name
 # (zanagsu/e2e-<name>.sh) or <name>:<arg> (zanagsu/e2e-<name>.sh <arg>, for an
 # e2e split in groups). The order here is also the order of the final table.
-lanes=${GATE_LANES:-"hot-daily,hot-follow zterm-keys sync live chat-media draft chat latency"}
+lanes=${GATE_LANES:-"hot-daily hot-follow:a hot-follow:b zterm-keys sync live:1 live:2 live:3 chat-media draft:a draft:b draft:c chat latency"}
 # Steps (by name) that run under nice -n 10, and those retried once alone.
-niced="hot-daily hot-follow"
+niced=""
 retry="latency sync"
 # chat (e2e-chat.sh) and latency (e2e-latency.sh) came with their branches: a
 # tree without them skips them, and says so.
@@ -87,6 +91,17 @@ else
         done
     done
 fi
+
+# The hot e2e's builds, ahead and beside the release build (another target dir).
+case " ${*:-hot} " in *hot*)
+    if [ -f "$here/zanagsu/e2e-hot-daily.sh" ] && grep -q '^prebuild)' "$here/zanagsu/hot-app.sh"; then
+        pre=$dir/hot/pre
+        (cd "$here" && HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib \
+            sh zanagsu/hot-app.sh prebuild "$pre" >"$state/hot-prebuild.log" 2>&1 9>&-) &
+        export HOT_A=$pre/A HOT_B=$pre/B HOT_SALT=$pre/salt
+        echo "note  hot prebuild started ($pre, log: $state/hot-prebuild.log)"
+    fi ;;
+esac
 
 build_s=-
 if [ -z "${GS_BIN:-}" ] && [ "${GATE_NO_BUILD:-}" != 1 ]; then
@@ -156,6 +171,8 @@ step() {
     fi
     pre=""
     has "$niced" "$name" && pre="nice -n 10"
+    # e2e-hot-follow takes its group in the environment, the others as $1.
+    [ "$name" = hot-follow ] && [ -n "$arg" ] && { pre="$pre env HOT_FOLLOW_GROUP=$arg"; arg=""; }
     t=$(date +%s)
     # 9>&-: a daemon an e2e leaves behind must not keep holding the gate lock.
     if $pre sh "$s" $arg >"$log" 2>&1 9>&-; then
