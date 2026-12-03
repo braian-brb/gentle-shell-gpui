@@ -940,6 +940,7 @@ pub(super) mod tests {
                 layout: PaneTree::Leaf(SavedPane {
                     keep: None,
                     zterm: None,
+                    zterm_key: None,
                     kind: PaneKind::Terminal,
                     cwd: PathBuf::from("/x"),
                     path: None,
@@ -1443,6 +1444,7 @@ pub(super) mod tests {
                 layout: PaneTree::Leaf(SavedPane {
                     keep: None,
                     zterm: None,
+                    zterm_key: None,
                     kind: PaneKind::Terminal,
                     cwd: folder,
                     path: None,

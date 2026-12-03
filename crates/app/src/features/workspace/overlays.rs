@@ -1233,6 +1233,7 @@ mod tests {
         let saved = SavedPane {
             keep: None,
             zterm: None,
+            zterm_key: None,
             kind: PaneKind::Agent,
             cwd: root.join("gone"),
             path: None,

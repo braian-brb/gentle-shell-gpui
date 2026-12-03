@@ -11,6 +11,7 @@ fn sample() -> SavedState {
     let agent = SavedPane {
         keep: None,
         zterm: None,
+        zterm_key: None,
         kind: PaneKind::Agent,
         cwd: PathBuf::from("/tmp/project"),
         path: None,
@@ -20,6 +21,7 @@ fn sample() -> SavedState {
     let terminal = SavedPane {
         keep: None,
         zterm: Some(("default".into(), 4)),
+        zterm_key: Some("sid-4".into()),
         kind: PaneKind::Terminal,
         cwd: PathBuf::from("/tmp/project"),
         path: None,
@@ -29,6 +31,7 @@ fn sample() -> SavedState {
     let file = SavedPane {
         keep: None,
         zterm: None,
+        zterm_key: None,
         kind: PaneKind::File,
         cwd: PathBuf::from("/tmp/project"),
         path: Some(PathBuf::from("/tmp/project/README.md")),

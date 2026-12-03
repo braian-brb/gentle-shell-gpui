@@ -90,9 +90,14 @@ impl Workspace {
         {
             return None;
         }
+        let zterm_key = zterm.and_then(|host| {
+            let row = self.zterm_link.rows().iter().find(|row| row.id == host)?;
+            Some(crate::features::zterm_link::row_key(row))
+        });
         let zterm = zterm.and_then(|host| Some((self.zterm_link.session()?.to_string(), host)));
         Some(SavedPane {
             zterm,
+            zterm_key,
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),
             path: pane.path.clone(),
@@ -277,6 +282,7 @@ mod tests {
         SavedPane {
             keep: None,
             zterm: None,
+            zterm_key: None,
             kind,
             cwd: PathBuf::from(folder),
             path: None,
@@ -368,6 +374,7 @@ mod tests {
         let state: crate::features::workspaces::SavedState =
             serde_json::from_str("{}").expect("an empty saved state");
         assert!(kept_wanted(&state).contains(crate::features::zterm_link::KEEP));
+        assert!(kept_wanted(&state).contains(crate::features::zterm_link::KEEP_SLOTS));
     }
 
     #[test]
@@ -412,6 +419,8 @@ fn kept_wanted(state: &SavedState) -> std::collections::HashSet<String> {
     // zanagsu: the zterm mirror parked by the Workspace a hot reload drops:
     // the new one takes it back after this runs (zterm_link::Link::start).
     wanted.insert(crate::features::zterm_link::KEEP.to_string());
+    // #90: and where its follow tabs were, parked apart.
+    wanted.insert(crate::features::zterm_link::KEEP_SLOTS.to_string());
     for tab in state.workspaces.iter().flat_map(|w| &w.tabs) {
         for pane in tab.layout.leaves() {
             wanted.extend(pane.keep.as_deref().map(gentle_keep::term::key));

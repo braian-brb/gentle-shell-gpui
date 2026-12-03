@@ -109,6 +109,7 @@ impl Workspace {
                     this.zterm_adopt_kept(window, cx);
                     this.zterm_save_if_moved(cx);
                     if this.zterm_link.poll_once() {
+                        this.zterm_build_waiting(window, cx);
                         // zanagsu: what zterm refused (Alt+C, Alt+A) is said,
                         // not dropped.
                         for said in this.zterm_link.take_failures() {
@@ -165,6 +166,21 @@ impl Workspace {
                 self.zterm_link.terminals.insert(number, id);
                 self.zterm_link.terminal_keys.insert(number, key);
             }
+        }
+    }
+
+    /// zanagsu (#77): the shown tab waited for the host's first list (it
+    /// holds a terminal attached to a host pane): now it is built, or
+    /// dropped when the pane is not the one saved.
+    fn zterm_build_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.zterm_link.listed() {
+            return;
+        }
+        let Some(active) = self.space().map(|space| space.active) else {
+            return;
+        };
+        if self.tab().is_some_and(|tab| !tab.is_built()) {
+            self.activate(active, window, cx);
         }
     }
 

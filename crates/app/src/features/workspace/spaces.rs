@@ -818,6 +818,7 @@ mod tests {
         let pane = |kind| SavedPane {
             keep: None,
             zterm: None,
+            zterm_key: None,
             kind,
             cwd: std::env::temp_dir(),
             path: None,
