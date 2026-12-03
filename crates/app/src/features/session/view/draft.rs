@@ -52,8 +52,12 @@ const SEEN: usize = 16;
 
 /// The box and a text as one draft: the box is read off the screen, where a
 /// trailing space does not show, so it never counts as a difference.
+/// zanagsu: nor does the kind of break between two words: a line the person
+/// broke near the box's edge reads as a wrapped one (a space), and the
+/// composer lost its line break to that read (or every push found the box
+/// "changed" and gave up). The same words in the same order are one draft.
 fn same(a: &str, b: &str) -> bool {
-    a.trim_end() == b.trim_end()
+    a.trim_end() == b.trim_end() || a.split_whitespace().eq(b.split_whitespace())
 }
 /// A box showing a long paste shows this, not the text it holds.
 const PASTE_TOKEN: &str = "[Pasted text #";
@@ -881,7 +885,7 @@ fn find_pasted(
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftShare, box_numbers, shows_sent, takes_push};
+    use super::{DraftShare, box_numbers, same, shows_sent, takes_push};
 
     /// The person typed in the composer and somebody typed in zterm meanwhile:
     /// the box is not what this side last saw, so it wins and no push goes.
@@ -905,6 +909,17 @@ mod tests {
         assert!(!takes_push(Some("texto"), None));
         assert!(!takes_push(None, Some("texto")));
         assert!(!takes_push(None, None));
+    }
+
+    /// A line the person broke near the box's edge reads as a wrapped one:
+    /// the same draft, not the box changed (the composer lost its break).
+    /// A space removed or added inside a word is a real change.
+    #[test]
+    fn a_break_read_as_a_wrap_is_the_same_draft() {
+        assert!(same("una línea larga\nsegunda cosa", "una línea larga segunda cosa"));
+        assert!(same("hola ", "hola"));
+        assert!(!same("hola mundo", "holamundo"));
+        assert!(!same("https://a.com/xy", "https://a.com/x y"));
     }
 
     /// A push found the box changed while the composer had the keyboard. A
