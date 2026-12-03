@@ -454,7 +454,14 @@ impl SessionView {
         // zanagsu: the backend a hot reload parked for this conversation.
         let kept = resume
             .as_deref()
-            .and_then(|path| gentle_keep::take::<super::KeptAgent>(&super::keep_key(path)));
+            .and_then(|path| gentle_keep::take::<super::KeptAgent>(&super::keep_key(path)))
+            .map(|(process, rx, draft)| {
+                // zanagsu: the composer's text the reload parked with it.
+                if !draft.is_empty() && self.composer.read(cx).value().is_empty() {
+                    self.composer.update(cx, |state, cx| state.set_value(draft, window, cx));
+                }
+                (process, rx)
+            });
         self._io = cx.spawn_in(window, async move |this, cx| {
             let spawned = cx
                 .background_executor()
@@ -527,6 +534,8 @@ impl SessionView {
                     let ok = this.update(cx, |this, cx| {
                         this.backend.status = BackendStatus::Ready(process);
                         this.kept_rx = Some(rx.clone());
+                        // zanagsu: what a hot reload held for this pane.
+                        this.send_parked_held(cx);
                         this.backend.startup.spawned(resolved, spawned_at);
                         this.runs_on = Some(runs_on);
                         this.genui_mode = genui_mode;

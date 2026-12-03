@@ -568,6 +568,12 @@ fixed from then on.
 `zanagsu` on it and builds `target/dist/gentle-shell-gpui`. On a conflict it
 aborts the rebase; on a failed build it puts the branch back; it always returns to the branch it started on and builds with `--locked`; either way the
 previous binary stays and `notify-send` says what broke. It never pushes.
+Before installing, it runs `zanagsu/gate.sh` on the new build (outside the
+sandbox, ~5 min): red puts the branch back, rebuilds the previous
+`target/dist` and installs nothing. `UPDATE_SKIP_GATE=1` installs without
+the gate (when the gate itself is what broke) and says so in a notification.
+The bridge is built before the gate and the install, so app and bridge land
+together.
 When `crates/claude-direct` is in the checkout it builds the `claude`
 profile's bridge too and leaves it beside the app binary as
 `target/dist/gsg-claude-direct`; a checkout without the crate prints one line

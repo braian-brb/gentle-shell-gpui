@@ -6,7 +6,10 @@
 # written. Checks: second-launch requests (`workspace …`, gentle-open,
 # gentle-browser, gentle-device) reach the app and act, also after a reload;
 # the shims point at target/dist's binary; a terminal of the app has none of
-# the base's variables; closing the window ends the process. No keys sent.
+# the base's variables; a relaunch for a new base waits while a terminal runs
+# a command (the exec would cut it) and goes once it ends; closing the window
+# ends the process. No keys sent. Processes are found among the base's own
+# descendants and killed by pid (never pkill: other e2e may run beside).
 #
 #   sh zanagsu/e2e-hot-daily.sh      KEEP=1 keeps the tmp dir
 #
@@ -47,14 +50,19 @@ install_app() {
 
 echo "== build (dev dir target/hot, mark: hot-daily d1)"
 GENTLE_HOT_MARK="hot-daily d1" sh "$here/zanagsu/hot-app.sh" || fail "build"
-[ -x "$here/target/dist/gentle-shell-gpui" ] || fail "no target/dist/gentle-shell-gpui"
+# The tree's own launcher (gate.sh's GS_BIN: target/gate in the main checkout).
+gs=${GS_BIN:-$here/target/dist/gentle-shell-gpui}
+[ -x "$gs" ] || fail "no $gs"
 mkdir -p "$repo/zanagsu" "$repo/target/dist" "$live"
 cp "$here/zanagsu/hot-app.sh" "$repo/zanagsu/"
-cp "$here/target/dist/gentle-shell-gpui" "$repo/target/dist/"
+cp "$gs" "$repo/target/dist/gentle-shell-gpui"
 for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do cp "$dev/$f" "$live/$f"; done
 real_daily_before=$(ls -l --time-style=+%s.%N "$here/target/hot-daily/live" 2>/dev/null | md5sum)
 
-unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK LD_LIBRARY_PATH GSG_HOT_DIST GSG_HOT HOT_DAILY
+# DBUS too: the base's notify-send (failed reloads, a pending relaunch)
+# must not reach the real desktop.
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK LD_LIBRARY_PATH GSG_HOT_DIST GSG_HOT HOT_DAILY \
+    DBUS_SESSION_BUS_ADDRESS GS_RELOAD_CAP_SECS
 export XDG_RUNTIME_DIR="$tmp/run"
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
@@ -69,10 +77,16 @@ done
 WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
 export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
 win() { swaymsg -t get_tree | jq -c '[.. | objects | select(.pid? and .pid > 0)] | map({id, pid, name})'; }
+# The base's descendants, and the first one whose command line is $1.
+descendants() { for k in $(cat /proc/"$1"/task/*/children 2>/dev/null); do echo "$k"; descendants "$k"; done; }
+pid_of() { for p in $(descendants "$base"); do [ "$(tr '\0' ' ' </proc/"$p"/cmdline 2>/dev/null)" = "$1 " ] && echo "$p"; done | head -n1; }
 
 mkdir -p "$tmp/home" "$tmp/data" "$tmp/folder" "$tmp/other"
-# The terminal's "shell" (on a tty) writes its environment and waits.
-printf '#!/bin/sh\nif [ -t 0 ]; then env >"%s/term-env"; exec sleep 615; fi\nexec /bin/sh "$@"\n' "$tmp" >"$tmp/shenv"
+# The terminal's "shell" (on a tty) writes its environment and runs a
+# command in the foreground with job control (`set -m`: its own process
+# group, the tty's foreground one, as fish or bash running `cargo build`),
+# then idles as the session leader.
+printf '#!/bin/sh\nif [ -t 0 ]; then env >"%s/term-env"; set -m; sleep 615; exec sleep 616; fi\nexec /bin/sh "$@"\n' "$tmp" >"$tmp/shenv"
 chmod +x "$tmp/shenv"
 state=$(jq -n --arg d "$tmp/folder" '{version: 1, current: 0, tabs_sidebar_width: 220, workspaces: [{name: "e2e", root: $d, active_tab: 0, tabs: [{layout: {leaf: {kind: "terminal", cwd: $d}}}]}]}')
 mkdir -p "$tmp/data/gentle-shell-gpui"
@@ -163,15 +177,29 @@ done
 echo "== relaunch for a new base (HOT_BASE_SALT, mark: hot-daily salt)"
 launch_tabs=$(grep -o "launch-url" "$tmp/tabs-reload3.json" | wc -l)
 HOT_BASE_SALT="e2e-$$" GENTLE_HOT_MARK="hot-daily salt" sh "$here/zanagsu/hot-app.sh" || fail "rebuild with salt"
+busy=$(pid_of "sleep 615")
+[ -n "$busy" ] || fail "the terminal's foreground command (sleep 615) is not running: $(descendants "$base" | xargs -r ps -o pid,pgid,tpgid,args -p)"
 for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do
     cp "$dev/$f" "$live/.$f.new"
     mv -f "$live/.$f.new" "$live/$f"
 done
+# #35: the exec would end the terminal's command: the base waits and says so.
+n=0
+until grep -q 'relaunch pending (new base) until nothing runs here.*a terminal runs sleep' "$tmp/base.log"; do
+    n=$((n + 1)); [ $n -gt 1200 ] && fail "no 'relaunch pending' line in 120 s with a terminal running sleep 615"
+    sleep 0.1
+done
+sleep 3
+kill -0 "$busy" || fail "the relaunch cut the terminal's command (pid $busy) instead of waiting"
+[ "$(win | jq -r '.[0].name // empty')" = "hot-daily d3" ] || fail "the window changed while a terminal ran a command: $(win)"
+echo "PASS: relaunch pending while a terminal runs sleep 615 (pid $busy alive, window still d3)"
+kill "$busy"
 n=0
 until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily salt" ]; do
     n=$((n + 1)); [ $n -gt 1200 ] && fail "no relaunched window titled 'hot-daily salt' in 120 s: $(win)"
     sleep 0.1
 done
+grep -q 'hot-app-base: nothing runs here any more: relaunching' "$tmp/base.log" || fail "the relaunch did not wait for the terminal"
 grep -q 'hot-app-base: .*relaunching: exec' "$tmp/base.log" || fail "no relaunch line in the log"
 grep -q 'relaunched for a new hot base; restoring the last workspace' "$tmp/base.log" || fail "the relaunch reused the launch's arguments"
 sleep 1
@@ -182,8 +210,13 @@ echo "PASS: relaunch kept pid $base, did not repeat --open-url/--prompt (launch-
 ! grep -n "panicked" "$tmp/base.log" || fail "panic in the log"
 
 echo "== close the window"
-# A terminal running a command makes closing ask first (may_close): end it.
-pkill -f "^sleep 615\$" || true
+# A terminal running a command makes closing ask first (may_close): end it
+# (sleep 615, then the 616 its shell becomes), by pid.
+for cmd in "sleep 615" "sleep 616"; do
+    n=0
+    until p=$(pid_of "$cmd") && [ -n "$p" ]; do n=$((n + 1)); [ $n -gt 100 ] && break; sleep 0.1; done
+    [ -n "$p" ] && kill "$p"
+done
 sleep 1
 swaymsg -q "[pid=$base] kill"
 n=0

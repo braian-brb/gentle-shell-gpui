@@ -190,7 +190,7 @@ wait_for 10 z ls || true
 wait_for 20 sh -c "$ZTERM ls --session $S | jq -e 'select(.transcript != null)' >/dev/null" || fail "zterm lists no transcript for the pane"
 sleep 5
 shot 1-chat
-wait_for 10 pgrep -f "gsg-claude-direct.*follow-pane $pane" || fail "no follow bridge for pane $pane"
+wait_for 10 pgrep -f "gsg-claude-direct.*--host-session $S --follow-pane $pane" || fail "no follow bridge for pane $pane"
 
 echo "== 1. live text before its record"
 touch "$tmp/go-live"

@@ -166,6 +166,10 @@ pub struct SessionView {
     cwd: PathBuf,
     /// zanagsu: a clone of the backend.s events, parked with it on a hot reload.
     kept_rx: Option<async_channel::Receiver<pi_rpc::Incoming>>,
+    /// zanagsu: what the composer held when a hot reload released this view
+    /// (pastes expanded), parked with the backend: the new build's view of
+    /// the conversation puts it back.
+    parked_draft: String,
     backend: state::Backend,
     /// Gentle Desktop's RPC channel on this backend (see [`state::desktop`]).
     desktop: state::desktop::Desktop,
@@ -379,6 +383,12 @@ impl SessionView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Search prompts…"));
         // GPUI keeps decoded images until told to drop them.
         cx.on_release(|this, cx| {
+            // zanagsu: read here, where the composer still answers (Drop
+            // has no App); Drop parks it with the backend.
+            if gentle_keep::reloading() {
+                let typed = this.composer.read(cx).value().to_string();
+                this.parked_draft = attachments::expand(&typed, &this.pasted);
+            }
             this.image_cache.release_all(cx);
             for attachment in this.attachments.drain(..) {
                 attachment.image.remove_asset(cx);
@@ -387,6 +397,7 @@ impl SessionView {
         .detach();
         let weak = cx.entity().downgrade();
         crate::features::diagnostics::watch_tab(weak.clone());
+        register_hot_busy(weak.clone());
         let subscriptions = vec![
             cx.subscribe_in(
                 &composer,
@@ -559,6 +570,7 @@ impl SessionView {
             chrome: None,
             focus_handle: cx.focus_handle(),
             kept_rx: None,
+            parked_draft: String::new(),
             _io: Task::ready(()),
             _preload: Task::ready(()),
             _after_setup: Task::ready(()),
@@ -1165,22 +1177,118 @@ mod tests {
     }
 }
 
-/// zanagsu: what a hot reload parks for an agent tab: its backend and events.
-pub(super) type KeptAgent = (std::sync::Arc<pi_rpc::PiProcess>, async_channel::Receiver<pi_rpc::Incoming>);
+/// zanagsu: what a hot reload parks for an agent tab: its backend, its events
+/// and the composer's text (lost on every reload before: a long prompt being
+/// written in a Pi tab came back empty). A build with the older 2-tuple can't
+/// take this one: the change came with a new base, whose relaunch parks
+/// nothing.
+pub(super) type KeptAgent = (
+    std::sync::Arc<pi_rpc::PiProcess>,
+    async_channel::Receiver<pi_rpc::Incoming>,
+    String,
+);
 
 /// zanagsu: the parking key of the agent on conversation `path`.
 pub(crate) fn keep_key(path: &std::path::Path) -> String {
     format!("agent:{}", path.display())
 }
 
+/// zanagsu: the hot base's list of agent tabs (`bin-hot-app-base.rs`,
+/// `HotBusy`, same type there): before a relaunch for a new base, whose exec
+/// ends this tab's backend, it waits for their turns. A follow tab doesn't
+/// count: its agent runs in zterm. `None` once the view is gone.
+type HotBusy = std::rc::Rc<std::cell::RefCell<Vec<Box<dyn Fn(&App) -> Option<bool>>>>>;
+const HOT_BUSY: &str = "hot-busy-agents";
+
+fn register_hot_busy(view: WeakEntity<SessionView>) {
+    if !cfg!(feature = "hot") {
+        return;
+    }
+    let list = gentle_keep::ui_thread::get::<HotBusy>(HOT_BUSY).unwrap_or_else(|| {
+        let list = HotBusy::default();
+        gentle_keep::ui_thread::set(HOT_BUSY, list.clone());
+        list
+    });
+    list.borrow_mut().push(Box::new(move |cx| {
+        let view = view.upgrade()?;
+        let view = view.read(cx);
+        Some(view.is_running() && view.follow.is_none())
+    }));
+}
+
+/// zanagsu: the prompts a follow tab held for a push (`draft.take_held`)
+/// when a hot reload dropped it: text and images (base64), with when. Kept in
+/// `gentle_keep::process`, out of `retain`'s reach (a follow tab parks
+/// nothing else, so its key is in no layout): the new build's tab of the same
+/// pane sends them once its bridge is Ready, if they are fresh. They were
+/// lost: the Drop never sent them.
+type KeptHeld = std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, Vec<(String, Vec<String>)>)>>>;
+const HELD_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn held_key(follow: &ZtermFollow) -> String {
+    format!("held:{}:{}", follow.session, follow.pane)
+}
+
+impl SessionView {
+    /// zanagsu: what the previous build held for this tab's pane, sent now
+    /// (its bridge just became Ready).
+    pub(super) fn send_parked_held(&mut self, cx: &mut Context<Self>) {
+        use base64::Engine as _;
+        let Some(follow) = self.follow.as_ref() else {
+            return;
+        };
+        let Some(slot) = gentle_keep::process::get::<KeptHeld>(&held_key(follow)) else {
+            return;
+        };
+        let Some((at, held)) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
+            return;
+        };
+        if at.elapsed() > HELD_FRESH {
+            return;
+        }
+        let held = held
+            .into_iter()
+            .map(|(text, images)| {
+                let images = images
+                    .iter()
+                    .filter_map(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+                    .filter_map(|bytes| attachments::Attachment::from_bytes("held", bytes).ok())
+                    .collect();
+                (text, images)
+            })
+            .collect();
+        self.send_held(held, cx);
+    }
+}
+
 impl Drop for SessionView {
     fn drop(&mut self) {
-        // zanagsu: a hot reload parks the live backend instead of ending it.
         if gentle_keep::reloading()
+            && let Some(follow) = self.follow.as_ref()
+        {
+            let held = self.draft.take_held();
+            if !held.is_empty() {
+                let held = held
+                    .into_iter()
+                    .map(|(text, images)| (text, images.iter().map(|image| image.data.to_string()).collect()))
+                    .collect();
+                let slot: KeptHeld = std::sync::Arc::new(std::sync::Mutex::new(Some((std::time::Instant::now(), held))));
+                gentle_keep::process::set(&held_key(follow), slot);
+            }
+        }
+        // zanagsu: a hot reload parks the live backend instead of ending it.
+        // Not a follow tab's bridge: the new build starts its own, which
+        // rereads the pane and its transcript (nothing is lost), so app and
+        // bridge are the same build. A parked one (follow of a Pi pane, the
+        // only follow with a session file) kept the old contract until the
+        // tab was reopened.
+        if gentle_keep::reloading()
+            && self.follow.is_none()
             && let (Some(path), state::BackendStatus::Ready(process), Some(rx)) =
                 (self.session_file(), &self.backend.status, self.kept_rx.take())
         {
-            gentle_keep::park_with(keep_key(&path), (process.clone(), rx) as KeptAgent, |(p, _): &KeptAgent| {
+            let draft = std::mem::take(&mut self.parked_draft);
+            gentle_keep::park_with(keep_key(&path), (process.clone(), rx, draft) as KeptAgent, |(p, _, _): &KeptAgent| {
                 p.shutdown(std::time::Duration::from_secs(3))
             });
         }
