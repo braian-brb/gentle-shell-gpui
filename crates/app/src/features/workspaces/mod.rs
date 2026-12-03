@@ -44,6 +44,11 @@ pub struct SavedPane {
     /// the next start of the app attaches it again instead of a plain shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zterm: Option<(String, u64)>,
+    /// zanagsu (#77): that pane's key (`zterm_link::row_key`) when it was
+    /// saved: it is attached again only when the host lists the number with
+    /// the same key (a restarted zterm hands numbers out again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zterm_key: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

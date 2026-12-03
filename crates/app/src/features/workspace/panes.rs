@@ -728,11 +728,25 @@ impl Workspace {
                 let cwd = opened_in(cx, window);
                 // zanagsu (#77): attached to a host pane: attached again (a
                 // terminal a hot reload parked is taken back as it was).
-                let attach = saved
-                    .zterm
-                    .as_ref()
-                    .filter(|(session, _)| self.zterm_link.session() == Some(session.as_str()))
-                    .and_then(|(_, host)| Some((*host, self.zterm_link.attach_command(*host)?)));
+                // Only the pane the host lists with the key it was saved
+                // with (`ensure_tab_built` waits for the first list); any
+                // other is not restored: `pane-attach` would attach another
+                // pane or fail.
+                let attach = match &saved.zterm {
+                    None => None,
+                    Some((session, host)) => {
+                        let here = self.zterm_link.session() == Some(session.as_str())
+                            && self.zterm_link.rows().iter().any(|row| {
+                                row.id == *host
+                                    && saved.zterm_key.as_deref()
+                                        == Some(crate::features::zterm_link::row_key(row).as_str())
+                            });
+                        if !here {
+                            return None;
+                        }
+                        Some((*host, self.zterm_link.attach_command(*host)?))
+                    }
+                };
                 if let Some((_, argv)) = &attach {
                     crate::features::zterm_link::set_next_program(argv.clone());
                 }
@@ -827,6 +841,14 @@ impl Workspace {
         let Some(saved) = saved else {
             return;
         };
+        // zanagsu (#77): a terminal attached to a host pane is checked against
+        // the host's list: the tab waits (unbuilt, still saved) for it.
+        if self.zterm_link.session().is_some()
+            && !self.zterm_link.listed()
+            && saved.layout.leaves().iter().any(|pane| pane.zterm.is_some())
+        {
+            return;
+        }
         let leaves = saved.layout.leaves();
         let mut built = Vec::new();
         let tree = saved.layout.filter_map(&mut |pane: &SavedPane| {
@@ -867,14 +889,20 @@ impl Workspace {
         // shown tab is always built.
         loop {
             let active = self.spaces[space_index].active;
-            if !self.spaces[space_index]
+            let Some(waiting) = self.spaces[space_index]
                 .tabs
                 .get(active)
-                .is_some_and(|t| !t.is_built())
-            {
+                .filter(|t| !t.is_built())
+                .map(|t| t.id)
+            else {
+                break;
+            };
+            self.ensure_tab_built(space_index, active, window, cx);
+            // #77: a tab waiting for the host's list stays as it is; the
+            // first list shows it (`zterm_build_waiting`).
+            if self.spaces[space_index].tabs.get(active).is_some_and(|t| t.id == waiting && !t.is_built()) {
                 break;
             }
-            self.ensure_tab_built(space_index, active, window, cx);
         }
         self.focus_active(window, cx);
         self.start_shown(window, cx);
@@ -1657,6 +1685,7 @@ mod tests {
                 layout: PaneTree::Leaf(SavedPane {
                     keep: None,
                     zterm: None,
+                    zterm_key: None,
                     kind: PaneKind::Terminal,
                     cwd: root.clone(),
                     path: None,
@@ -1840,6 +1869,7 @@ mod tests {
         let saved = SavedPane {
             keep: None,
             zterm: None,
+            zterm_key: None,
             kind: PaneKind::Agent,
             cwd: root.join("shop.worktrees").join("restore-me"),
             path: None,

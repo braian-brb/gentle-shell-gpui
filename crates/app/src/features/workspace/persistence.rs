@@ -90,9 +90,14 @@ impl Workspace {
         {
             return None;
         }
+        let zterm_key = zterm.and_then(|host| {
+            let row = self.zterm_link.rows().iter().find(|row| row.id == host)?;
+            Some(crate::features::zterm_link::row_key(row))
+        });
         let zterm = zterm.and_then(|host| Some((self.zterm_link.session()?.to_string(), host)));
         Some(SavedPane {
             zterm,
+            zterm_key,
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),
             path: pane.path.clone(),
@@ -277,6 +282,7 @@ mod tests {
         SavedPane {
             keep: None,
             zterm: None,
+            zterm_key: None,
             kind,
             cwd: PathBuf::from(folder),
             path: None,

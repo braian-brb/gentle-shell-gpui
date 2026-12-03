@@ -298,6 +298,7 @@ mod tests {
             layout: PaneTree::Leaf(SavedPane {
                 keep: None,
                 zterm: None,
+                zterm_key: None,
                 kind,
                 cwd,
                 path,
