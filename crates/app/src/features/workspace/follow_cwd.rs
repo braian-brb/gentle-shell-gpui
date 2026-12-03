@@ -20,9 +20,10 @@ impl Workspace {
         }
         cx.spawn(async move |this, cx| {
             let mut followed = None;
+            let mut looked: Option<(PathBuf, PathBuf)> = None;
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(()) = this.update(cx, |this, cx| this.follow_focused(&mut followed, cx))
+                let Ok(()) = this.update(cx, |this, cx| this.follow_focused(&mut followed, &mut looked, cx))
                 else {
                     break;
                 };
@@ -35,7 +36,12 @@ impl Workspace {
     /// `followed` last time. zanagsu (#97): the first look only notes it: the
     /// root the workspace starts with is the one it saved (after a reload, the
     /// folder picked by hand in Files), kept until the focused pane moves.
-    fn follow_focused(&mut self, followed: &mut Option<PathBuf>, cx: &mut Context<Self>) {
+    fn follow_focused(
+        &mut self,
+        followed: &mut Option<PathBuf>,
+        looked: &mut Option<(PathBuf, PathBuf)>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pane) = self.focused_pane().and_then(|id| self.panes.get(&id)) else {
             return;
         };
@@ -47,7 +53,16 @@ impl Workspace {
             .ok()
             .and_then(|terminal| terminal.read(cx).live_cwd())
             .unwrap_or_else(|| self.pane_cwd(pane, cx));
-        let root = project_root(&dir);
+        // zanagsu (#17): the folder the pane was in last second gives the
+        // same project: the walk up looking for `.git` runs on a move only.
+        let root = match looked {
+            Some((was, root)) if *was == dir => root.clone(),
+            _ => {
+                let root = project_root(&dir);
+                *looked = Some((dir, root.clone()));
+                root
+            }
+        };
         if followed.as_ref() == Some(&root) {
             return;
         }
