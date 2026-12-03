@@ -222,8 +222,12 @@ impl SessionView {
             // zanagsu: a followed Claude Code pane runs `!cmd` in its own box
             // (its bash mode) and writes it to the transcript; the bridge has
             // no shell of its own to run it in.
+            // It is no prompt waiting for a reply, so no bubble waits for it.
             if self.follow.is_some() {
-                self.send_prompt_with(text, Vec::new(), cx);
+                let command = attachments::prompt_command(&text, &[], false);
+                self.request(command, cx, |this, result, _| {
+                    this.report(result);
+                });
                 cx.notify();
                 return;
             }

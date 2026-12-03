@@ -727,6 +727,12 @@ impl Follow {
             Ok(()) => {}
             Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
         }
+        // zanagsu: `!cmd` runs in the box's bash mode: Claude Code writes it
+        // to the transcript and answers nothing, so it starts no turn (one
+        // started here would never end and leave the tab running).
+        if !self.busy && message.trim_start().starts_with('!') {
+            return self.respond(out, id, "prompt", json!({"disposition": "handled"}), true);
+        }
         if self.busy {
             return self.respond(out, id, "prompt", json!({"disposition": "queued"}), true);
         }
