@@ -129,6 +129,8 @@ start_bridge() {
 }
 stop_bridge() { exec 3>&-; sleep 0.2; kill "$BP" 2>/dev/null; z close "$P" >/dev/null 2>&1; }
 rpc() { printf '%s\n' "$1" >&3; }
+# The CPU (ms) the bridge and the zterm reads it waited for have used so far.
+cpu_ms() { sed 's/^.*) //' "/proc/$1/stat" | awk -v hz="$(getconf CLK_TCK)" '{ print int(($12 + $13 + $14 + $15) * 1000 / hz) }'; }
 # The stamp of the first event that carries $1 (empty when none did).
 seen_at() { awk -v m="$1" 'index($0, m) { print $1; exit }' "$D/out.ts"; }
 # wait_seen MARK: up to 3 s for an event carrying MARK.
@@ -161,6 +163,7 @@ u_prompt "escribí"; cmd STATE working "$J"; sleep 0.3
 start_bridge; sleep 1
 missing=0
 body=""
+cpu0=$(cpu_ms "$BP"); w0=$(now)
 k=1
 while [ $k -le "$N" ]; do
     m=$(printf 'LIVE-%03d:' $k)
@@ -173,6 +176,7 @@ while [ $k -le "$N" ]; do
     k=$((k + 1))
 done
 sleep 0.6
+cpu=$(( $(cpu_ms "$BP") - cpu0 )); wall=$(( $(now) - w0 ))
 k=1
 while [ $k -le "$N" ]; do
     m=$(printf 'LIVE-%03d:' $k)
@@ -182,6 +186,7 @@ while [ $k -le "$N" ]; do
 done
 stop_bridge
 echo "1. pane -> delta:   $(stats "$tmp/1.ms")"
+echo "   bridge CPU while the pane works: $cpu ms in $wall ms ($((cpu * 100 / wall))%)"
 [ $missing = 0 ] || fail "1: $missing screen lines never reached the desktop"
 [ "$(p95 "$tmp/1.ms")" -le "$LIMIT_MS" ] 2>/dev/null || fail "1: pane -> delta p95 $(p95 "$tmp/1.ms") ms > $LIMIT_MS ms"
 
