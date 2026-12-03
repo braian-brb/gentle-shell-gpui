@@ -136,7 +136,10 @@ impl PaneHost for ZtermHost {
                     })
                     .map(|(pane, _)| pane)
                     .collect(),
-                None => started_claudes_cached(&self.session),
+                None => {
+                    let ids: Vec<u64> = panes.iter().map(|pane| pane.id).collect();
+                    started_claudes_cached(&self.session, &ids)
+                }
             };
             for pane in &mut panes {
                 if pane.agent.is_none() && started.contains(&pane.id) {
@@ -499,21 +502,44 @@ fn foreground_pids(ls: &str) -> Option<Vec<(u64, u32)>> {
 
 /// zanagsu (#78): [`started_claudes`] at most every 2 s per session: the
 /// sweep reads every process's `/proc` (235-328 ms measured with ~600) and
-/// the rail lists every half second. A `claude` typed in a shell pane of an
-/// older zterm turns into its chat up to 2 s later.
-fn started_claudes_cached(session: &str) -> std::collections::HashSet<u64> {
-    type Swept = (std::time::Instant, std::collections::HashSet<u64>);
+/// the rail lists every half second. Swept on every read for 3 s after the
+/// panes change (a tab opened to run `claude` is its chat at once); a
+/// `claude` typed in an older shell pane of an older zterm turns into its
+/// chat up to 2 s later.
+fn started_claudes_cached(session: &str, panes: &[u64]) -> std::collections::HashSet<u64> {
+    use std::time::{Duration, Instant};
+    struct Swept {
+        at: Instant,
+        found: std::collections::HashSet<u64>,
+        panes: Vec<u64>,
+        changed: Instant,
+    }
     static CACHE: std::sync::Mutex<Option<HashMap<String, Swept>>> = std::sync::Mutex::new(None);
     let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
     let cache = cache.get_or_insert_with(HashMap::new);
-    if let Some((at, panes)) = cache.get(session)
-        && at.elapsed() < std::time::Duration::from_secs(2)
+    let now = Instant::now();
+    let changed = match cache.get(session) {
+        Some(swept) if swept.panes == panes => swept.changed,
+        _ => now,
+    };
+    if let Some(swept) = cache.get(session)
+        && swept.panes == panes
+        && changed.elapsed() > Duration::from_secs(3)
+        && swept.at.elapsed() < Duration::from_secs(2)
     {
-        return panes.clone();
+        return swept.found.clone();
     }
-    let panes = started_claudes(session);
-    cache.insert(session.to_string(), (std::time::Instant::now(), panes.clone()));
-    panes
+    let found = started_claudes(session);
+    cache.insert(
+        session.to_string(),
+        Swept {
+            at: now,
+            found: found.clone(),
+            panes: panes.to_vec(),
+            changed,
+        },
+    );
+    found
 }
 
 /// zanagsu: the panes of `session` whose foreground process is an interactive
