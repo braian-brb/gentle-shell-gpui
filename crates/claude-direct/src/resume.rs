@@ -346,6 +346,12 @@ pub(crate) fn user_message(record: &Value, messages: &mut Vec<Value>) {
         }
         return;
     }
+    // zanagsu: a compaction's summary is Claude Code's, written as a user
+    // record only its transcript view shows: the same one small row the live
+    // stream draws, never the person's bubble with the whole summary in it.
+    if record["isCompactSummary"] == true || record["isVisibleInTranscriptOnly"] == true {
+        return messages.push(json!({"role": "notice", "content": "Conversation compacted"}));
+    }
     match command(record) {
         Some(Command::Call(line)) => return messages.push(command_notice(&line)),
         Some(Command::Output(output)) => {
@@ -521,6 +527,17 @@ mod tests {
         );
         assert_eq!(messages[3]["isError"], true);
         assert!(messages[1]["usage"]["input"].as_u64().is_some());
+    }
+
+    /// #6: the summary a compaction leaves reopens as the live stream's row.
+    #[test]
+    fn a_compaction_summary_in_the_history_is_a_notice() {
+        let messages = messages_in([
+            json!({"type": "user", "isCompactSummary": true, "isVisibleInTranscriptOnly": true, "message": {"role": "user", "content": "This session is being continued... SUMMARY"}}),
+            json!({"type": "user", "isVisibleInTranscriptOnly": true, "message": {"role": "user", "content": [{"type": "text", "text": "SUMMARY"}]}}),
+        ]);
+        let row = json!({"role": "notice", "content": "Conversation compacted"});
+        assert_eq!(messages, vec![row.clone(), row]);
     }
 
     #[test]
