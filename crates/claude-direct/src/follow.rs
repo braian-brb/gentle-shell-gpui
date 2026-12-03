@@ -1846,6 +1846,10 @@ fn is_typed_prompt(record: &Value) -> bool {
         && record["origin"]["kind"]
             .as_str()
             .is_none_or(|kind| kind == "human")
+        && record["isCompactSummary"] != true
+        && record["isVisibleInTranscriptOnly"] != true
+        && record["isCompactSummary"] != true
+        && record["isVisibleInTranscriptOnly"] != true
         && record["message"]["content"].as_str().is_some_and(|text| {
             !text.trim_start().starts_with('<') && !text.starts_with("[Request interrupted")
         })
@@ -2406,6 +2410,16 @@ impl Stream {
                 })],
                 None => Vec::new(),
             };
+        }
+        // zanagsu: a compaction's summary is Claude Code's, written as a user
+        // record only its transcript view shows: one small row, never the
+        // person's bubble with the whole summary in it.
+        if record["isCompactSummary"] == true || record["isVisibleInTranscriptOnly"] == true {
+            return [self.close(), vec![json!({
+                "type": "message_end",
+                "message": {"role": "notice", "content": "Conversation compacted"},
+            })]]
+            .concat();
         }
         let content = &record["message"]["content"];
         if content

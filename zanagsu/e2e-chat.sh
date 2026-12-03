@@ -270,6 +270,7 @@ case_compact_summary() {
     sleep 0.5; cmd STATE done "$J"
     finish 1.5 RESUMEN-LARGO
     out_expect 'map(select(.type == "message_start" and .message.role == "user" and (.message.content | tostring | test("RESUMEN-LARGO")))) | length == 0' "the compact summary is a user bubble"
+    out_expect 'map(select(.type == "message_end" and .message.role == "notice" and .message.content == "Conversation compacted")) | length == 1' "no row for the compaction"
 }
 
 # #56: Claude Code writes its Stop hooks' summary (no duration) and then
