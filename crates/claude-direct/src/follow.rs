@@ -104,6 +104,10 @@ pub struct Follow {
     /// zanagsu: the app has the conversation (`get_messages` answered): a
     /// transcript opened after that reaches it as `session_replaced`.
     answered: bool,
+    /// zanagsu: where the followed pane sits (space, tab, cwd) as first
+    /// listed: after a `ready`, the same place running another session is the
+    /// same pane after a `/clear` in the gap, not a renumbered one.
+    place: Option<(u64, u64, String)>,
     /// Where the last read of `transcript` stopped, and the bytes of a line
     /// not written whole yet.
     transcript_tail: Tail,
@@ -221,6 +225,7 @@ impl Follow {
             pane,
             claude_session: None,
             answered: false,
+            place: None,
             transcript: None,
             transcript_tail: Tail::default(),
             stream: Stream::default(),
@@ -318,7 +323,13 @@ impl Follow {
         };
         match panes.iter().find(|info| info.id == self.pane) {
             None => true,
-            Some(info) => other_session(info, self.claude_session.as_deref(), self.transcript.as_deref()),
+            // zanagsu: another session where the followed pane sat is that
+            // pane after a `/clear` while the stream was down (#44): it
+            // stays, and its new transcript comes with its next event.
+            Some(info) => {
+                other_session(info, self.claude_session.as_deref(), self.transcript.as_deref())
+                    && self.place.as_ref() != Some(&(info.space, info.tab, info.cwd.clone()))
+            }
         }
     }
 
@@ -424,6 +435,9 @@ impl Follow {
             // zanagsu: the pane is gone already: nothing to follow.
             std::process::exit(0);
         };
+        if !info.cwd.is_empty() {
+            self.place = Some((info.space, info.tab, info.cwd.clone()));
+        }
         let working = matches!(info.state.as_deref(), Some("working" | "ask"));
         self.follow_transcript(info.transcript, info.session_id, out)?;
         if working && !self.busy {
@@ -993,6 +1007,14 @@ impl Follow {
     /// One event of the pane: its new state and, when the host says so, the
     /// transcript it is writing (a `/clear` or a compaction opens another).
     fn on_event(&mut self, event: &PaneEvent, out: &mut impl Write) -> Result<()> {
+        // zanagsu: the event stream (re)opened: a `/clear` while it was down
+        // put the pane on another transcript the list already names.
+        if event.ev == "ready"
+            && let Ok(panes) = self.host.list()
+            && let Some(listed) = panes.into_iter().find(|listed| listed.id == self.pane)
+        {
+            return self.follow_transcript(listed.transcript, listed.session_id, out);
+        }
         if event.ev != "state" {
             return Ok(());
         }
@@ -3622,6 +3644,18 @@ mod tests {
         assert!(!follow.pane_left(&ready), "the same session stays");
         follow.claude_session = Some("other".to_string());
         assert!(follow.pane_left(&ready), "another session in pane 7 is gone");
+        // The pane followed sat elsewhere: pane 7 is another one, renumbered.
+        follow.place = Some((1, 2, "/w".to_string()));
+        assert!(follow.pane_left(&ready), "another pane under number 7 is gone");
+        // The same place: the pane itself, after a `/clear` in the gap.
+        follow.place = Some((0, 0, String::new()));
+        assert!(!follow.pane_left(&ready), "the same pane after a /clear stays");
+        // ... and the tab moves to the transcript the list names now.
+        let second = copy("follow-ready-b.jsonl");
+        follow.host = Box::new(FakeHost::watch(&second));
+        follow.on_event(&ready, &mut Vec::new()).unwrap();
+        assert_eq!(follow.transcript.as_deref(), Some(second.as_path()));
+        follow.place = None;
         let state = PaneEvent { ev: "state".to_string(), pane: 7, ..PaneEvent::default() };
         assert!(!follow.pane_left(&state), "only a ready looks again");
         let mut listed = PaneInfo { session_id: None, transcript: Some("/x/b.jsonl".to_string()), ..PaneInfo::default() };
