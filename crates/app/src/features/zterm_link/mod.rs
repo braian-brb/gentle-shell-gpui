@@ -90,8 +90,9 @@ pub struct SpaceTab<'a> {
 /// What a thread reports back to the UI.
 enum Msg {
     Rows(Vec<PaneInfo>),
-    /// The pane's agent changed state (the host's events).
-    State(u64, String),
+    /// The pane's agent changed state (the host's events). zanagsu (#79):
+    /// with the agent the event names, when it does.
+    State(u64, String, Option<String>),
     /// zanagsu: the host focused this pane (its own window or `zterm focus`);
     /// `true` for the snapshot a new stream starts with.
     Focus(u64, bool),
@@ -181,8 +182,12 @@ pub struct Link {
     /// zanagsu: the last state the host's events gave each pane, and when:
     /// a read of the panes can be older than the event (zterm's `ls` keeps a
     /// copy for 250 ms, and the read may have started before the event), so
-    /// for [`STATE_HOLD`] the event's state wins over the read's.
-    event_states: HashMap<u64, (Option<String>, Instant)>,
+    /// for [`STATE_HOLD`] the event's state wins over the read's. zanagsu
+    /// (#79): so does its agent over a read without one: a pane whose agent
+    /// just started is a chat at once, not at the next fresh read (a zterm
+    /// before fix/chat-4-zterm answers the read the event wakes with its
+    /// copy of `ls`: 600 ms to open a new agent's tab, measured).
+    event_states: HashMap<u64, (Option<String>, Option<String>, Instant)>,
     /// zanagsu: since when the host has failed every read (no read worked
     /// since): one failed read (a slow `zterm ls`, a server swapping itself)
     /// does not wipe the rail, only one that lasts [`ERROR_GRACE`].
@@ -347,12 +352,16 @@ impl Link {
                             (Asked::Focus(pane), "show the pane", ops_host.focus(pane))
                         }
                         Op::Focus(_) => continue,
-                        Op::RenameSpace(space, name) => {
-                            (Asked::Other, "rename the space", ops_host.rename_space(space, &name))
-                        }
-                        Op::RenameTab(pane, name) => {
-                            (Asked::Other, "rename the tab", ops_host.rename_tab(pane, &name))
-                        }
+                        Op::RenameSpace(space, name) => (
+                            Asked::Other,
+                            "rename the space",
+                            ops_host.rename_space(space, &name),
+                        ),
+                        Op::RenameTab(pane, name) => (
+                            Asked::Other,
+                            "rename the tab",
+                            ops_host.rename_tab(pane, &name),
+                        ),
                     };
                     if let Err(error) = done {
                         let said = format!("{kind} could not {what}: {error}");
@@ -397,7 +406,11 @@ impl Link {
                     }
                     if let Some(state) = event.state()
                         && events_tx
-                            .send(Msg::State(event.pane, state.to_string()))
+                            .send(Msg::State(
+                                event.pane,
+                                state.to_string(),
+                                event.info.agent.clone(),
+                            ))
                             .is_err()
                     {
                         return;
@@ -489,10 +502,13 @@ impl Link {
                     // than the read: kept, or the rail jumps back to the old
                     // state until the next read (half a second).
                     self.event_states
-                        .retain(|_, (_, at)| at.elapsed() < STATE_HOLD);
+                        .retain(|_, (_, _, at)| at.elapsed() < STATE_HOLD);
                     for row in &mut self.rows {
-                        if let Some((state, _)) = self.event_states.get(&row.id) {
+                        if let Some((state, agent, _)) = self.event_states.get(&row.id) {
                             row.state = state.clone();
+                            if row.agent.is_none() && state.is_some() {
+                                row.agent = agent.clone();
+                            }
                         }
                     }
                     // zanagsu (#80): the same panes as before redraw nothing:
@@ -513,15 +529,19 @@ impl Link {
                         changed = true;
                     }
                 }
-                Ok(Msg::State(pane, state)) => {
+                Ok(Msg::State(pane, state, agent)) => {
                     let state = event_state(&state);
                     self.event_states
-                        .insert(pane, (state.clone(), Instant::now()));
-                    if let Some(row) = self.rows.iter_mut().find(|r| r.id == pane)
-                        && row.state != state
-                    {
-                        row.state = state;
-                        changed = true;
+                        .insert(pane, (state.clone(), agent.clone(), Instant::now()));
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.id == pane) {
+                        if row.state != state {
+                            row.state = state.clone();
+                            changed = true;
+                        }
+                        if row.agent.is_none() && state.is_some() && agent.is_some() {
+                            row.agent = agent;
+                            changed = true;
+                        }
                     }
                 }
                 Ok(Msg::Focus(pane, initial)) => {
@@ -737,7 +757,10 @@ impl Link {
             if let Err(error) = op(host.as_ref())
                 && let Some(tx) = tx
             {
-                let _ = tx.send(Msg::Failed(asked, format!("{kind} could not {what}: {error}")));
+                let _ = tx.send(Msg::Failed(
+                    asked,
+                    format!("{kind} could not {what}: {error}"),
+                ));
             }
         });
     }
@@ -997,14 +1020,40 @@ mod tests {
             ..Default::default()
         };
         tx.send(Msg::Rows(vec![row("idle")])).unwrap();
-        tx.send(Msg::State(1, "working".into())).unwrap();
+        tx.send(Msg::State(1, "working".into(), None)).unwrap();
         tx.send(Msg::Rows(vec![row("idle")])).unwrap();
         link.poll_once();
         assert_eq!(link.rows()[0].state.as_deref(), Some("working"));
-        tx.send(Msg::State(1, "gone".into())).unwrap();
+        tx.send(Msg::State(1, "gone".into(), None)).unwrap();
         tx.send(Msg::Rows(vec![row("done")])).unwrap();
         link.poll_once();
         assert_eq!(link.rows()[0].state, None);
+    }
+
+    /// #79: a state event that names the agent makes the pane a chat at once,
+    /// and an older read without the agent (zterm's copy of `ls`) does not
+    /// take it back.
+    #[test]
+    fn an_event_agent_makes_the_pane_a_chat_before_the_read() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut link = Link {
+            rx: Some(rx),
+            ..Default::default()
+        };
+        let shell = PaneInfo {
+            id: 1,
+            space: 1,
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![shell.clone()])).unwrap();
+        link.poll_once();
+        tx.send(Msg::State(1, "idle".into(), Some("claude".into())))
+            .unwrap();
+        assert!(link.poll_once());
+        assert!(chat_ready(&link.rows()[0]));
+        tx.send(Msg::Rows(vec![shell])).unwrap();
+        link.poll_once();
+        assert!(chat_ready(&link.rows()[0]));
     }
 
     /// #45: one failed read keeps the rail; a session with no panes is an
