@@ -306,11 +306,7 @@ impl PaneHost for ZtermHost {
 
     fn screen(&self, pane: u64) -> Option<String> {
         let pane = pane.to_string();
-        // --exact keeps the cursor row's trailing spaces (a space typed in
-        // zterm is the draft's); a zterm without it falls back, as screen_draft.
-        self.output(&["read", pane.as_str(), "--visible", "--exact"])
-            .or_else(|_| self.output(&["read", pane.as_str(), "--visible"]))
-            .ok()
+        self.output(&["read", pane.as_str(), "--visible"]).ok()
     }
 
     fn set_draft(&self, pane: u64, text: &str) -> Result<()> {
