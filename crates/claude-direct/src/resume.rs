@@ -207,7 +207,7 @@ fn push_messages(record: &Value, messages: &mut Vec<Value>) {
         // as an attachment: the history shows it as their message, in its
         // place (zanagsu).
         Some("attachment") => {
-            if let Some(prompt) = queued_command(record) {
+            if let Some(prompt) = queued_command(record).or_else(|| queued_notice(record)) {
                 user_message(&prompt, messages);
             }
         }
@@ -246,6 +246,33 @@ pub(crate) fn queued_command(record: &Value) -> Option<Value> {
         "origin": {"kind": "human"},
         "message": {"role": "user", "content": content},
         "timestamp": attachment["timestamp"],
+    }))
+}
+
+/// zanagsu: a notification Claude Code queued under a mode other than
+/// `task-notification` (a Monitor's event taken into a turn) as the record
+/// `not_the_person` reads, so the chat draws its small `notice` row instead of
+/// dropping it (`queued_command` leaves it out: it is no message of the
+/// person's).
+pub(crate) fn queued_notice(record: &Value) -> Option<Value> {
+    let attachment = &record["attachment"];
+    if record["type"] != "attachment"
+        || attachment["type"] != "queued_command"
+        || attachment["commandMode"] == "task-notification"
+    {
+        return None;
+    }
+    let content = &attachment["prompt"];
+    let kind = match attachment["origin"]["kind"].as_str() {
+        Some(kind) if kind != "human" => kind,
+        _ if text_starts_tagged(content) => "task-notification",
+        _ => return None,
+    };
+    Some(json!({
+        "type": "user",
+        "origin": {"kind": kind},
+        "message": {"role": "user", "content": content},
+        "timestamp": record["timestamp"],
     }))
 }
 

@@ -651,6 +651,20 @@ case_monitor_event_notice() {
     out_expect '[.[] | select(.message.role? == "user") | .message.content | tostring | select(test("MON9"))] | length == 0' "a Monitor event came as a user message"
 }
 
+# A Monitor's event Claude Code took into a turn under a mode other than
+# `task-notification` (a `queued_command` attachment, after its queue entry)
+# is the same notice row, never dropped nor a user bubble.
+case_monitor_queued_notice() {
+    u_prompt "vigilá"; cmd STATE working "$J"; start_bridge
+    note='<task-notification>\n<task-id>bmon</task-id>\n<summary>Monitor event: \"MON95 gate\"</summary>\n<event>MON95 exit 0</event>\n</task-notification>'
+    rec "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"content\":\"$note\"}"
+    rec "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"prompt\",\"prompt\":\"$note\"}}"
+    a_text m1 "vigilando"; turn_done; cmd STATE done "$J"
+    finish 1
+    out_expect '[.[] | select(.type == "message_end" and .message.role == "notice") | .message.content] | index("Monitor event: \"MON95 gate\"") != null' "the queued Monitor event did not come as a notice row"
+    out_expect '[.[] | select(.message.role? == "user") | .message.content | tostring | select(test("MON9"))] | length == 0' "the queued Monitor event came as a user message"
+}
+
 # Captura 15:34 del 03/12: the answer shows live as the screen draws it
 # (inline code without backticks, wrapped), then its record comes with the
 # backticks. The chat ends with the record's text as written, once: never
@@ -684,7 +698,7 @@ T
 all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
  stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
  record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short background_agent_idle jobs_running_finished md_numbers_and_code
- jobs_row_and_compact monitor_event_notice"
+ jobs_row_and_compact monitor_event_notice monitor_queued_notice"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi

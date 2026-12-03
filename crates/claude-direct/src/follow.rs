@@ -1439,6 +1439,10 @@ impl Follow {
                 self.delivered(&text, out)?;
                 events.extend(self.stream.feed(&prompt));
             }
+        } else if let Some(note) = resume::queued_notice(record) {
+            // zanagsu: a Monitor's event queued under another mode is Claude
+            // Code's notice row, not dropped.
+            events.extend(self.stream.feed(&note));
         }
         let feed = self.stream.feed(record);
         events.extend(feed);
@@ -4668,6 +4672,21 @@ mod tests {
                 "humanTurn": true,
             },
         })
+    }
+
+    /// zanagsu: a Monitor's event queued under another mode was dropped; it
+    /// is the notice row with its summary.
+    #[test]
+    fn a_monitor_event_queued_as_a_prompt_is_a_notice() {
+        let (mut follow, _) = follow(FakeHost::default());
+        let note = "<task-notification>\n<task-id>bmon</task-id>\n<summary>Monitor event: \"MON gate\"</summary>\n</task-notification>";
+        let mut out = Vec::new();
+        follow.record(&mid_turn(json!(note), "prompt"), &mut out).unwrap();
+        let events = events_from(&out);
+        let ends = of_type(&events, "message_end");
+        assert_eq!(ends.len(), 1, "{events:?}");
+        assert_eq!(ends[0]["message"]["role"], "notice");
+        assert_eq!(ends[0]["message"]["content"], "Monitor event: \"MON gate\"");
     }
 
     #[test]
