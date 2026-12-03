@@ -1008,42 +1008,78 @@ impl SessionView {
             })
     }
 
+    /// A spinner and a shimmering line under the hero: the backend starting,
+    /// or a follow tab waiting for its pane's first message.
+    fn waiting_line(&self, key: &'static str, label: SharedString) -> AnyElement {
+        h_flex()
+            .pt(rems(24. / 16.))
+            .justify_center()
+            .child(self.live_slots.slot(key, move || {
+                h_flex()
+                    .gap_2()
+                    .text_size(rems(13. / 16.))
+                    .text_color(ui::muted())
+                    .child(ui::spinner(Size::Small, ui::accent()))
+                    .child(ui::shimmer(label.clone(), ui::muted(), ui::fg()))
+                    .into_any_element()
+            }))
+            .into_any_element()
+    }
+
     fn render_backend_state(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // A backend that couldn't start is tried again; one that stopped is
         // restarted on the tab's conversation.
-        let restart = if matches!(self.backend.status, BackendStatus::Exited(_)) {
+        // zanagsu: a follow tab's backend is the bridge on a zterm pane and
+        // an Alt+A tab's is Claude Code: neither is gentle-shell, and
+        // restarting a follow tab reconnects to its pane.
+        let (starting, failed, stopped): (String, String, String) = match &self.follow {
+            Some(follow) => {
+                let agent = if follow.pi { "Pi" } else { "Claude Code" };
+                (
+                    format!("Connecting to {agent} in zterm pane {}…", follow.pane),
+                    format!("Could not follow zterm pane {}", follow.pane),
+                    format!("Stopped following zterm pane {}", follow.pane),
+                )
+            }
+            None if self.direct.is_some() => (
+                "Starting Claude Code…".into(),
+                "Could not start Claude Code".into(),
+                "Claude Code stopped".into(),
+            ),
+            None => (
+                "Starting gentle-shell…".into(),
+                "Could not start gentle-shell".into(),
+                "gentle-shell stopped".into(),
+            ),
+        };
+        let restart = if self.follow.is_some() {
+            "Reconnect"
+        } else if matches!(self.backend.status, BackendStatus::Exited(_)) {
             "Restart"
         } else {
             "Try again"
         };
-        let (title, body): (&str, String) = match &self.backend.status {
+        let (title, body): (String, String) = match &self.backend.status {
             BackendStatus::Starting => {
-                let label = if self.backend.after_setup {
-                    "Waiting for setup to finish…"
+                let label: SharedString = if self.backend.after_setup {
+                    "Waiting for setup to finish…".into()
                 } else {
-                    "Starting gentle-shell…"
+                    starting.into()
                 };
-                return Some(
-                    h_flex()
-                        .pt(rems(24. / 16.))
-                        .justify_center()
-                        .child(self.live_slots.slot("starting", move || {
-                            h_flex()
-                                .gap_2()
-                                .text_size(rems(13. / 16.))
-                                .text_color(ui::muted())
-                                .child(ui::spinner(Size::Small, ui::accent()))
-                                .child(ui::shimmer(label, ui::muted(), ui::fg()))
-                                .into_any_element()
-                        }))
-                        .into_any_element(),
-                );
+                return Some(self.waiting_line("starting", label));
             }
-            BackendStatus::Ready(_) => return None,
+            // zanagsu: a follow tab whose pane has said nothing yet (or whose
+            // conversation is still on its way) says what it waits for,
+            // instead of the bare hero.
+            BackendStatus::Ready(_) => {
+                let follow = self.follow.as_ref().filter(|_| self.hero_shown())?;
+                let label = format!("Waiting for the first message in zterm pane {}…", follow.pane);
+                return Some(self.waiting_line("waiting", label.into()));
+            }
             BackendStatus::FolderMissing => return Some(self.render_folder_missing(cx)),
-            BackendStatus::Failed(error) => ("Could not start gentle-shell", error.clone()),
+            BackendStatus::Failed(error) => (failed, error.clone()),
             BackendStatus::Exited(code) => (
-                "gentle-shell stopped",
+                stopped,
                 format!(
                     "Exit code {}.\n{}",
                     code.map_or("unknown".into(), |c| c.to_string()),
