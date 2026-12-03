@@ -3019,6 +3019,11 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         .iter()
         .position(|line| spinner(line))
         .or_else(|| lines.iter().position(|line| rule(line)))?;
+    // zanagsu: a message sent mid-turn waits under the answer as its own
+    // block (`▎ the message`, `▎ ✿ queued`, `⎿  Queued · …`): it is not the
+    // item, and reading it as one left the answer without live text (frozen
+    // until its record came, then twice).
+    let end = queued_top(&lines[..end]).unwrap_or(end);
     // (Row 0 is Claude Code's status line and a rule may follow it: neither
     // is the answer's head, whichever layout the pane has.)
     let start = (1..end).rev().find(|&at| {
@@ -3085,6 +3090,26 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         return (!text.is_empty()).then(|| (head.to_string(), text));
     }
     None
+}
+
+/// zanagsu: where the messages waiting behind the turn start on the screen:
+/// the `▎ ✿ queued` row of the first one and its message's rows above it.
+fn queued_top(lines: &[&str]) -> Option<usize> {
+    let queued = |line: &str| {
+        line.trim_end()
+            .strip_prefix("▎ ")
+            .and_then(|rest| rest.split_once(' '))
+            .is_some_and(|(glyph, word)| {
+                glyph.chars().count() == 1
+                    && !glyph.chars().all(char::is_alphanumeric)
+                    && word == "queued"
+            })
+    };
+    let mut top = lines.iter().position(|line| queued(line))?;
+    while top > 0 && lines[top - 1].starts_with("▎ ") && !is_card(lines[top - 1]) {
+        top -= 1;
+    }
+    Some(top)
 }
 
 /// zanagsu: a tool card of the pane: the bar and two spaces (`▎  read a.txt
@@ -3218,6 +3243,10 @@ mod tests {
         assert_eq!(live_item(&screen("thinking.txt")), None);
         // Prompt just sent: nothing to show yet.
         assert_eq!(live_item(&screen("prompt-sent.txt")), None);
+        // A message sent mid-answer waits under it: the answer is the item.
+        let (_, text) = live_item(&screen("queued-mid-answer.txt")).unwrap();
+        assert!(text.ends_with("L28-12: El soporte técnico resp"), "{text}");
+        assert!(!text.contains("MSG-28") && !text.contains("Queued"), "{text}");
         // The head of an answer streaming in, no spinner (just the rule).
         let (head, text) = live_item(&screen("answer-head.txt")).unwrap();
         assert_eq!(head, "● 1. Sonó el despertador.");
