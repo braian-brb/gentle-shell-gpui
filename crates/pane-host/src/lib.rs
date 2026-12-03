@@ -103,6 +103,14 @@ pub trait PaneHost: Send + Sync {
     /// Type `text` into `pane`, with Enter when `submit`.
     fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()>;
 
+    /// zanagsu: [`PaneHost::send`], and the note for the tab when the host
+    /// sent it blind: zterm sends to an agent pane with no hook (or one that
+    /// has not reported yet) but warns `unknown_state`, and nothing will say
+    /// whether that prompt was answered or the pane is waiting (#87).
+    fn send_noted(&self, pane: u64, text: &str, submit: bool) -> Result<Option<&'static str>> {
+        self.send(pane, text, submit).map(|()| None)
+    }
+
     /// Press loose keys (`esc`, `enter`, `1`, …) in `pane`.
     fn keys(&self, pane: u64, keys: &[&str]) -> Result<()>;
 

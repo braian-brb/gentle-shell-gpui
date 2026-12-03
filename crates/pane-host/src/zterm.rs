@@ -243,6 +243,10 @@ impl PaneHost for ZtermHost {
     }
 
     fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()> {
+        self.send_noted(pane, text, submit).map(|_| ())
+    }
+
+    fn send_noted(&self, pane: u64, text: &str, submit: bool) -> Result<Option<&'static str>> {
         let pane = pane.to_string();
         let mut args = vec!["send", pane.as_str()];
         if submit {
@@ -255,7 +259,7 @@ impl PaneHost for ZtermHost {
         let mut argv = self.argv(&args);
         argv.push("--".to_string());
         argv.push(text.to_string());
-        self.run(argv).map(|_| ())
+        self.run(argv).map(|reply| send_note(&reply))
     }
 
     fn keys(&self, pane: u64, keys: &[&str]) -> Result<()> {
@@ -625,6 +629,13 @@ fn transcript_path(projects: &std::path::Path, cwd: &str, session_id: &str) -> O
         .flatten()
         .map(|entry| entry.path().join(&file))
         .find(|path| path.is_file())
+}
+
+/// zanagsu: the tab's note for zterm's reply to a `send` (#87).
+fn send_note(reply: &str) -> Option<&'static str> {
+    let reply: serde_json::Value = serde_json::from_str(reply).ok()?;
+    (reply["warning"] == "unknown_state")
+        .then_some("This pane has no hook: there is no telling whether it is done.")
 }
 
 /// zanagsu: a box read as `now` holds `draft`. zterm trims the end of every
