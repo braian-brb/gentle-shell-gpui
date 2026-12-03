@@ -122,8 +122,9 @@ fn first_read(owns: bool, edited: bool, composer: &str, text: &str, knew: bool) 
     if !(owns || edited) || !safe {
         return None;
     }
-    let differs = !same(composer, text);
-    Some(differs && (edited || !composer.trim().is_empty()))
+    // Only a composer touched by hand is pushed: one kept from before (a
+    // draft already sent from zterm, say) would come back into its box.
+    Some(edited && !same(composer, text))
 }
 
 /// The composer's draft and the followed pane's input box as one.
@@ -1168,8 +1169,9 @@ mod tests {
         assert_eq!(first_read(true, false, "", "", false), Some(false));
         // Focused, typed before the first read: learned and pushed.
         assert_eq!(first_read(true, true, "hola", "", false), Some(true));
-        // Focused with a composer kept from before: pushed into the empty box.
-        assert_eq!(first_read(true, false, "hola", "", false), Some(true));
+        // Focused with a composer kept from before (sent from zterm since):
+        // the empty box is learned, the old draft never typed back into it.
+        assert_eq!(first_read(true, false, "hola", "", false), Some(false));
         // The box holds text written in zterm: not learned here (never wiped).
         assert_eq!(first_read(true, true, "hola", "escrito en zterm", false), None);
         // The box shows what the composer has: learned, nothing to push.
