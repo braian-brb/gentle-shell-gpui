@@ -98,7 +98,7 @@ shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" 
 fail() {
     echo "FAIL: $*"; shot fail
     z read "$pane" --visible >"$tmp/screen.txt" 2>&1 || true
-    echo "--- screen"; z read "$pane" --visible 2>&1 | tail -n 12 || true
+    echo "--- screen"; z read "$pane" --visible 2>&1 | tail -n 30 || true
     tail -n 15 "$tmp/gs.log" 2>/dev/null | sed 's/^/gs| /'
     KEEP=1; exit 1
 }

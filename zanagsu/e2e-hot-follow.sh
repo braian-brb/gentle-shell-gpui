@@ -81,7 +81,7 @@ win() { swaymsg -t get_tree | jq -r '[.. | objects | select(.pid? and .pid > 0)]
 is_title() { [ "$(win)" = "$1" ]; }
 # The box's draft as the screen shows it (e2e-draft.sh's reader).
 box() {
-    z read "$pane" --visible 2>/dev/null | sed "s/\xc2\xa0/ /g; s/\xee\x82\xb6//g; s/\xee\x82\xb4//g" | awk '
+    z read "$pane" --visible 2>/dev/null | sed "s/\xc2\xa0/ /g; s/\xee\x82\xb6//g; s/\xee\x82\xb4//g; s/   \\+ctrl+[a-z] to [a-z].*\$//" | awk '
         /^›/ { on = 1; sub(/^› ?/, ""); t = $0; next }
         on && /^  [^ ]/ && !/Transcript|for shortcuts|paste deleted|⏵/ { sub(/^  /, ""); t = t " " $0; next }
         on { on = 0 }
@@ -192,7 +192,9 @@ echo "PASS: reload kept window and draft, composer mirrors, bridge $old_bridge -
 echo "== 3. multiline draft (Shift+Enter)"
 wtype -s 200 "linea uno" -M shift -k Return -m shift "linea dos"
 # The screen with zterm's no-break spaces as spaces (the `›` row has one).
-screen() { z read "$pane" --visible 2>/dev/null | sed 's/\xc2\xa0/ /g'; }
+# Claude Code 2.1.336 draws a hint at the right end of a box row, past a gap
+# (`linea uno      ctrl+g to edit in Nvim`): box, not text.
+screen() { z read "$pane" --visible 2>/dev/null | sed 's/\xc2\xa0/ /g; s/   \+ctrl+[a-z] to [a-z].*$//'; }
 two_rows() { screen | grep -q '^› linea uno *$' && screen | grep -q '^  linea dos *$'; }
 wait_for 5 two_rows || fail "3: the box does not hold two rows: $(z read "$pane" --visible | grep -A2 '^›')"
 sleep 2
