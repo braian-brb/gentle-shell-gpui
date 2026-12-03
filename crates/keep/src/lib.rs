@@ -10,7 +10,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub mod term;
@@ -26,6 +26,23 @@ pub fn set_reloading(on: bool) {
 /// Whether views being dropped now should park instead of ending.
 pub fn reloading() -> bool {
     RELOADING.load(Ordering::SeqCst)
+}
+
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Which mount of the app this is: the base bumps it right before mounting a
+/// build (0 in the plain binary, never bumped). A background loop of the app
+/// (theme poller, power poller, diagnostics sampler) keeps the value it
+/// started with and ends once another build is mounted: the daily desktop
+/// has no hot reset, so an old build's detached tasks ran forever, one more
+/// set per reload.
+pub fn mount_generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
+}
+
+/// The base, right before each mount.
+pub fn next_mount_generation() {
+    GENERATION.fetch_add(1, Ordering::SeqCst);
 }
 
 /// A parked value and how to end it when nobody takes it back. The closure

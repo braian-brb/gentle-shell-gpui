@@ -369,8 +369,11 @@ fn ui_mode<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Mounts a build in UI mode: its tasks die at the next reset.
+/// Mounts a build in UI mode: its tasks die at the next reset. zanagsu: a new
+/// mount generation first (`gentle_keep::mount_generation`): without the
+/// reset, the old build's loops end by it.
 fn mount_ui(build: &Build, window: &mut Window, cx: &mut App) {
+    hot_deps::gentle_keep::next_mount_generation();
     #[cfg(gentle_hot_gen)]
     hot::ui(|| (build.mount)(window, cx));
     #[cfg(not(gentle_hot_gen))]
