@@ -3348,10 +3348,12 @@ fn queued_top(lines: &[&str]) -> Option<usize> {
         line.trim_end()
             .strip_prefix("▎ ")
             .and_then(|rest| rest.split_once(' '))
-            .is_some_and(|(glyph, word)| {
+            .is_some_and(|(glyph, rest)| {
+                // zanagsu: the label can carry a count and its seconds
+                // (`✿ queued · 1s`, `✿ 2 queued 6s`): the word is what counts.
                 glyph.chars().count() == 1
                     && !glyph.chars().all(char::is_alphanumeric)
-                    && word == "queued"
+                    && rest.split(" · ").next().is_some_and(|words| words.split_whitespace().any(|w| w == "queued"))
             })
     };
     let mut top = lines.iter().position(|line| queued(line))?;
@@ -3511,6 +3513,10 @@ mod tests {
         let (_, text) = live_item(&screen("queued-mid-answer.txt")).unwrap();
         assert!(text.ends_with("L28-12: El soporte técnico resp"), "{text}");
         assert!(!text.contains("MSG-28") && !text.contains("Queued"), "{text}");
+        // Claude Code 2.1.336: the label carries its seconds.
+        let timed = screen("queued-mid-answer.txt").replace("▎ ✿ queued\n", "▎ ✿ queued · 1s\n");
+        let (_, text) = live_item(&timed).unwrap();
+        assert!(text.ends_with("L28-12: El soporte técnico resp") && !text.contains("MSG-28"), "{text}");
         // The head of an answer streaming in, no spinner (just the rule).
         let (head, text) = live_item(&screen("answer-head.txt")).unwrap();
         assert_eq!(head, "● 1. Sonó el despertador.");
