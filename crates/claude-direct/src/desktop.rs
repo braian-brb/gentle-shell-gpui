@@ -590,7 +590,16 @@ impl Desktop {
             // The session's own message: it closes the subagent or the job the
             // tool call started.
             if parent.is_none() {
-                if let Some(id) = self.task_of_tool.get(call).cloned()
+                // zanagsu: a background subagent's tool result comes right
+                // away ("Async agent launched…", status async_launched): it
+                // only says the subagent started. Its end comes later (its
+                // task notification, its transcript); closing it here showed
+                // it done while it still ran.
+                let launched = ["toolUseResult", "tool_use_result"].iter().any(|key| {
+                    record[key]["status"] == "async_launched" || record[key]["isAsync"] == true
+                }) || text.trim_start().starts_with("Async agent launched");
+                if !launched
+                    && let Some(id) = self.task_of_tool.get(call).cloned()
                     && let Some(agent) = self.agents.get_mut(&id)
                 {
                     agent.status = if failed { "failed" } else { "done" }.to_string();
@@ -992,6 +1001,25 @@ mod tests {
             desktop.agents["toolu_1"].ended_at,
             iso_ms("2026-12-02T06:00:09.000Z")
         );
+    }
+
+    /// zanagsu: a background subagent's tool result ("Async agent
+    /// launched…") only says it started: it stays running.
+    #[test]
+    fn a_background_subagent_runs_past_its_launch_result() {
+        let mut desktop = Desktop::default();
+        desktop.observe(&json!({"type": "system", "subtype": "task_started",
+            "task_type": "local_agent", "task_id": "toolu_1", "tool_use_id": "toolu_1",
+            "timestamp": "2026-12-02T06:00:00.000Z"}));
+        desktop.observe(&json!({"type": "user",
+            "timestamp": "2026-12-02T06:00:01.000Z",
+            "toolUseResult": {"isAsync": true, "status": "async_launched", "agentId": "a1"},
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1",
+                 "content": [{"type": "text", "text": "Async agent launched successfully."}]}]}}));
+        let agents = desktop.subagents();
+        assert_eq!(agents["agents"][0]["status"], "running", "{agents}");
+        assert_eq!(desktop.agents["toolu_1"].ended_at, None);
     }
 
     /// zanagsu: a followed tab that never saw a subagent's spawn reads its
