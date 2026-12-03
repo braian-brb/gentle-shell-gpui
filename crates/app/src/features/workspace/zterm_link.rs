@@ -92,7 +92,13 @@ impl Workspace {
                     this.zterm_link.user_nav = false;
                     this.zterm_adopt_kept(window, cx);
                     if this.zterm_link.poll_once() {
+                        // zanagsu: what zterm refused (Alt+C, Alt+A) is said,
+                        // not dropped.
+                        for said in this.zterm_link.take_failures() {
+                            window.push_notification(Notification::warning(said), cx);
+                        }
                         this.zterm_open_awaited(window, cx);
+                        this.zterm_gone(window, cx);
                         this.zterm_unfollowed(window, cx);
                         this.zterm_autoopen(window, cx);
                         this.zterm_promote(window, cx);
@@ -194,6 +200,7 @@ impl Workspace {
                     "pane": row.id, "space": row.space, "space_name": row.space_name,
                     "tab": row.tab, "name": crate::features::zterm_link::pane_name(row),
                     "agent": row.agent, "state": row.state,
+                    "transcript": row.transcript,
                     "follow": self.zterm_link.panes.contains_key(&row.id),
                 })
             })
@@ -1090,10 +1097,12 @@ impl Workspace {
             .filter(|row| row.space == space)
             .map(|row| row.id)
             .collect();
-        for pane in panes {
-            self.zterm_close(pane, window, cx);
-        }
-        self.zterm_show_after_close(space, next, window, cx);
+        self.zterm_close_panes(
+            panes,
+            move |this, window, cx| this.zterm_show_after_close(space, next, window, cx),
+            window,
+            cx,
+        );
         true
     }
 
@@ -1108,8 +1117,14 @@ impl Workspace {
             return false;
         };
         let next = self.zterm_neighbor_space(row.space);
-        self.zterm_close_tab(row.space, row.tab, window, cx);
-        self.zterm_show_after_close(row.space, next, window, cx);
+        let panes = self.zterm_tab_panes(row.space, row.tab);
+        let space = row.space;
+        self.zterm_close_panes(
+            panes,
+            move |this, window, cx| this.zterm_show_after_close(space, next, window, cx),
+            window,
+            cx,
+        );
         true
     }
 
@@ -1124,8 +1139,13 @@ impl Workspace {
             return false;
         };
         let next = self.zterm_neighbor_space(row.space);
-        self.zterm_close(row.id, window, cx);
-        self.zterm_show_after_close(row.space, next, window, cx);
+        let space = row.space;
+        self.zterm_close_panes(
+            vec![row.id],
+            move |this, window, cx| this.zterm_show_after_close(space, next, window, cx),
+            window,
+            cx,
+        );
         true
     }
 
@@ -1435,7 +1455,7 @@ impl Workspace {
     /// host lists it (`zterm_open_awaited`).
     pub(super) fn zterm_new_space_in(&mut self, cwd: &Path) {
         let known = self.zterm_link.rows().iter().map(|row| row.space).collect();
-        self.zterm_link.awaiting_space = Some(known);
+        self.zterm_link.awaiting_space = Some((known, std::time::Instant::now()));
         self.zterm_link.create_space(&cwd.display().to_string());
         self.zterm_link.refresh_now();
     }
@@ -1463,7 +1483,15 @@ impl Workspace {
             self.zterm_link.user_moved();
             self.open_zterm_pane(&row, window, cx);
         }
-        let Some(known) = self.zterm_link.awaiting_space.as_ref() else {
+        if self
+            .zterm_link
+            .awaiting_space
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(15))
+        {
+            self.zterm_link.awaiting_space = None;
+        }
+        let Some((known, _)) = self.zterm_link.awaiting_space.as_ref() else {
             return;
         };
         let Some(row) = self
@@ -1480,6 +1508,26 @@ impl Workspace {
         // Alt+C asked for it: the person's pick, zterm's focus goes too.
         self.zterm_link.user_moved();
         self.open_zterm_pane(&row, window, cx);
+    }
+
+    /// zanagsu (#38): no number of a host pane that is gone is kept here
+    /// (closed chat, terminal, ⌘⇧U, follow): zterm hands a number out again
+    /// (a restart numbers the restored panes from the highest one saved), and
+    /// a new pane with an old number was never opened by itself (it was a
+    /// closed chat) or showed the old pane's tab. The follow tab itself goes
+    /// with its bridge, which exits when its pane closes.
+    fn zterm_gone(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        if !self.zterm_link.listed() {
+            return;
+        }
+        let listed: std::collections::HashSet<u64> =
+            self.zterm_link.rows().iter().map(|row| row.id).collect();
+        let link = &mut self.zterm_link;
+        link.panes.retain(|pane, _| listed.contains(pane));
+        link.terminals.retain(|pane, _| listed.contains(pane));
+        link.terminal_keys.retain(|pane, _| listed.contains(pane));
+        link.dismissed.retain(|pane| listed.contains(pane));
+        link.manual.retain(|pane| listed.contains(pane));
     }
 
     /// zanagsu/e2e-sync.sh: a follow tab whose desktop pane is gone (the
@@ -1548,6 +1596,16 @@ impl Workspace {
         self.zterm_follow(row, cwd, false, window, cx);
     }
 
+    /// The host's panes of tab `tab` of `space`.
+    fn zterm_tab_panes(&self, space: u64, tab: u64) -> Vec<u64> {
+        self.zterm_link
+            .rows()
+            .iter()
+            .filter(|row| row.space == space && row.tab == tab)
+            .map(|row| row.id)
+            .collect()
+    }
+
     /// Close tab `tab` of `space` in the host (every pane of it), and the
     /// desktop panes showing them.
     fn zterm_close_tab(
@@ -1557,20 +1615,53 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let panes: Vec<u64> = self
-            .zterm_link
-            .rows()
-            .iter()
-            .filter(|row| row.space == space && row.tab == tab)
-            .map(|row| row.id)
-            .collect();
-        for pane in panes {
-            self.zterm_close(pane, window, cx);
-        }
+        let panes = self.zterm_tab_panes(space, tab);
+        self.zterm_close_panes(panes, |_, _, _| {}, window, cx);
     }
 
     /// Close pane `pane` in the host, and the desktop panes showing it.
     fn zterm_close(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.zterm_close_panes(vec![pane], |_, _, _| {}, window, cx);
+    }
+
+    /// Close the host's panes `numbers` there and here, then run `after`.
+    /// zanagsu (#47): when a desktop pane showing one has an agent working
+    /// or waiting (or unsaved edits), "Stop and close?" comes first and
+    /// nothing goes to the host unless the person confirms. Before, zterm
+    /// had already killed the agent when the question came up, and Cancel
+    /// left tabs here of panes zterm had closed.
+    fn zterm_close_panes(
+        &mut self,
+        numbers: Vec<u64>,
+        after: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown: Vec<crate::shared::pane::PaneId> = numbers
+            .iter()
+            .flat_map(|n| [self.zterm_link.panes.get(n), self.zterm_link.terminals.get(n)])
+            .flatten()
+            .copied()
+            .filter(|id| self.panes.contains_key(id))
+            .collect();
+        let unsaved = self.unsaved_titles(shown.iter().copied(), cx);
+        let busy = self.busy_titles(shown.iter().copied());
+        let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            for pane in &numbers {
+                this.zterm_close_now(*pane, window, cx);
+            }
+            after(this, window, cx);
+        };
+        if unsaved.is_empty() && busy.is_empty() {
+            close(self, window, cx);
+        } else {
+            self.confirm_close(unsaved, busy, window, cx, close);
+        }
+    }
+
+    /// Close pane `pane` in the host and the desktop panes showing it, the
+    /// person having confirmed already.
+    fn zterm_close_now(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.zterm_link.close(pane);
         for id in [
             self.zterm_link.panes.remove(&pane),
@@ -1580,7 +1671,7 @@ impl Workspace {
         .flatten()
         {
             if self.panes.contains_key(&id) {
-                self.close_pane(id, window, cx);
+                self.close_pane_now(id, window, cx);
             }
         }
         self.zterm_link.refresh_now();
@@ -1643,10 +1734,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(space) = self.zterm_link.current_space() else {
+        let focused = self.zterm_focused_row();
+        // zanagsu (#84): the space of the pane on screen when it is one of
+        // zterm's, not the one the rail chose last (another space's chat may
+        // be the one in front).
+        let Some(space) = focused
+            .as_ref()
+            .map(|row| row.space)
+            .or_else(|| self.zterm_link.current_space())
+        else {
             return false;
         };
-        let focused = self.zterm_focused_row();
         let (want_agent, cwd) = match &focused {
             Some(row) => (row.agent.is_none(), PathBuf::from(&row.cwd)),
             None => (kind != Some(PaneKind::Agent), cwd),

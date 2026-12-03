@@ -90,12 +90,27 @@ pub struct SpaceTab<'a> {
 /// What a thread reports back to the UI.
 enum Msg {
     Rows(Vec<PaneInfo>),
-    /// The pane's agent changed state (the host's events).
-    State(u64, String),
+    /// The pane's agent changed state (the host's events). zanagsu (#79):
+    /// with the agent the event names, when it does.
+    State(u64, String, Option<String>),
     /// zanagsu: the host focused this pane (its own window or `zterm focus`);
     /// `true` for the snapshot a new stream starts with.
     Focus(u64, bool),
     Error,
+    /// zanagsu: a command of ours the host refused (what it said): Alt+C
+    /// (`Space`) and Alt+A (`Tab`) stop waiting for what they asked; a refused
+    /// focus (`Focus`) is asked again next time; every refusal reads the panes
+    /// again, so a row closed or renamed ahead of the host comes back as it is.
+    Failed(Asked, String),
+}
+
+/// zanagsu: what a refused command had asked the host for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Asked {
+    Space,
+    Tab,
+    Focus(u64),
+    Other,
 }
 
 /// The link's live state, owned by the workspace.
@@ -120,16 +135,25 @@ pub struct Link {
     pub open: std::collections::HashSet<u64>,
     /// The space the rail last chose: whose tabs the top strip shows.
     pub selected: Option<u64>,
-    /// zanagsu: Alt+C asked the host for a space; the spaces there were then.
-    /// The first read with one more opens its pane here.
-    pub awaiting_space: Option<std::collections::HashSet<u64>>,
+    /// zanagsu: Alt+C asked the host for a space; the spaces there were then,
+    /// and when it asked. The first read with one more opens its pane here;
+    /// it stops waiting when the host refuses, or after 15 s (a space that
+    /// shows up later is not pulled onto the screen).
+    pub awaiting_space: Option<(std::collections::HashSet<u64>, std::time::Instant)>,
     /// zanagsu: Alt+A asked the host for a tab in this space; the panes
     /// there were then, and when it asked. The first read with a new pane in it
     /// opens it here; after 15 s (the tab never came) it stops waiting.
     pub awaiting_tab: Option<(u64, std::collections::HashSet<u64>, std::time::Instant)>,
     /// The first read already chose the space to open.
     seeded: bool,
+    /// zanagsu: a read of the panes worked since the link started.
+    listed: bool,
     rx: Option<Receiver<Msg>>,
+    /// zanagsu: where the commands run off the UI thread say they failed.
+    tx: Option<std::sync::mpsc::Sender<Msg>>,
+    /// zanagsu: what the host refused since the workspace last looked, for
+    /// it to say (a notice); taken with [`Link::take_failures`].
+    failures: Vec<String>,
     /// A thread may read the panes again now.
     dirty: Option<Arc<AtomicBool>>,
     /// Where it polls and drops the finished work; set by the workspace.
@@ -155,6 +179,19 @@ pub struct Link {
     /// zanagsu: one worker sends focus and renames to the host in order;
     /// of the focus requests waiting, only the latest goes.
     ops: Option<std::sync::mpsc::Sender<Op>>,
+    /// zanagsu: the last state the host's events gave each pane, and when:
+    /// a read of the panes can be older than the event (zterm's `ls` keeps a
+    /// copy for 250 ms, and the read may have started before the event), so
+    /// for [`STATE_HOLD`] the event's state wins over the read's. zanagsu
+    /// (#79): so does its agent over a read without one: a pane whose agent
+    /// just started is a chat at once, not at the next fresh read (a zterm
+    /// before fix/chat-4-zterm answers the read the event wakes with its
+    /// copy of `ls`: 600 ms to open a new agent's tab, measured).
+    event_states: HashMap<u64, (Option<String>, Option<String>, Instant)>,
+    /// zanagsu: since when the host has failed every read (no read worked
+    /// since): one failed read (a slow `zterm ls`, a server swapping itself)
+    /// does not wipe the rail, only one that lasts [`ERROR_GRACE`].
+    failing_since: Option<Instant>,
     /// zanagsu: the hot-reload key of each terminal in `terminals` (its
     /// `TerminalView::keep_key`): a reload builds new pane ids, and the
     /// terminal is found again by this key.
@@ -190,6 +227,20 @@ enum Op {
 /// an agent typed in a shell pane says nothing until its own hook runs, and
 /// the tab must turn into its chat as it starts.
 const REREAD: Duration = Duration::from_millis(500);
+
+/// zanagsu: how long an agent state the host's events gave wins over the
+/// reads of the panes: longer than zterm's `ls` copy (250 ms) plus a read.
+const STATE_HOLD: Duration = Duration::from_millis(1500);
+
+/// zanagsu: how long the host may fail its reads before the rail says it
+/// is not there (and drops the panes it showed).
+const ERROR_GRACE: Duration = Duration::from_millis(1500);
+
+/// zanagsu: an event's state as a row carries it: `gone` (its agent left)
+/// is no state at all, like a read without the agent.
+fn event_state(state: &str) -> Option<String> {
+    (state != "gone").then(|| state.to_string())
+}
 
 impl Link {
     /// zanagsu: a hot reload is dropping the workspace: what the person did
@@ -255,6 +306,12 @@ impl Link {
         self.error.as_deref()
     }
 
+    /// zanagsu: whether the rows are what the host listed last (a read
+    /// worked and none failed since): a pane missing from them is gone.
+    pub fn listed(&self) -> bool {
+        self.listed && self.error.is_none() && self.failing_since.is_none()
+    }
+
     /// Whether a desktop pane here already shows pane `pane`.
     pub fn shows(&self, pane: u64) -> bool {
         self.panes.contains_key(&pane) || self.terminals.contains_key(&pane)
@@ -275,26 +332,44 @@ impl Link {
             }
         };
         self.host = Some(host.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.rx = Some(rx);
+        self.tx = Some(tx.clone());
         let (ops_tx, ops_rx) = std::sync::mpsc::channel::<Op>();
         self.ops = Some(ops_tx);
         let ops_host = host.clone();
+        let ops_said = tx.clone();
         std::thread::spawn(move || {
+            let kind = ops_host.kind();
             while let Ok(first) = ops_rx.recv() {
                 let mut batch = vec![first];
                 batch.extend(ops_rx.try_iter());
                 let last_focus = batch.iter().rposition(|op| matches!(op, Op::Focus(_)));
                 for (i, op) in batch.into_iter().enumerate() {
-                    let _ = match op {
-                        Op::Focus(pane) if Some(i) == last_focus => ops_host.focus(pane),
-                        Op::Focus(_) => Ok(()),
-                        Op::RenameSpace(space, name) => ops_host.rename_space(space, &name),
-                        Op::RenameTab(pane, name) => ops_host.rename_tab(pane, &name),
+                    // zanagsu (#81): what the host refuses is said, not dropped.
+                    let (asked, what, done) = match op {
+                        Op::Focus(pane) if Some(i) == last_focus => {
+                            (Asked::Focus(pane), "show the pane", ops_host.focus(pane))
+                        }
+                        Op::Focus(_) => continue,
+                        Op::RenameSpace(space, name) => (
+                            Asked::Other,
+                            "rename the space",
+                            ops_host.rename_space(space, &name),
+                        ),
+                        Op::RenameTab(pane, name) => (
+                            Asked::Other,
+                            "rename the tab",
+                            ops_host.rename_tab(pane, &name),
+                        ),
                     };
+                    if let Err(error) = done {
+                        let said = format!("{kind} could not {what}: {error}");
+                        let _ = ops_said.send(Msg::Failed(asked, said));
+                    }
                 }
             }
         });
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.rx = Some(rx);
         let dirty = Arc::new(AtomicBool::new(true));
         self.dirty = Some(dirty.clone());
 
@@ -317,6 +392,7 @@ impl Link {
                     backoff = (backoff * 2).min(Duration::from_secs(5));
                     continue;
                 };
+                let opened = Instant::now();
                 while let Some(event) = stream.next_event() {
                     let Ok(event) = event else { break };
                     events_dirty.store(true, Ordering::Relaxed);
@@ -330,15 +406,26 @@ impl Link {
                     }
                     if let Some(state) = event.state()
                         && events_tx
-                            .send(Msg::State(event.pane, state.to_string()))
+                            .send(Msg::State(
+                                event.pane,
+                                state.to_string(),
+                                event.info.agent.clone(),
+                            ))
                             .is_err()
                     {
                         return;
                     }
                 }
                 // The stream ends when the host goes away: reopen shortly.
-                backoff = Duration::from_millis(200);
+                // zanagsu (#44): one that ends at once (no server for the
+                // session: `zterm events` starts and quits) waits longer each
+                // time, up to 5 s, instead of a new process every 200 ms; one
+                // that ran a while (the server swapped itself) starts over.
+                if opened.elapsed() > Duration::from_secs(5) {
+                    backoff = Duration::from_millis(200);
+                }
                 std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(5));
             }
         });
 
@@ -378,37 +465,83 @@ impl Link {
                     // zanagsu: zterm numbers spaces by position, so closing
                     // one renumbers the ones after it: the chosen space (and
                     // the open ones) follow their panes, not their numbers.
+                    // zanagsu (#92): a space none of whose panes is left was
+                    // closed: its number is the next space's now, so it is
+                    // no longer open, and the chosen one becomes the space of
+                    // the pane zterm focuses (else the first).
                     let follow = |space: u64, old: &[PaneInfo], new: &[PaneInfo]| {
-                        old.iter()
-                            .filter(|r| r.space == space)
-                            .find_map(|r| new.iter().find(|n| n.id == r.id))
-                            .map_or(space, |n| n.space)
+                        let mut had = old.iter().filter(|r| r.space == space).peekable();
+                        if had.peek().is_none() {
+                            return Some(space);
+                        }
+                        had.find_map(|r| new.iter().find(|n| n.id == r.id))
+                            .map(|n| n.space)
                     };
                     if let Some(space) = self.selected {
-                        self.selected = Some(follow(space, &self.rows, &rows));
+                        self.selected = follow(space, &self.rows, &rows).or_else(|| {
+                            let focused = self.zterm_focused?;
+                            rows.iter().find(|r| r.id == focused).map(|r| r.space)
+                        });
                     }
                     self.open = self
                         .open
                         .iter()
-                        .map(|space| follow(*space, &self.rows, &rows))
+                        .filter_map(|space| follow(*space, &self.rows, &rows))
                         .collect();
-                    self.rows = rows;
+                    // zanagsu (#38): the host is back after it was gone (the
+                    // rail said it was not running): a restarted zterm gives
+                    // its restored panes new numbers, so what this side keeps
+                    // by number (closed chats, ⌘⇧U terminals) is another
+                    // pane's now.
+                    if self.listed && self.error.is_some() {
+                        self.dismissed.clear();
+                        self.manual.clear();
+                    }
+                    let before = std::mem::replace(&mut self.rows, rows);
+                    // A state an event gave since this read started is newer
+                    // than the read: kept, or the rail jumps back to the old
+                    // state until the next read (half a second).
+                    self.event_states
+                        .retain(|_, (_, _, at)| at.elapsed() < STATE_HOLD);
+                    for row in &mut self.rows {
+                        if let Some((state, agent, _)) = self.event_states.get(&row.id) {
+                            row.state = state.clone();
+                            if row.agent.is_none() && state.is_some() {
+                                row.agent = agent.clone();
+                            }
+                        }
+                    }
+                    // zanagsu (#80): the same panes as before redraw nothing:
+                    // a read every half second marked a change each time, and
+                    // the whole window redrew twice a second at rest.
+                    if self.rows != before || self.error.is_some() || !self.listed {
+                        changed = true;
+                    }
                     self.error = None;
+                    self.failing_since = None;
+                    self.listed = true;
                     if !self.seeded
                         && let Some(first) = self.rows.first()
                     {
                         self.open.insert(first.space);
                         self.selected = Some(first.space);
                         self.seeded = true;
-                    }
-                    changed = true;
-                }
-                Ok(Msg::State(pane, state)) => {
-                    if let Some(row) = self.rows.iter_mut().find(|r| r.id == pane)
-                        && row.state.as_deref() != Some(state.as_str())
-                    {
-                        row.state = Some(state);
                         changed = true;
+                    }
+                }
+                Ok(Msg::State(pane, state, agent)) => {
+                    let state = event_state(&state);
+                    self.event_states
+                        .insert(pane, (state.clone(), agent.clone(), Instant::now()));
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.id == pane) {
+                        if row.state != state {
+                            row.state = state.clone();
+                            changed = true;
+                        }
+                        if row.agent.is_none() && state.is_some() && agent.is_some() {
+                            row.agent = agent;
+                            changed = true;
+                        }
                     }
                 }
                 Ok(Msg::Focus(pane, initial)) => {
@@ -430,6 +563,10 @@ impl Link {
                     }
                 }
                 Ok(Msg::Error) => {
+                    let since = *self.failing_since.get_or_insert_with(Instant::now);
+                    if !self.rows.is_empty() && since.elapsed() < ERROR_GRACE {
+                        continue;
+                    }
                     if !self.rows.is_empty() || self.error.is_none() {
                         self.rows.clear();
                         changed = true;
@@ -439,6 +576,23 @@ impl Link {
                         self.error = Some(text);
                         changed = true;
                     }
+                }
+                Ok(Msg::Failed(asked, said)) => {
+                    match asked {
+                        Asked::Space => self.awaiting_space = None,
+                        Asked::Tab => self.awaiting_tab = None,
+                        Asked::Focus(pane) => {
+                            if self.zterm_focused == Some(pane) {
+                                self.zterm_focused = None;
+                            }
+                        }
+                        Asked::Other => {}
+                    }
+                    if let Some(dirty) = &self.dirty {
+                        dirty.store(true, Ordering::Relaxed);
+                    }
+                    self.failures.push(said);
+                    changed = true;
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
@@ -567,27 +721,53 @@ impl Link {
     }
 
     /// A new tab in `space` (when named) working in `cwd`, running `run`
-    /// instead of the shell when given, off the UI thread.
+    /// instead of the shell when given, off the UI thread. zanagsu: when the
+    /// host refuses, Alt+A stops waiting for it and the workspace says so.
     pub fn create_tab(&self, space: Option<u64>, cwd: &str, run: Option<&str>) {
-        let Some(host) = self.host.clone() else {
-            return;
-        };
         let cwd = cwd.to_string();
         let run = run.map(str::to_string);
-        std::thread::spawn(move || {
-            let _ = host.create_tab(space, &cwd, run.as_deref());
+        self.off_thread(Asked::Tab, "open a tab", move |host| {
+            host.create_tab(space, &cwd, run.as_deref())
         });
     }
 
-    /// A new space working in `cwd`, off the UI thread.
+    /// A new space working in `cwd`, off the UI thread. zanagsu: when the
+    /// host refuses, Alt+C stops waiting for it and the workspace says so.
     pub fn create_space(&self, cwd: &str) {
+        let cwd = cwd.to_string();
+        self.off_thread(Asked::Space, "open a space", move |host| {
+            host.create_space(&cwd)
+        });
+    }
+
+    /// zanagsu: run `op` on the host off the UI thread; its failure comes
+    /// back to [`Link::poll_once`] as what the host said, `what` naming it.
+    fn off_thread(
+        &self,
+        asked: Asked,
+        what: &'static str,
+        op: impl FnOnce(&dyn PaneHost) -> anyhow::Result<()> + Send + 'static,
+    ) {
         let Some(host) = self.host.clone() else {
             return;
         };
-        let cwd = cwd.to_string();
+        let tx = self.tx.clone();
+        let kind = host.kind();
         std::thread::spawn(move || {
-            let _ = host.create_space(&cwd);
+            if let Err(error) = op(host.as_ref())
+                && let Some(tx) = tx
+            {
+                let _ = tx.send(Msg::Failed(
+                    asked,
+                    format!("{kind} could not {what}: {error}"),
+                ));
+            }
         });
+    }
+
+    /// zanagsu: what the host refused since the last call, oldest first.
+    pub fn take_failures(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.failures)
     }
 
     /// zanagsu: move space `space` one place down (`by` = 1) or up (`by` =
@@ -621,11 +801,8 @@ impl Link {
         } else if self.selected == Some(other) {
             self.selected = Some(space);
         }
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        std::thread::spawn(move || {
-            let _ = host.move_space(space, by);
+        self.off_thread(Asked::Other, "move the space", move |host| {
+            host.move_space(space, by)
         });
     }
 
@@ -680,11 +857,16 @@ impl Link {
     /// see it until the next read.
     pub fn close(&mut self, pane: u64) {
         self.rows.retain(|row| row.id != pane);
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        std::thread::spawn(move || {
-            let _ = host.close(pane);
+        // zanagsu (#81): a refusal is said, unless the pane is gone anyway
+        // (zterm closed it at the same time, or quit with its last pane).
+        self.off_thread(Asked::Other, "close the pane", move |host| {
+            let Err(error) = host.close(pane) else {
+                return Ok(());
+            };
+            match host.list() {
+                Ok(rows) if rows.iter().any(|row| row.id == pane) => Err(error),
+                _ => Ok(()),
+            }
         });
     }
 }
@@ -820,6 +1002,171 @@ mod tests {
         let mut other = Link::default();
         other.unpark("otra");
         assert!(other.dismissed.is_empty() && other.selected.is_none());
+    }
+
+    /// #43: a read of the panes older than the host's event (zterm's `ls`
+    /// copy) does not take the state back; `gone` is no state.
+    #[test]
+    fn an_event_state_wins_over_an_older_read() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut link = Link {
+            rx: Some(rx),
+            ..Default::default()
+        };
+        let row = |state: &str| PaneInfo {
+            id: 1,
+            space: 1,
+            state: Some(state.to_string()),
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![row("idle")])).unwrap();
+        tx.send(Msg::State(1, "working".into(), None)).unwrap();
+        tx.send(Msg::Rows(vec![row("idle")])).unwrap();
+        link.poll_once();
+        assert_eq!(link.rows()[0].state.as_deref(), Some("working"));
+        tx.send(Msg::State(1, "gone".into(), None)).unwrap();
+        tx.send(Msg::Rows(vec![row("done")])).unwrap();
+        link.poll_once();
+        assert_eq!(link.rows()[0].state, None);
+    }
+
+    /// #79: a state event that names the agent makes the pane a chat at once,
+    /// and an older read without the agent (zterm's copy of `ls`) does not
+    /// take it back.
+    #[test]
+    fn an_event_agent_makes_the_pane_a_chat_before_the_read() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut link = Link {
+            rx: Some(rx),
+            ..Default::default()
+        };
+        let shell = PaneInfo {
+            id: 1,
+            space: 1,
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![shell.clone()])).unwrap();
+        link.poll_once();
+        tx.send(Msg::State(1, "idle".into(), Some("claude".into())))
+            .unwrap();
+        assert!(link.poll_once());
+        assert!(chat_ready(&link.rows()[0]));
+        tx.send(Msg::Rows(vec![shell])).unwrap();
+        link.poll_once();
+        assert!(chat_ready(&link.rows()[0]));
+    }
+
+    /// #45: one failed read keeps the rail; a session with no panes is an
+    /// empty rail, not "not running"; no read ever worked is the error.
+    #[test]
+    fn one_failed_read_keeps_the_rail() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut link = Link {
+            rx: Some(rx),
+            ..Default::default()
+        };
+        tx.send(Msg::Error).unwrap();
+        link.poll_once();
+        assert!(link.error().is_some());
+        let row = PaneInfo {
+            id: 1,
+            space: 1,
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![row])).unwrap();
+        tx.send(Msg::Error).unwrap();
+        link.poll_once();
+        assert_eq!(link.rows().len(), 1);
+        assert!(link.error().is_none());
+        tx.send(Msg::Rows(Vec::new())).unwrap();
+        link.poll_once();
+        assert!(link.rows().is_empty() && link.error().is_none());
+    }
+
+    /// #38: back after the host was gone, the closed chats kept by number
+    /// are forgotten (a restarted zterm numbers its panes again).
+    #[test]
+    fn a_host_back_from_an_outage_forgets_numbers() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut link = Link {
+            rx: Some(rx),
+            ..Default::default()
+        };
+        let row = PaneInfo {
+            id: 6,
+            space: 1,
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![row.clone()])).unwrap();
+        link.poll_once();
+        link.dismissed.insert(6);
+        // A blip: nothing forgotten.
+        tx.send(Msg::Error).unwrap();
+        tx.send(Msg::Rows(vec![row.clone()])).unwrap();
+        link.poll_once();
+        assert!(link.dismissed.contains(&6));
+        // Gone long enough for the rail to say so, then back.
+        tx.send(Msg::Error).unwrap();
+        link.poll_once();
+        link.failing_since = Some(Instant::now() - ERROR_GRACE * 2);
+        tx.send(Msg::Error).unwrap();
+        link.poll_once();
+        assert!(link.error().is_some() && link.rows().is_empty());
+        tx.send(Msg::Rows(vec![row])).unwrap();
+        link.poll_once();
+        assert!(link.dismissed.is_empty() && link.listed());
+    }
+
+    /// #80: a read with the same panes is no change (no redraw at rest).
+    #[test]
+    fn the_same_read_again_changes_nothing() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut link = Link {
+            rx: Some(rx),
+            ..Default::default()
+        };
+        let row = PaneInfo {
+            id: 1,
+            space: 1,
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![row.clone()])).unwrap();
+        assert!(link.poll_once());
+        tx.send(Msg::Rows(vec![row.clone()])).unwrap();
+        assert!(!link.poll_once());
+        let renamed = PaneInfo {
+            label: "otro".into(),
+            ..row
+        };
+        tx.send(Msg::Rows(vec![renamed])).unwrap();
+        assert!(link.poll_once());
+    }
+
+    /// #92: zterm closed space 2 whole: space 3 is number 2 now. The rail
+    /// neither keeps space 2 open (that would open the old 3) nor shows it;
+    /// it shows the space of the pane zterm focuses.
+    #[test]
+    fn a_space_closed_whole_is_not_followed_by_its_number() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pane = |id, space| PaneInfo {
+            id,
+            space,
+            ..Default::default()
+        };
+        let mut link = Link {
+            rx: Some(rx),
+            listed: true,
+            rows: vec![pane(1, 1), pane(2, 2), pane(3, 3)],
+            selected: Some(2),
+            open: [2, 3].into_iter().collect(),
+            zterm_focused: Some(1),
+            seeded: true,
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![pane(1, 1), pane(3, 2)])).unwrap();
+        link.poll_once();
+        assert_eq!(link.selected, Some(1));
+        assert_eq!(link.open, [2].into_iter().collect());
     }
 
     #[test]

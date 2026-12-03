@@ -16,7 +16,9 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 GS=$(realpath "${GS_BIN:-$here/target/debug/gentle-shell-gpui}")
 ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-e2e.XXXXXX")
-S=e2e
+# Its own session name per run: pgrep below matches by pane number, and
+# another worktree may be running this same e2e at once.
+S=e2e-$$
 
 # Nothing may point at the live session: Hyprland, zterm, the user's config.
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK \
@@ -201,7 +203,7 @@ known=$(z ls | jq -r .pane)
 key -M alt c -m alt
 until_is 3 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 3"
 pc=$(z ls | jq -r .pane | grep -vxF "$known" | head -n1)
-attached() { pgrep -f "pane-attach $1( |\$)" >/dev/null && echo yes || echo no; }
+attached() { pgrep -f "pane-attach $1 --session $S( |\$)" >/dev/null && echo yes || echo no; }
 agent_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .agent // "none"'; }
 until_is yes attached "$pc" || fail "the new space's shell (pane $pc) is not shown as a terminal"
 sleep 1.5

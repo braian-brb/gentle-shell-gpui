@@ -485,7 +485,14 @@ impl Workspace {
 
     /// Remember every close of a batch (`(index, built)` per tab) so reopen
     /// can undo it, lowest index last pushed so it reopens first.
-    pub(super) fn remember_closes(&mut self, space: usize, removals: &[(usize, bool)], cx: &App) {
+    /// zanagsu (#89): says whether it kept any.
+    pub(super) fn remember_closes(
+        &mut self,
+        space: usize,
+        removals: &[(usize, bool)],
+        cx: &App,
+    ) -> bool {
+        let mut stacked = false;
         let order = gentle_core::workspaces::close_stack_order(
             &removals.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
         );
@@ -498,7 +505,7 @@ impl Workspace {
             };
             if is_built {
                 let leaves = tab.leaves();
-                self.remember_close(space, *idx, &leaves, cx);
+                stacked |= self.remember_close(space, *idx, &leaves, cx);
             } else if let Some(saved) = tab.state.unbuilt().cloned() {
                 let title = saved
                     .layout
@@ -517,9 +524,11 @@ impl Workspace {
                         self.closed.remove(0);
                     }
                     self.closed.push(closed);
+                    stacked = true;
                 }
             }
         }
+        stacked
     }
 
     /// Close a set of tabs by id, built or unbuilt, in one batch.
@@ -546,7 +555,7 @@ impl Workspace {
         let original_len = space_ref.tabs.len();
         let original_active = space_ref.active;
 
-        self.remember_closes(space, &removals, cx);
+        let stacked = self.remember_closes(space, &removals, cx);
 
         // Remove from highest index to lowest so indices stay valid.
         let indices: Vec<usize> = removals.iter().map(|(i, _)| *i).collect();
@@ -559,7 +568,15 @@ impl Workspace {
             }
         }
 
-        self.finish_multi_tab_close(space, original_len, original_active, &removals, window, cx);
+        self.finish_multi_tab_close(
+            space,
+            original_len,
+            original_active,
+            &removals,
+            stacked,
+            window,
+            cx,
+        );
     }
 
     fn finish_multi_tab_close(
@@ -568,6 +585,7 @@ impl Workspace {
         original_len: usize,
         original_active: usize,
         removals: &[(usize, bool)],
+        stacked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -575,7 +593,7 @@ impl Workspace {
         self.spaces[space].active =
             gentle_core::workspaces::active_after_removals(original_len, original_active, &removed);
         self.prune_tab_selection(cx);
-        self.announce_close(window, cx);
+        self.announce_close(stacked, window, cx);
         if self.spaces[space].tabs.is_empty() {
             // Kept, the shown workspace gets the profile's startup tab (zanagsu).
             self.after_last_tab(space, window, cx, |this, space, window, cx| {

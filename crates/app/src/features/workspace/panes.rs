@@ -1331,7 +1331,7 @@ impl Workspace {
             self.close_tab_now(index, window, cx);
             return;
         }
-        self.remember_close(space, index, &[pane], cx);
+        let stacked = self.remember_close(space, index, &[pane], cx);
         let active = index == self.spaces[space].active;
         self.spaces[space].tabs[index].state.remove_pane(&pane);
         // Dropping a session drops its PiProcess, which shuts the backend down.
@@ -1339,7 +1339,7 @@ impl Workspace {
         if active {
             self.focus_active(window, cx);
         }
-        self.announce_close(window, cx);
+        self.announce_close(stacked, window, cx);
         self.schedule_save(cx);
         cx.notify();
     }
@@ -1431,14 +1431,16 @@ impl Workspace {
             )
             .map(super::sidebars::saved_title)
             .unwrap_or_default();
-        if let Some(closed) = closed::Closed::unbuilt(space, tab_id, index, pinned, saved, title) {
+        let closed = closed::Closed::unbuilt(space, tab_id, index, pinned, saved, title);
+        let stacked = closed.is_some();
+        if let Some(closed) = closed {
             if self.closed.len() == closed::KEEP {
                 self.closed.remove(0);
             }
             self.closed.push(closed);
         }
         self.spaces[space].tabs.remove(index);
-        self.finish_tab_close(space, index, window, cx);
+        self.finish_tab_close(space, index, stacked, window, cx);
     }
 
     pub(super) fn close_tab_now(
@@ -1461,24 +1463,25 @@ impl Workspace {
             return;
         }
         let leaves = self.spaces[space].tabs[index].leaves();
-        self.remember_close(space, index, &leaves, cx);
+        let stacked = self.remember_close(space, index, &leaves, cx);
         let tab = self.spaces[space].tabs.remove(index);
         for pane in tab.leaves() {
             self.panes.remove(&pane);
         }
-        self.finish_tab_close(space, index, window, cx);
+        self.finish_tab_close(space, index, stacked, window, cx);
     }
 
     fn finish_tab_close(
         &mut self,
         space: usize,
         index: usize,
+        stacked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         tab_panel::after_removal(&mut self.spaces[space], index);
         self.prune_tab_selection(cx);
-        self.announce_close(window, cx);
+        self.announce_close(stacked, window, cx);
         if space == self.current && !self.spaces[space].tabs.is_empty() {
             self.activate(self.spaces[space].active, window, cx);
         } else {
