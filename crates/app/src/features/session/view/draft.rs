@@ -73,6 +73,13 @@ const SENT_EMPTY_READS: u32 = 2;
 fn same(a: &str, b: &str) -> bool {
     a.trim_end() == b.trim_end() || a.split_whitespace().eq(b.split_whitespace())
 }
+/// zanagsu: a `draft-trace:` line on stderr under `GSG_DRAFT_TRACE` (the
+/// e2e read the share's steps off the log).
+fn trace(line: std::fmt::Arguments) {
+    if std::env::var_os("GSG_DRAFT_TRACE").is_some() {
+        eprintln!("draft-trace: {line}");
+    }
+}
 /// A box showing a long paste shows this, not the text it holds.
 const PASTE_TOKEN: &str = "[Pasted text #";
 
@@ -351,6 +358,7 @@ impl SessionView {
                     now = host.draft(pane);
                 }
                 if !takes_push(now.as_deref(), push.known.as_deref()) {
+                    trace(format_args!("push {:?} over {:?}: box wins {now:?}", push.text, push.known));
                     epoch.fetch_add(1, Ordering::SeqCst);
                     if tx.send(Msg::BoxWins(now)).is_err() {
                         return;
@@ -360,6 +368,7 @@ impl SessionView {
                 // Only the difference is typed: the end typed on, or erased.
                 let from = push.known.as_deref().unwrap_or_default();
                 let typed = host.edit_draft(pane, from, &push.text).is_ok();
+                trace(format_args!("push {:?} over {from:?} (box {now:?}): typed {typed}", push.text));
                 epoch.fetch_add(1, Ordering::SeqCst);
                 let text = typed.then_some(push.text);
                 if tx.send(Msg::Pushed(text)).is_err() {
@@ -533,6 +542,9 @@ impl SessionView {
             .filter(|(_, seen, _)| *seen >= epoch)
             .next_back()
         {
+            if draft != self.draft.last_read {
+                trace(format_args!("read {draft:?} known {:?}", self.draft.known));
+            }
             let busy = self.busy();
             self.draft.sent_settles(draft.as_deref(), busy);
             self.draft.last_read = draft.clone();

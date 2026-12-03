@@ -78,7 +78,7 @@ shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" 
 fail() {
     echo "FAIL: $*"; shot fail
     echo "--- screen"; z read "$pane" --visible 2>&1 | tail -n 12 || true
-    tail -n 20 "$tmp/base.log" 2>/dev/null | sed 's/^/base| /'
+    tail -n 40 "$tmp/base.log" 2>/dev/null | sed 's/^/base| /'
     tail -n 15 "$tmp/trace.log" 2>/dev/null | sed 's/^/trace| /'
     KEEP=1; exit 1
 }
@@ -165,7 +165,7 @@ pids="$pids $!"
 wait_for 6 sh -c "ls $XDG_RUNTIME_DIR/wayland-* >/dev/null" || fail "sway did not start"
 WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
 export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
-(cd "$w1" && exec "$repo/target/dist/gentle-shell-gpui" --profile zanagsu) >"$tmp/base.log" 2>&1 &
+(cd "$w1" && GSG_DRAFT_TRACE=1 exec "$repo/target/dist/gentle-shell-gpui" --profile zanagsu) >"$tmp/base.log" 2>&1 &
 base=$!
 wait_for 120 is_title "hot-follow h1 $id_a" || fail "no window titled 'hot-follow h1 $id_a' in 120 s: '$(win)'"
 [ "$(readlink "/proc/$base/exe")" = "$live/hot-app-base" ] || fail "pid $base is not the installed hot base: $(readlink "/proc/$base/exe")"
