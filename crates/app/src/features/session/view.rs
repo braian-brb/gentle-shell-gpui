@@ -2707,8 +2707,27 @@ thread_local! {
     pub(super) static RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// zanagsu: `GSG_PAINT_TRACE=<file>` gets the wall clock (ms since epoch) of
+/// the first frame that draws a conversation, and its item count, once per
+/// process: e2e-latency times opening a big session in the app with it.
+/// Unset, it costs one atomic load per frame.
+fn trace_first_paint(items: usize) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if items == 0 || DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    if let Some(path) = std::env::var_os("GSG_PAINT_TRACE") {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let _ = std::fs::write(path, format!("{ms} items={items}\n"));
+    }
+}
+
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        trace_first_paint(self.transcript.items.len());
         crate::shared::diagnostics::render("SessionView");
         #[cfg(test)]
         RENDERS.with(|renders| renders.set(renders.get() + 1));

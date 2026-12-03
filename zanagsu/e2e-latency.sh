@@ -23,9 +23,18 @@
 #   5. Esc -> turn end  the app's `abort` -> `agent_end`, Claude Code taking
 #                       the Esc (its screen drops `esc to interrupt`).
 #                       Informative.
+#   6. open in the app  the pane becomes a Claude Code pane with those 5000
+#                       records -> the desktop's first frame drawing them
+#                       (GSG_PAINT_TRACE), in a headless sway. Includes the
+#                       desktop noticing the pane and opening its follow tab,
+#                       shown apart; the limit is on the tab's part (bridge
+#                       open + the app reading and drawing the answer).
+#                       Skipped (said so) without GS_BIN / target/dist's app
+#                       or sway.
 #
 # Fails (exit 1) when the p95 of 1 or 2 is over LIMIT_MS (100), when the
-# median of 4 is over OPEN_LIMIT_MS (200), or when an event never comes.
+# median of 4 is over OPEN_LIMIT_MS (200), when 6 is over APP_LIMIT_MS (500),
+# or when an event never comes.
 #
 #   sh zanagsu/e2e-latency.sh            (target/dist/gsg-claude-direct, or
 #                                         the one beside GS_BIN)
@@ -43,6 +52,7 @@ AGENT_STATE=${ZTERM_AGENT_STATE:-$HOME/.local/bin/zterm-agent-state}
 LIMIT_MS=${LIMIT_MS:-100}
 OPEN_LIMIT_MS=${OPEN_LIMIT_MS:-200}
 OPEN_RECORDS=${OPEN_RECORDS:-5000}
+APP_LIMIT_MS=${APP_LIMIT_MS:-500}
 N=${N:-30}
 [ -x "$BR" ] || { echo "FAIL: no bridge at $BR (build target/dist first)"; exit 1; }
 for tool in jq perl "$ZTERM" "$AGENT_STATE"; do
@@ -302,6 +312,7 @@ for r in 1 2 3 4 5; do
     exec 3>&-; kill "$BP" 2>/dev/null; wait "$BP" 2>/dev/null
 done
 z close "$P" >/dev/null 2>&1
+big=$J
 echo "4. open $OPEN_RECORDS records ($(($(wc -c <"$J") / 1024)) KB) -> get_messages: $(stats "$tmp/4.ms")"
 [ "$(p50 "$tmp/4.ms")" -le "$OPEN_LIMIT_MS" ] 2>/dev/null || fail "4: opening $OPEN_RECORDS records took $(p50 "$tmp/4.ms") ms (median) > $OPEN_LIMIT_MS ms"
 
@@ -327,6 +338,53 @@ done
 stop_bridge
 echo "5. Esc -> turn end (informative): $(stats "$tmp/5.ms")"
 [ $missing = 0 ] || fail "5: $missing Esc never ended the turn"
+
+# --- 6. open in the app ----------------------------------------------------
+GS=${GS_BIN:-$dist/gentle-shell-gpui}
+if [ ! -x "$GS" ] || ! command -v sway >/dev/null; then
+    echo "6. open in the app: skipped (no $GS or no sway)"
+else
+    # The desktop of e2e-sync.sh: its own config and data, profile zanagsu on
+    # this zterm session, the bridge beside it (PATH first), no hot base.
+    mkdir -p "$tmp/config/gentle-shell-gpui" "$tmp/data"
+    echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
+    printf '{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "%s" } } } }\n' "$S" \
+        >"$tmp/config/gentle-shell-gpui/app-profiles.json"
+    printf 'output HEADLESS-1 resolution 1400x900\ndefault_border none\n' >"$tmp/sway.conf"
+    WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 &
+    pids="$pids $!"
+    n=0; until ls "$XDG_RUNTIME_DIR"/wayland-* >/dev/null 2>&1; do n=$((n + 1)); [ $n -gt 50 ] && break; sleep 0.1; done
+    wl=$(ls "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -v lock | head -n1)
+    if [ -z "$wl" ]; then
+        fail "6: headless sway did not start"
+    else
+        (cd "$tmp/w" && WAYLAND_DISPLAY=$(basename "$wl") XDG_CONFIG_HOME="$tmp/config" \
+            GENTLE_SHELL_GPUI_DATA_DIR="$tmp/data" GSG_HOT=0 GSG_PAINT_TRACE="$tmp/paint" GSG_FOLLOW_TRACE="$tmp/app-bridge.log" \
+            PATH="$(dirname "$BR"):$PATH" exec "$GS") >"$tmp/gs.log" 2>&1 &
+        pids="$pids $!"
+        sleep 5
+        new_pane app
+        cp "$big" "$J"
+        t=$(now); cmd STATE done "$J"
+        n=0; until [ -s "$tmp/paint" ]; do n=$((n + 1)); [ $n -gt 300 ] && break; sleep 0.02; done
+        if [ -s "$tmp/paint" ]; then
+            read -r at items <"$tmp/paint"
+            ms=$((at - t))
+            # The bridge's first event comes once it read the transcript
+            # (phase 4's time after its start): what is before it is the
+            # desktop noticing the pane and starting the tab's bridge.
+            first=$(awk '{ print $1; exit }' "$tmp/app-bridge.log" 2>/dev/null)
+            first=${first:-$t}
+            app=$((at - first + $(p50 "$tmp/4.ms")))
+            echo "6. open in the app ($items): first frame drawing it $ms ms after the pane's state:"
+            echo "   $((first - t - $(p50 "$tmp/4.ms"))) ms the desktop noticing the pane and starting its bridge (zterm link),"
+            echo "   $app ms the tab opening: bridge open (phase 4 p50) + its answer read, loaded and drawn"
+            [ "$app" -le "$APP_LIMIT_MS" ] || fail "6: the app drew the opened session $app ms after its bridge started (> $APP_LIMIT_MS ms)"
+        else
+            fail "6: the app never drew the pane's conversation (6 s)"
+        fi
+    fi
+fi
 
 [ -z "$red" ] || { KEEP=1; exit 1; }
 echo "ok: latency"
