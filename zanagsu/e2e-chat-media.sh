@@ -132,6 +132,11 @@ while true; do
       *) piece=${chunk%%[$'\r\n']*}; chunk=${chunk#"$piece"}
          case "$piece" in
            *.png|*.jpg|*.jpeg) imgs=$((imgs+1)); box="$box[Image #$imgs] "; echo "ATTACH: $piece" >>"$TMP/pane.log" ;;
+           # Under load the bridge's 3 s wait for the chip can run out before
+           # this loop drew it (it reads by 0.15 s gaps), and the prompt's text
+           # lands in the same read: the path ends at its extension.
+           /*.png?*) chunk=${piece#*.png}$chunk; piece=${piece%"${piece#*.png}"}
+              imgs=$((imgs+1)); box="$box[Image #$imgs] "; echo "ATTACH: $piece" >>"$TMP/pane.log" ;;
            *) text="$text$piece" ;;
          esac; draw ;;
     esac
