@@ -22,7 +22,8 @@ GS=$(realpath "${GS_BIN:-$here/target/dist/gentle-shell-gpui}")
 BRIDGE=$(realpath "${BRIDGE_BIN:-$(dirname "$GS")/gsg-claude-direct}")
 ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gs-chat.XXXXXX")
-S=e2e
+# Its own session name: another e2e-chat-media may run at the same time.
+S=e2e-media-$$
 
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK \
     ZTERM_SESSION ZTERM_PANE ZTERM_AGENT_ID ZTERM_AGENT_PID
@@ -81,7 +82,7 @@ while true; do
     rec "$(u 'mostrame las tarjetas')"
     echo; echo "● TEXTO-EN-VIVO-ANTES-DEL-REGISTRO: el pane lo dibuja y el chat lo muestra ya."; echo
     echo "✻ Pensando… (3s · esc to interrupt)"; echo; draw
-    sleep 9
+    sleep 3
     rec "$(a m1 '[{"type":"text","text":"TEXTO-EN-VIVO-ANTES-DEL-REGISTRO: el pane lo dibuja y el chat lo muestra ya."}]')"
     state done; echo "(registro escrito)"; draw
   fi
@@ -89,7 +90,7 @@ while true; do
     rm -f "$TMP/go-tools"; state working
     rec "$(u 'ahora las herramientas')"
     n=0
-    tool() { n=$((n+1)); id="toolu_$n"; rec "$(a "mt$n" "[{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"$1\",\"input\":$2}]")"; rec "$(r "$id" "$3")"; sleep 0.8; }
+    tool() { n=$((n+1)); id="toolu_$n"; rec "$(a "mt$n" "[{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"$1\",\"input\":$2}]")"; rec "$(r "$id" "$3")"; sleep 0.2; }
     tool Bash '{"command":"ls -la /tmp","description":"List tmp"}' '"total 0\ndrwxrwxrwt 1 root root 0 x ."'
     tool Read '{"file_path":"/etc/hostname"}' '"     1\tzanagsu-box"'
     tool Edit '{"file_path":"/tmp/a.rs","old_string":"let a = 1;","new_string":"let a = 2;"}' '"The file /tmp/a.rs has been updated."'
@@ -160,7 +161,7 @@ fail() {
     tail -n 20 "$tmp/gs.log" 2>/dev/null | sed 's/^/gs| /'
     KEEP=1; exit 1
 }
-key() { wtype -s 300 "$@"; sleep 0.4; }
+key() { wtype -s 300 "$@"; sleep 0.4; } # 3 keys only; the png attach needs this pace
 # Wait up to $1 s for the command to succeed.
 wait_for() { n=0; lim=$(($1 * 10)); shift; until "$@" >/dev/null 2>&1; do n=$((n + 1)); [ $n -gt $lim ] && return 1; sleep 0.1; done; }
 pane_log_has() { grep -q -- "$1" "$tmp/pane.log" 2>/dev/null; }
@@ -188,26 +189,28 @@ z send "$pane" "claude" >/dev/null 2>&1 || z send "$pane" "claude
 z keys "$pane" Enter >/dev/null 2>&1 || true
 wait_for 10 z ls || true
 wait_for 20 sh -c "$ZTERM ls --session $S | jq -e 'select(.transcript != null)' >/dev/null" || fail "zterm lists no transcript for the pane"
-sleep 5
-shot 1-chat
 wait_for 10 pgrep -f "gsg-claude-direct.*--host-session $S --follow-pane $pane" || fail "no follow bridge for pane $pane"
+sleep 1
+shot 1-chat
 
 echo "== 1. live text before its record"
 touch "$tmp/go-live"
-sleep 4
+wait_for 8 grep -q "mostrame las tarjetas" "$T" || fail "the stand-in never started the live turn"
+sleep 1
 shot 2-live-before-record
 [ -z "${DEBUG:-}" ] || { { z read "$pane" --visible; echo ---; z read "$pane"; } | cat -A | grep -v '^\$$' | tail -8; pgrep -af "follow-pane" | cut -c1-200; }
 grep -q "e2e-sess" "$T" && ! grep -q "TEXTO-EN-VIVO" "$T" || fail "the record was written already: the live shot proves nothing"
-sleep 8
+wait_for 5 grep -q TEXTO-EN-VIVO "$T" || fail "the stand-in never wrote the live text's record"
+sleep 1.5
 shot 3-live-after-record
 [ -z "${DEBUG:-}" ] || { z read "$pane" --lines 40 | cat -A | grep -v '^\$$' | tail -8; }
 
 echo "== 2. tool cards"
 touch "$tmp/go-tools"
-sleep 7
+sleep 1
 shot 4a-tools-running
 wait_for 20 sh -c "grep -q TARJETAS-LISTAS $T" || fail "stand-in did not write the tool records"
-sleep 3
+sleep 1.5
 shot 4-tools
 click() { swaymsg seat - cursor set "$1" "$2" >/dev/null; sleep 0.3; swaymsg seat - cursor press button1 >/dev/null; sleep 0.1; swaymsg seat - cursor release button1 >/dev/null; sleep 1; }
 grep -c '"tool_use"' "$T" | sed 's/^/   tool_use records: /'
@@ -215,7 +218,9 @@ grep -c '"tool_use"' "$T" | sed 's/^/   tool_use records: /'
 echo "== 3. video and pdf chips from paths in messages"
 touch "$tmp/go-media"
 wait_for 20 sh -c "grep -q MEDIA-LISTO $T" || fail "stand-in did not write the media records"
-sleep 4
+thumbs() { [ "$(find "$tmp/cache" -name '*.png' | wc -l)" -ge 3 ]; }
+wait_for 5 thumbs || true
+sleep 1
 shot 4b-media-chips
 find "$tmp/cache" -name '*.png' | wc -l | sed 's/^/   thumbnails made: /'
 [ "$(find "$tmp/cache" -name '*.png' | wc -l)" -ge 3 ] || fail "thumbnails were not made for the mp4/pdf paths"
@@ -235,13 +240,13 @@ echo "== 4. media from the composer"
 sleep 0.5
 wl-copy -t image/png <"$tmp/w1/pic.png"; sleep 0.5
 key -M ctrl v -m ctrl
-sleep 1.5; shot 5-png-chip
+wait_for 6 pane_log_has "ATTACH: .*png" || true; sleep 0.5; shot 5-png-chip
 # Not covered: mp4 / pdf chips. They attach by drop or drag from the Files
 # sidebar (a drag, not covered: vptr only clicks), so only the png path is driven.
 wtype -s 300 "mirá esto"; sleep 0.5
 key -k Return
 wait_for 10 pane_log_has "SUBMIT" || fail "nothing was submitted to the pane"
-sleep 3; shot 7-sent
+sleep 1; shot 7-sent
 echo "--- pane.log"; cat "$tmp/pane.log"
 pane_log_has "ATTACH: .*png" || fail "the png did not reach the pane as an image path"
 pane_log_has "SUBMIT: \[Image #1\]" || fail "the pane's box has no [Image #1]"

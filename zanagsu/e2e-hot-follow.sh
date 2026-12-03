@@ -23,6 +23,11 @@
 #
 # USES THE REAL CLAUDE ACCOUNT (haiku): three short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
+#   HOT_FOLLOW_GROUP=a  only 1, 1b, 2, 3 (no turns)
+#   HOT_FOLLOW_GROUP=b  only 1, 4, 5 (real turns, no reload)
+#   HOT_A=… HOT_B=…     builds made ahead (hot-app.sh prebuild DIR: DIR/A,
+#       DIR/B, each waited for by its .ready). Without them A builds first
+#       and B in the background while the steps with A run.
 # Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 on PASS.
 set -eu
 
@@ -103,22 +108,45 @@ lines() { wc -l <"$tmp/trace.log" 2>/dev/null || echo 0; }
 
 repo=$tmp/repo
 live=$repo/target/hot-daily/live
-dev=$here/target/hot/hot
+group=${HOT_FOLLOW_GROUP:-ab}
+# One build serves every mark: the app reads its title from
+# GENTLE_HOT_MARK_FILE at mount.
+mark=$tmp/mark
+export GENTLE_HOT_MARK_FILE="$mark"
+if [ -z "${HOT_A:-}" ]; then
+    HOT_A=$tmp/pre/A HOT_B=$tmp/pre/B
+    mkdir -p "$HOT_A" "$HOT_B"
+    (
+        built() { if HOT_COPY_TO=$1 && export HOT_COPY_TO && shift && "$@"; then touch "$HOT_COPY_TO/.ready"; else touch "$HOT_COPY_TO/.failed"; exit 1; fi; }
+        built "$HOT_A" sh "$here/zanagsu/hot-app.sh"
+        case $group in *a*) built "$HOT_B" sh "$here/zanagsu/hot-app.sh" app ;; esac
+    ) >"$tmp/prebuild.log" 2>&1 &
+    pids="$pids $!"
+fi
+ready() {
+    n=0
+    until [ -f "$1/.ready" ]; do
+        [ -f "$1/.failed" ] && { tail -n 30 "$tmp/prebuild.log" 2>/dev/null; fail "the build $1 failed"; }
+        n=$((n + 1)); [ $n -gt 9000 ] && fail "the build $1 was not ready in 900 s"
+        sleep 0.1
+    done
+}
 install_app() {
     rm -rf "$live.next"
     cp -a "$live" "$live.next"
-    cp "$dev/libgentle_shell_gpui.so" "$live.next/.app.new"
+    cp "$1/libgentle_shell_gpui.so" "$live.next/.app.new"
     mv -f "$live.next/.app.new" "$live.next/libgentle_shell_gpui.so"
     mv --exchange -T "$live.next" "$live"
     rm -rf "$live.next"
 }
 
-echo "== build (dev dir target/hot, mark: hot-follow h1)"
-GENTLE_HOT_MARK="hot-follow h1" sh "$here/zanagsu/hot-app.sh" || fail "build"
+echo "== build A ($HOT_A, mark: hot-follow h1)"
+ready "$HOT_A"
+echo "hot-follow h1" >"$mark"
 mkdir -p "$repo/zanagsu" "$repo/target/dist" "$live"
 cp "$here/zanagsu/hot-app.sh" "$repo/zanagsu/"
 cp "$GS" "$repo/target/dist/gentle-shell-gpui"
-for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do cp "$dev/$f" "$live/$f"; done
+for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do cp "$HOT_A/$f" "$live/$f"; done
 
 echo "== up"
 "$ZTERM" --server --session "$S" --cwd "$w1" 2>>"$tmp/zterm.log" &
@@ -150,6 +178,12 @@ wtype -s 300 "hola hot"
 box_settles "hola hot" "1 typed"
 shot 1-typed
 
+case $group in *a*) ;; *)
+    n_bs=8; bs
+    box_settles "" "1 erased"
+    ;;
+esac
+case $group in *a*)
 echo "== 1b. a zterm shell attached in a desktop tab that is not the shown one (#77)"
 shell=$(z tab new --cwd "$w1" | jq -r .pane)
 attaches() { pgrep -f "pane-attach $shell --session $S( |\$)" | wc -l; }
@@ -160,9 +194,10 @@ wait_for 6 one_attach || fail "1b: Alt+2 left $(attaches) pane-attach for the sh
 wtype -s 300 -M alt 1 -m alt; sleep 1
 wait_for 4 is_box "hola hot" || fail "1b: back on the chat, the box holds '$(box)'"
 
-echo "== 2. hot reload (mark: hot-follow h2)"
-GENTLE_HOT_MARK="hot-follow h2" sh "$here/zanagsu/hot-app.sh" app || fail "rebuild h2"
-install_app
+echo "== 2. hot reload (build B $HOT_B, mark: hot-follow h2)"
+ready "$HOT_B"
+echo "hot-follow h2" >"$mark"
+install_app "$HOT_B"
 wait_for 120 is_title "hot-follow h2" || fail "the title did not change to h2: '$(win)'"
 grep -q 'hot-app-base: reloaded build 2 in the same window' "$tmp/base.log" || fail "no 'reloaded build 2' line"
 kill -0 "$base" || fail "the base died in the reload"
@@ -200,6 +235,12 @@ two_rows || fail "3: the two rows did not stay: $(z read "$pane" --visible | gre
 shot 3-multiline
 n_bs=19; bs
 box_settles "" "3 multiline erased"
+;; esac
+if [ "$group" = a ]; then
+    ! grep -n "panicked" "$tmp/base.log" || fail "panic in the log"
+    echo "OK: hot follow group a (followed, reload kept draft and mirror with the new bridge, multiline)"
+    exit 0
+fi
 
 echo "== 4. a prompt sent mid-turn from the composer"
 start=$(( $(lines) + 1 ))

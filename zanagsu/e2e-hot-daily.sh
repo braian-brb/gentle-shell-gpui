@@ -12,6 +12,10 @@
 # descendants and killed by pid (never pkill: other e2e may run beside).
 #
 #   sh zanagsu/e2e-hot-daily.sh      KEEP=1 keeps the tmp dir
+#   HOT_A=… HOT_B=… HOT_SALT=… sh zanagsu/e2e-hot-daily.sh
+#       builds made ahead (hot-app.sh prebuild DIR: DIR/A, DIR/B, DIR/salt;
+#       each waited for by its .ready). Without them the e2e runs the same
+#       prebuild in its tmp dir, in the background while the steps with A run.
 #
 # Needs target/dist/gentle-shell-gpui built from this tree. Run outside
 # Claude Code's sandbox (sway wants /dev/dri). Exits 0 on PASS.
@@ -34,7 +38,25 @@ fail() {
 export HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib
 repo=$tmp/repo
 live=$repo/target/hot-daily/live
-dev=$here/target/hot/hot
+# Two app builds (A launches, B is the reload) and a salted base (the
+# relaunch). One build serves every mark: the app reads its title from
+# GENTLE_HOT_MARK_FILE at mount; the reload is confirmed by the title and
+# the base's "reloaded build N" line.
+if [ -z "${HOT_A:-}" ]; then
+    sh "$here/zanagsu/hot-app.sh" prebuild "$tmp/pre" >"$tmp/prebuild.log" 2>&1 &
+    pids="$pids $!"
+    HOT_A=$tmp/pre/A HOT_B=$tmp/pre/B HOT_SALT=$tmp/pre/salt
+fi
+mark=$tmp/mark
+export GENTLE_HOT_MARK_FILE="$mark"
+ready() {
+    n=0
+    until [ -f "$1/.ready" ]; do
+        [ -f "$1/.failed" ] && { tail -n 30 "$tmp/prebuild.log" 2>/dev/null; fail "the build $1 failed"; }
+        n=$((n + 1)); [ $n -gt 9000 ] && fail "the build $1 was not ready in 900 s"
+        sleep 0.1
+    done
+}
 # The app goes into the copy as update.sh's install does (hot-app.sh
 # install): a copy of live beside it, swapped in with one exchange, and the
 # old folder deleted. The running base's /proc/self/exe then points into the
@@ -42,21 +64,22 @@ dev=$here/target/hot/hot
 install_app() {
     rm -rf "$live.next"
     cp -a "$live" "$live.next"
-    cp "$dev/libgentle_shell_gpui.so" "$live.next/.app.new"
+    cp "$1/libgentle_shell_gpui.so" "$live.next/.app.new"
     mv -f "$live.next/.app.new" "$live.next/libgentle_shell_gpui.so"
     mv --exchange -T "$live.next" "$live"
     rm -rf "$live.next"
 }
 
-echo "== build (dev dir target/hot, mark: hot-daily d1)"
-GENTLE_HOT_MARK="hot-daily d1" sh "$here/zanagsu/hot-app.sh" || fail "build"
+echo "== build A ($HOT_A, mark: hot-daily d1)"
+ready "$HOT_A"
+echo "hot-daily d1" >"$mark"
 # The tree's own launcher (gate.sh's GS_BIN: target/gate in the main checkout).
 gs=${GS_BIN:-$here/target/dist/gentle-shell-gpui}
 [ -x "$gs" ] || fail "no $gs"
 mkdir -p "$repo/zanagsu" "$repo/target/dist" "$live"
 cp "$here/zanagsu/hot-app.sh" "$repo/zanagsu/"
 cp "$gs" "$repo/target/dist/gentle-shell-gpui"
-for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do cp "$dev/$f" "$live/$f"; done
+for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do cp "$HOT_A/$f" "$live/$f"; done
 real_daily_before=$(ls -l --time-style=+%s.%N "$here/target/hot-daily/live" 2>/dev/null | md5sum)
 
 # DBUS too: the base's notify-send (failed reloads, a pending relaunch)
@@ -162,25 +185,26 @@ jq -e . "$tmp/current-profile.json" >/dev/null || fail "--profile X workspace cu
 "$dist" --profile=zanagsu workspace current --json | jq -e . >/dev/null || fail "--profile=X workspace current printed no JSON"
 echo "PASS: --profile zanagsu workspace current --json -> $(head -c 120 "$tmp/current-profile.json")"
 
-for i in 2 3; do
-    echo "== reload (mark: hot-daily d$i)"
-    GENTLE_HOT_MARK="hot-daily d$i" sh "$here/zanagsu/hot-app.sh" app || fail "rebuild d$i"
-    install_app
-    n=0
-    until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily d$i" ]; do
-        n=$((n + 1)); [ $n -gt 1200 ] && fail "the title did not change to d$i: $(win)"
-        sleep 0.1
-    done
-    sleep 1
-    requests "reload$i"
+echo "== reload with build B ($HOT_B, mark: hot-daily d2)"
+ready "$HOT_B"
+echo "hot-daily d2" >"$mark"
+install_app "$HOT_B"
+n=0
+until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily d2" ]; do
+    n=$((n + 1)); [ $n -gt 1200 ] && fail "the title did not change to d2: $(win)"
+    sleep 0.1
 done
-echo "== relaunch for a new base (HOT_BASE_SALT, mark: hot-daily salt)"
-launch_tabs=$(grep -o "launch-url" "$tmp/tabs-reload3.json" | wc -l)
-HOT_BASE_SALT="e2e-$$" GENTLE_HOT_MARK="hot-daily salt" sh "$here/zanagsu/hot-app.sh" || fail "rebuild with salt"
+grep -q 'hot-app-base: reloaded build 2 in the same window' "$tmp/base.log" || fail "no 'reloaded build 2' line"
+sleep 1
+requests reload2
+echo "== relaunch for a new base ($HOT_SALT, HOT_BASE_SALT, mark: hot-daily salt)"
+launch_tabs=$(grep -o "launch-url" "$tmp/tabs-reload2.json" | wc -l)
+ready "$HOT_SALT"
+echo "hot-daily salt" >"$mark"
 busy=$(pid_of "sleep 615")
 [ -n "$busy" ] || fail "the terminal's foreground command (sleep 615) is not running: $(descendants "$base" | xargs -r ps -o pid,pgid,tpgid,args -p)"
 for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do
-    cp "$dev/$f" "$live/.$f.new"
+    cp "$HOT_SALT/$f" "$live/.$f.new"
     mv -f "$live/.$f.new" "$live/$f"
 done
 # #35: the exec would end the terminal's command: the base waits and says so.
@@ -191,8 +215,8 @@ until grep -q 'relaunch pending (new base) until nothing runs here.*a terminal r
 done
 sleep 3
 kill -0 "$busy" || fail "the relaunch cut the terminal's command (pid $busy) instead of waiting"
-[ "$(win | jq -r '.[0].name // empty')" = "hot-daily d3" ] || fail "the window changed while a terminal ran a command: $(win)"
-echo "PASS: relaunch pending while a terminal runs sleep 615 (pid $busy alive, window still d3)"
+[ "$(win | jq -r '.[0].name // empty')" = "hot-daily d2" ] || fail "the window changed while a terminal ran a command: $(win)"
+echo "PASS: relaunch pending while a terminal runs sleep 615 (pid $busy alive, window still d2)"
 kill "$busy"
 n=0
 until [ "$(win | jq -r '.[0].name // empty')" = "hot-daily salt" ]; do
