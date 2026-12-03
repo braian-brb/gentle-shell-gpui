@@ -131,6 +131,9 @@ pub struct Follow {
     stopping: Option<(Instant, u8)>,
     /// zanagsu: the turn's `turn_duration`, for its `agent_settled`.
     turn_took: Option<u64>,
+    /// zanagsu: the turn in course has had a record of its own (its prompt,
+    /// an answer): a turn's end read before that is the last turn's, late.
+    turn_seen: bool,
     /// zanagsu: the model changed during the turn: its replies still name the
     /// old one and must not move the chip back.
     switched: bool,
@@ -211,6 +214,7 @@ impl Follow {
             pending_model: None,
             stopping: None,
             turn_took: None,
+            turn_seen: false,
             switched: false,
             queued: Vec::new(),
             ask: None,
@@ -364,7 +368,6 @@ impl Follow {
         let working = matches!(info.state.as_deref(), Some("working" | "ask"));
         self.follow_transcript(info.transcript, info.session_id, out)?;
         if working && !self.busy {
-            self.busy = true;
             // zanagsu: what the pane shows now is the history the app just
             // loaded (`get_messages`), not a live item: without this the
             // first `live` drew its last item a second time. Only an answer
@@ -379,7 +382,8 @@ impl Follow {
                     self.settled_head = item.map(|(head, _)| head);
                 }
             }
-            self.emit(&[json!({"type": "agent_start"})], out)?;
+            // A turn in course has its records already.
+            self.start_turn(true, out)?;
         }
         self.tail(out)
     }
@@ -745,9 +749,8 @@ impl Follow {
         if self.busy {
             return self.respond(out, id, "prompt", json!({"disposition": "queued"}), true);
         }
-        self.busy = true;
         self.respond(out, id, "prompt", json!({"disposition": "started"}), true)?;
-        self.emit(&[json!({"type": "agent_start"})], out)
+        self.start_turn(false, out)
     }
 
     /// zanagsu: a message written while the pane waits on an ask (a question
@@ -923,9 +926,8 @@ impl Follow {
                     self.close_turn(out, false)?;
                 }
                 if !self.busy {
-                    self.busy = true;
                     self.settle();
-                    self.emit(&[json!({"type": "agent_start"})], out)?;
+                    self.start_turn(false, out)?;
                 }
             }
             Some("ask") => {
@@ -1145,8 +1147,17 @@ impl Follow {
         // zanagsu: a prompt typed in the pane opens a turn even when the
         // pane's state never left `working` (it lags after an interrupt).
         if !self.busy && is_typed_prompt(record) {
-            self.busy = true;
-            self.emit(&[json!({"type": "agent_start"})], out)?;
+            self.start_turn(true, out)?;
+        }
+        // What opens a turn in the transcript is a `user` record of the
+        // session (a prompt, a notification, a `!cmd`); the last turn's late
+        // answer or tool results are not this turn's.
+        if record["type"] == "user"
+            && record["isSidechain"] != true
+            && record["isMeta"] != true
+            && !is_tool_result(record)
+        {
+            self.turn_seen = true;
         }
         // A prompt waiting behind the turn is not the chat: it is the app's
         // `N queued` label until Claude Code sends it for real.
@@ -1161,6 +1172,12 @@ impl Follow {
                 Some("turn_duration" | "stop_hook_summary")
             )
         {
+            // zanagsu: the last turn's end, read after this one opened (a
+            // prompt sent while it waited for its record): it ended the new
+            // turn at once and gave it the old duration.
+            if self.busy && !self.turn_seen {
+                return Ok(());
+            }
             if let Some(took) = record["durationMs"].as_u64() {
                 self.turn_took = Some(took);
             }
@@ -1538,6 +1555,14 @@ impl Follow {
             "widgetLines": [record.to_string()],
         });
         self.write(out, &request)
+    }
+
+    /// zanagsu: a turn opens (the app's `agent_start`); `seen` when the
+    /// record that opens it is already read (a prompt typed in the pane).
+    fn start_turn(&mut self, seen: bool, out: &mut impl Write) -> Result<()> {
+        self.busy = true;
+        self.turn_seen = seen;
+        self.emit(&[json!({"type": "agent_start"})], out)
     }
 
     /// The turn is over: the open message closes and the tab goes quiet.
