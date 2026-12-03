@@ -72,6 +72,7 @@ cleanup() {
     if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
+trap 'echo "GOT TERM $(date +%T.%N)"; ps -eo pid,ppid,pgid,etimes,args --sort=-start_time | head -70 | cut -c1-220; exit 143' TERM
 z() { "$ZTERM" "$@" --session "$S"; }
 shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
 fail() {
