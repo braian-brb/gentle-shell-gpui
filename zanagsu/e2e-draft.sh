@@ -158,6 +158,21 @@ wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane 
 sleep 3
 is_box "" || fail "the box is not empty at the start: '$(box)'"
 shot 0-up
+# Groups b and c start typing on a desktop that just came up: under load (the
+# gate's lanes) its first keys went nowhere (c: 'desde zterm' never left the
+# box, no draft-trace at all; a: case 1 typed into nothing). A probe char
+# first, until the box shows it, so their first case starts on a composer that
+# already pushes. Not for a: case 0 reopens the desktop and checks exactly that
+# the first keys arrive.
+starts_x() { case "$(box)" in x*) return 0 ;; esac; return 1; }
+if [ "$G" = b ] || [ "$G" = c ]; then
+    i=0
+    until wtype -s 300 x && wait_for 4 starts_x; do
+        i=$((i + 1)); [ $i -ge 6 ] && fail "warm-up: 6 probe chars never reached the box"
+    done
+    n_bs=8; bs
+    box_settles "" "warm-up erased"
+fi
 
 # The most image blocks one user message of the pane's session carries.
 proj="$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"

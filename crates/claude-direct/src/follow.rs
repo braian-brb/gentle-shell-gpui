@@ -3211,7 +3211,46 @@ fn in_last_answer(messages: &[Value], text: &str, steers: &[String]) -> bool {
         .any(|block| same_answer(text, block["text"].as_str().unwrap_or_default()))
 }
 
+/// zanagsu: binpatch `scrollbar` (Claude Code 2.1.336) draws a bar in the
+/// pane's last column beside the transcript (`│` track, `█` thumb, `━` a
+/// prompt's or an answer's mark). Read as text, the answer's live row was
+/// `OK-28 <pad> █`, never the record's `OK-28`: the same answer ended twice
+/// (e2e-live #28). The bar's rows are the widest ones ending in one of those
+/// glyphs after a space; with at least 4 of them that column goes.
+fn without_scrollbar(screen: &str) -> std::borrow::Cow<'_, str> {
+    const BAR: [char; 3] = ['│', '█', '━'];
+    let width = screen
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    let on_bar = |line: &str| {
+        let mut tail = line.chars().rev();
+        line.chars().count() == width
+            && tail.next().is_some_and(|glyph| BAR.contains(&glyph))
+            && tail.next() == Some(' ')
+    };
+    if width < 3 || screen.lines().filter(|line| on_bar(line)).count() < 4 {
+        return std::borrow::Cow::Borrowed(screen);
+    }
+    std::borrow::Cow::Owned(
+        screen
+            .lines()
+            .map(|line| {
+                if on_bar(line) {
+                    let cut = line.char_indices().last().map_or(0, |(at, _)| at);
+                    line[..cut].trim_end()
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 fn live_item(screen: &str) -> Option<(String, String)> {
+    let screen = without_scrollbar(screen);
     let lines: Vec<&str> = screen.lines().collect();
     let spinner = |line: &str| {
         let line = line.trim_start();
@@ -3484,6 +3523,27 @@ mod tests {
             joined,
             "Pasos para empezar con el proyecto y dejarlo andando en la máquina local en esta computadora:\n\n- instalar las dependencias\n- correr los tests con cuidado de no olvidar nada\n\n```sh\ncargo build\ncargo test\n```\n\nListo.  \nSegunda línea.",
         );
+    }
+
+    #[test]
+    fn the_scrollbar_column_is_no_text() {
+        let pad = |text: &str, bar: char| format!("{text:<40}{bar}");
+        let rows = [
+            pad("  L28-24: El faro", '█'),
+            pad("  noche.", '━'),
+            pad("  L28-25: Al final", '█'),
+            pad("", '█'),
+            pad("● OK-28", '█'),
+            String::new(),
+            "─ ✿ waiting for input ───".to_string(),
+            "› ".to_string(),
+        ];
+        let read = without_scrollbar(&rows.join("\n")).into_owned();
+        assert!(read.lines().any(|line| line == "● OK-28"), "{read}");
+        assert!(!read.contains('█') && !read.contains('━'), "{read}");
+        // A box border or a lone glyph at a row's end stays.
+        let card = "╭───╮\n│ a │\n╰───╯";
+        assert_eq!(without_scrollbar(card), card);
     }
 
     #[test]
