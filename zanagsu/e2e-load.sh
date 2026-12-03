@@ -214,13 +214,15 @@ window() {
     snap >"$tmp/s1"; t1=$(now)
     group "$tmp/s1" >"$tmp/g1"
     # CPU %: per group, the utime+stime the processes alive at both ends used;
-    # "reaped" is the desktop's cutime+cstime (children that ended).
+    # "reaped" is the desktop's cutime+cstime (children that ended); a
+    # bridge counts its own and its reaped children's (each `zterm read`).
     awk -v hz="$hz" -v ms=$((t1 - t0)) '
         FILENAME == ARGV[1] { c0[$1] = $4; r0[$1] = $5; next }
         FILENAME == ARGV[2] { g[$1] = $2; next }
         ($1 in g) { k = g[$1]; rss[k] += $6; n[k]++
             if ($1 in c0) cpu[k] += $4 - c0[$1]
-            if (k == "desk" && ($1 in r0)) reap += $5 - r0[$1] }
+            if (k == "desk" && ($1 in r0)) reap += $5 - r0[$1]
+            if (k == "bridges" && ($1 in r0)) cpu[k] += $5 - r0[$1] }
         END {
             f = 100000 / hz / ms
             printf "%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\n",
