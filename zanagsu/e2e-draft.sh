@@ -305,8 +305,11 @@ n_bs=20; bs
 box_settles "" "13 erased"
 
 echo "== 14. a draft of 4 lines shows as its lines"
-nl() { wtype -M shift -k Return -m shift; }
-wtype -s 100 "linea uno"; nl; wtype -s 100 "linea dos"; nl; wtype -s 100 "linea tres"; nl; wtype -s 100 "linea cuatro"
+# Pasted into the composer: wtype's Shift+Return reaches the headless window
+# as a plain key (no newline in the composer), and what is under test is the
+# push of a draft with line breaks, not the composer's key.
+printf 'linea uno\nlinea dos\nlinea tres\nlinea cuatro' | wl-copy; sleep 0.5
+wtype -s 300 -M ctrl v -m ctrl
 box_settles "linea uno linea dos linea tres linea cuatro" "14 four lines"
 z read "$pane" --visible | grep -q 'Pasted text' && fail "14: the box folded the draft into a paste token"
 wtype -s 100 " y mas"
@@ -355,4 +358,4 @@ else
     wait_for 60 turn_over || true
 fi
 
-echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt)"
+echo "OK: composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt, a long paste in the box kept, a stopped prompt back in the composer)"
