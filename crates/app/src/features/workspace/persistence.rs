@@ -76,7 +76,23 @@ impl Workspace {
         if pane.follow {
             return None;
         }
+        // #77: a terminal attached to a host pane goes with it; one whose
+        // pane is gone is not saved.
+        let zterm = self
+            .zterm_link
+            .terminals
+            .iter()
+            .find(|(_, shown)| **shown == id)
+            .map(|(host, _)| *host);
+        if let Some(host) = zterm
+            && self.zterm_link.listed()
+            && !self.zterm_link.rows().iter().any(|row| row.id == host)
+        {
+            return None;
+        }
+        let zterm = zterm.and_then(|host| Some((self.zterm_link.session()?.to_string(), host)));
         Some(SavedPane {
+            zterm,
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),
             path: pane.path.clone(),
@@ -246,6 +262,7 @@ mod tests {
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
             keep: None,
+            zterm: None,
             kind,
             cwd: PathBuf::from(folder),
             path: None,

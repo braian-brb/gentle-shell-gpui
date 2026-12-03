@@ -40,6 +40,10 @@ pub struct SavedPane {
     /// zanagsu: a terminal.s key, so a hot reload takes the live one back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<String>,
+    /// zanagsu (#77): the zterm session and pane a terminal was attached to:
+    /// the next start of the app attaches it again instead of a plain shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zterm: Option<(String, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -726,8 +726,25 @@ impl Workspace {
             PaneKind::Terminal => {
                 PaneFactories::get(cx).terminal.as_ref()?;
                 let cwd = opened_in(cx, window);
+                // zanagsu (#77): attached to a host pane: attached again (a
+                // terminal a hot reload parked is taken back as it was).
+                let attach = saved
+                    .zterm
+                    .as_ref()
+                    .filter(|(session, _)| self.zterm_link.session() == Some(session.as_str()))
+                    .and_then(|(_, host)| Some((*host, self.zterm_link.attach_command(*host)?)));
+                if let Some((_, argv)) = &attach {
+                    crate::features::zterm_link::set_next_program(argv.clone());
+                }
                 gentle_keep::term::set_next_key(saved.keep.clone());
-                self.new_factory_pane_at(PaneKind::Terminal, cwd, &root, window, cx)?
+                let id = self.new_factory_pane_at(PaneKind::Terminal, cwd, &root, window, cx)?;
+                if let Some((host, _)) = attach {
+                    self.zterm_link.terminals.insert(host, id);
+                    if let Some(key) = saved.keep.clone() {
+                        self.zterm_link.terminal_keys.insert(host, key);
+                    }
+                }
+                id
             }
             PaneKind::File => {
                 let path = saved.path.clone().filter(|p| p.is_file())?;
@@ -1639,6 +1656,7 @@ mod tests {
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     keep: None,
+                    zterm: None,
                     kind: PaneKind::Terminal,
                     cwd: root.clone(),
                     path: None,
@@ -1821,6 +1839,7 @@ mod tests {
         std::fs::write(&conversation, "").unwrap();
         let saved = SavedPane {
             keep: None,
+            zterm: None,
             kind: PaneKind::Agent,
             cwd: root.join("shop.worktrees").join("restore-me"),
             path: None,

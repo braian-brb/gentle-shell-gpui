@@ -297,6 +297,7 @@ mod tests {
         let saved = |kind, cwd, path| SavedTab {
             layout: PaneTree::Leaf(SavedPane {
                 keep: None,
+                zterm: None,
                 kind,
                 cwd,
                 path,
