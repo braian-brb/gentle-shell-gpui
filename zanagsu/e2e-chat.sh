@@ -600,9 +600,39 @@ T
     out_expect 'map(select(.type == "agent_end")) | length == 1' "the turn stayed open while the subagent's clock ticked"
 }
 
+# Captura 15:34 del 03/12: the answer shows live as the screen draws it
+# (inline code without backticks, wrapped), then its record comes with the
+# backticks. The chat ends with the record's text as written, once: never
+# `6666 s` nor text eaten before an inline code (`y fae ) y faltan 6:`). The
+# app's Markdown drew those by appending past the old length
+# (an_answer_that_changed_its_start_is_drawn_whole in view_tests.rs).
+case_md_numbers_and_code() {
+    t1='MD92 live pasó (66 s).'
+    t2='MD92b quedaron 3 (zterm-keys, sync, live) y faltan 6: `chat-media`, `hot-daily`…'
+    u_prompt "hola"; cmd STATE working "$J"; start_bridge
+    screen 1 <<'T'
+▎ hola
+● MD92 live pasó (66 s).
+T
+    sleep 0.7
+    a_text m1 "$t1"
+    screen 2 <<'T'
+▎ hola
+● MD92 live pasó (66 s).
+● MD92b quedaron 3 (zterm-keys, sync, live) y faltan 6: chat-media,
+  hot-daily…
+T
+    sleep 0.7
+    a_text m2 "$t2"; turn_done; cmd STATE done "$J"
+    finish 1 "$t1" "$t2" 6666 "fae )"
+    expect ".needles[\"$t1\"].count == 1" "the answer with the number is not as written (or twice)"
+    expect '.needles["MD92b quedaron 3 (zterm-keys, sync, live) y faltan 6: `chat-media`, `hot-daily`…"].count == 1' "the answer with inline code is not as written (or twice)"
+    expect '.needles["6666"].most == 0 and .needles["fae )"].most == 0' "a number doubled or text eaten in the chat"
+}
+
 all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
  stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
- record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short background_agent_idle"
+ record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short background_agent_idle md_numbers_and_code"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi
