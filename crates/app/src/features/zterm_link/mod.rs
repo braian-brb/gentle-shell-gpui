@@ -102,6 +102,9 @@ enum Msg {
     /// The pane's agent changed state (the host's events). zanagsu (#79):
     /// with the agent the event names, when it does.
     State(u64, String, Option<String>),
+    /// zanagsu (#34): what a `state`, `rename` or `cwd` event says of the
+    /// pane besides its state, applied as is (no `zterm ls` for it).
+    Place(u64, Place),
     /// zanagsu: the host focused this pane (its own window or `zterm focus`);
     /// `true` for the snapshot a new stream starts with.
     Focus(u64, bool),
@@ -111,6 +114,67 @@ enum Msg {
     /// focus (`Focus`) is asked again next time; every refusal reads the panes
     /// again, so a row closed or renamed ahead of the host comes back as it is.
     Failed(Asked, String),
+}
+
+/// zanagsu (#34): the fields of a row an event carries; `None` is what the
+/// event did not say.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Place {
+    space_name: Option<String>,
+    label: Option<String>,
+    cwd: Option<String>,
+    transcript: Option<String>,
+    session_id: Option<String>,
+}
+
+impl Place {
+    fn of(event: &pane_host::PaneEvent) -> Self {
+        let said = |text: &str| (!text.is_empty()).then(|| text.to_string());
+        Place {
+            space_name: said(&event.info.space_name),
+            // A `rename` always names the label: none is a label cleared.
+            label: (event.ev == "rename").then(|| event.info.label.clone()),
+            cwd: said(&event.info.cwd),
+            transcript: event.info.transcript.clone(),
+            session_id: event.info.session_id.clone(),
+        }
+    }
+
+    /// Put what the event said on `row`; `true` when it changed.
+    fn apply(&self, row: &mut PaneInfo) -> bool {
+        let before = row.clone();
+        let put = |to: &mut String, from: &Option<String>| {
+            if let Some(from) = from {
+                to.clone_from(from);
+            }
+        };
+        put(&mut row.space_name, &self.space_name);
+        put(&mut row.label, &self.label);
+        put(&mut row.cwd, &self.cwd);
+        if self.transcript.is_some() {
+            row.transcript.clone_from(&self.transcript);
+        }
+        if self.session_id.is_some() {
+            row.session_id.clone_from(&self.session_id);
+        }
+        *row != before
+    }
+}
+
+/// zanagsu (#14): the threads' sender: each message also rings the
+/// workspace (a full ring is already waiting to be heard).
+#[derive(Clone)]
+struct Waking {
+    tx: std::sync::mpsc::Sender<Msg>,
+    wake: async_channel::Sender<()>,
+}
+
+impl Waking {
+    fn send(&self, msg: Msg) -> Result<(), std::sync::mpsc::SendError<Msg>> {
+        self.tx.send(msg)?;
+        let _ = self.wake.try_send(());
+        Ok(())
+    }
 }
 
 /// zanagsu: what a refused command had asked the host for.
@@ -159,12 +223,22 @@ pub struct Link {
     listed: bool,
     rx: Option<Receiver<Msg>>,
     /// zanagsu: where the commands run off the UI thread say they failed.
-    tx: Option<std::sync::mpsc::Sender<Msg>>,
+    tx: Option<Waking>,
     /// zanagsu: what the host refused since the workspace last looked, for
     /// it to say (a notice); taken with [`Link::take_failures`].
     failures: Vec<String>,
     /// A thread may read the panes again now.
     dirty: Option<Arc<AtomicBool>>,
+    /// zanagsu (#15): wakes the reader at once (an event, a command of ours)
+    /// instead of its next look.
+    reread_wake: Option<std::sync::mpsc::Sender<()>>,
+    /// zanagsu (#14): rings when a thread reported something, so the
+    /// workspace takes it at once instead of on a 50 ms timer.
+    ui_wake: Option<async_channel::Sender<()>>,
+    ui_woken: Option<async_channel::Receiver<()>>,
+    /// zanagsu (#34): what the events said of each pane besides its state,
+    /// and when: wins over a read older than the event, like `event_states`.
+    event_places: HashMap<u64, (Place, Instant)>,
     /// Where it polls and drops the finished work; set by the workspace.
     pub poll: Option<gpui_kit::Task<()>>,
     /// zanagsu: the last `GSG_LINK_DUMP` written (e2e-sync.sh).
@@ -251,7 +325,10 @@ enum Op {
 /// zanagsu: how often the panes are read again with no event from the host:
 /// an agent typed in a shell pane says nothing until its own hook runs, and
 /// the tab must turn into its chat as it starts.
-const REREAD: Duration = Duration::from_millis(500);
+/// zanagsu (#15): the host's events say every change but a title (a state,
+/// with its agent, wakes a read when the agent is new), so this is only the
+/// net under them.
+const REREAD: Duration = Duration::from_secs(5);
 
 /// zanagsu: how long an agent state the host's events gave wins over the
 /// reads of the panes: longer than zterm's `ls` copy (250 ms) plus a read.
@@ -422,6 +499,10 @@ impl Link {
         self.host = Some(host.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         self.rx = Some(rx);
+        let (ui_wake, ui_woken) = async_channel::bounded::<()>(1);
+        self.ui_wake = Some(ui_wake.clone());
+        self.ui_woken = Some(ui_woken);
+        let tx = Waking { tx, wake: ui_wake };
         self.tx = Some(tx.clone());
         let (ops_tx, ops_rx) = std::sync::mpsc::channel::<Op>();
         self.ops = Some(ops_tx);
@@ -466,6 +547,7 @@ impl Link {
         // zanagsu: an event wakes the reader at once instead of at its next
         // 100 ms look, so the rail follows zterm in well under 150 ms.
         let (wake_tx, wake_rx) = std::sync::mpsc::channel::<()>();
+        self.reread_wake = Some(wake_tx.clone());
         let events_dirty = dirty.clone();
         std::thread::spawn(move || {
             // A host that goes away (or the session's socket) must not spin.
@@ -483,8 +565,20 @@ impl Link {
                 let opened = Instant::now();
                 while let Some(event) = stream.next_event() {
                     let Ok(event) = event else { break };
-                    events_dirty.store(true, Ordering::Relaxed);
-                    let _ = wake_tx.send(());
+                    // zanagsu (#34): what the event carries is applied as is;
+                    // only what changes the structure (open, close, move,
+                    // ready) or the branch (cwd) reads the panes again.
+                    if !matches!(event.ev.as_str(), "state" | "rename" | "focus") {
+                        events_dirty.store(true, Ordering::Relaxed);
+                        let _ = wake_tx.send(());
+                    }
+                    if matches!(event.ev.as_str(), "state" | "rename" | "cwd")
+                        && events_tx
+                            .send(Msg::Place(event.pane, Place::of(&event)))
+                            .is_err()
+                    {
+                        return;
+                    }
                     if event.ev == "focus"
                         && events_tx
                             .send(Msg::Focus(event.pane, event.initial))
@@ -522,8 +616,10 @@ impl Link {
             loop {
                 let wanted = dirty.swap(false, Ordering::Relaxed);
                 if !wanted && last.elapsed() < REREAD {
+                    // zanagsu (#15): whoever sets `dirty` also wakes this.
+                    let left = REREAD.saturating_sub(last.elapsed());
                     if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
-                        wake_rx.recv_timeout(Duration::from_millis(100))
+                        wake_rx.recv_timeout(left)
                     {
                         std::thread::sleep(Duration::from_millis(100));
                     }
@@ -591,7 +687,11 @@ impl Link {
                     // state until the next read (half a second).
                     self.event_states
                         .retain(|_, (_, _, at)| at.elapsed() < STATE_HOLD);
+                    self.event_places.retain(|_, (_, at)| at.elapsed() < STATE_HOLD);
                     for row in &mut self.rows {
+                        if let Some((place, _)) = self.event_places.get(&row.id) {
+                            place.apply(row);
+                        }
                         if let Some((state, agent, _)) = self.event_states.get(&row.id) {
                             row.state = state.clone();
                             if row.agent.is_none() && state.is_some() {
@@ -637,7 +737,9 @@ impl Link {
                     let state = event_state(&state);
                     self.event_states
                         .insert(pane, (state.clone(), agent.clone(), Instant::now()));
+                    let mut reread = true;
                     if let Some(row) = self.rows.iter_mut().find(|r| r.id == pane) {
+                        reread = false;
                         if row.state != state {
                             row.state = state.clone();
                             changed = true;
@@ -645,8 +747,22 @@ impl Link {
                         if row.agent.is_none() && state.is_some() && agent.is_some() {
                             row.agent = agent;
                             changed = true;
+                            // zanagsu (#34): an agent just started in the
+                            // pane: the rest of its row (title) is read.
+                            reread = true;
                         }
                     }
+                    if reread {
+                        self.reread();
+                    }
+                }
+                Ok(Msg::Place(pane, place)) => {
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.id == pane)
+                        && place.apply(row)
+                    {
+                        changed = true;
+                    }
+                    self.event_places.insert(pane, (place, Instant::now()));
                 }
                 Ok(Msg::Focus(pane, initial)) => {
                     self.zterm_focused = Some(pane);
@@ -692,9 +808,7 @@ impl Link {
                         }
                         Asked::Other => {}
                     }
-                    if let Some(dirty) = &self.dirty {
-                        dirty.store(true, Ordering::Relaxed);
-                    }
+                    self.reread();
                     self.failures.push(said);
                     changed = true;
                 }
@@ -791,8 +905,28 @@ impl Link {
 
     /// Read the session again now (after a command of ours).
     pub fn refresh_now(&self) {
+        self.reread();
+    }
+
+    fn reread(&self) {
         if let Some(dirty) = &self.dirty {
             dirty.store(true, Ordering::Relaxed);
+        }
+        if let Some(wake) = &self.reread_wake {
+            let _ = wake.send(());
+        }
+    }
+
+    /// zanagsu (#14): what rings when a thread reported something (and when
+    /// the person moved here), for the workspace to wait on.
+    pub fn woken(&self) -> Option<async_channel::Receiver<()>> {
+        self.ui_woken.clone()
+    }
+
+    /// zanagsu (#14): the workspace looks again now.
+    pub fn kick(&self) {
+        if let Some(wake) = &self.ui_wake {
+            let _ = wake.try_send(());
         }
     }
 
@@ -925,6 +1059,8 @@ impl Link {
     pub fn user_moved(&mut self) {
         self.user_nav = true;
         self.host_focus = None;
+        // zanagsu (#14): the tick that sends the focus to zterm runs now.
+        self.kick();
     }
 
     fn send(&self, op: Op) {
