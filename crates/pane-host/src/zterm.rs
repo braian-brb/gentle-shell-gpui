@@ -112,10 +112,13 @@ impl PaneHost for ZtermHost {
             .stderr(Stdio::null())
             .output()
             .map_err(|error| anyhow!("cannot run {}: {error}", argv[0]))?;
-        let mut panes = parse_panes(&String::from_utf8_lossy(&output.stdout));
-        if panes.is_empty() {
+        // zanagsu: a session with no panes (zterm just up, or every pane
+        // closed) is an empty list, not a missing session: only a failed
+        // `zterm ls` (no session, no server) is.
+        if !output.status.success() {
             return Err(anyhow!("no {KIND} session {}", self.session));
         }
+        let mut panes = parse_panes(&String::from_utf8_lossy(&output.stdout));
         // zanagsu: Claude Code says it is there (its SessionStart hook) seconds
         // after it is on screen: until then its process in the pane says it,
         // so the pane is a chat from the start.

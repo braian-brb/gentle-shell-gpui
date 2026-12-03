@@ -160,6 +160,10 @@ pub struct Link {
     /// copy for 250 ms, and the read may have started before the event), so
     /// for [`STATE_HOLD`] the event's state wins over the read's.
     event_states: HashMap<u64, (Option<String>, Instant)>,
+    /// zanagsu: since when the host has failed every read (no read worked
+    /// since): one failed read (a slow `zterm ls`, a server swapping itself)
+    /// does not wipe the rail, only one that lasts [`ERROR_GRACE`].
+    failing_since: Option<Instant>,
     /// zanagsu: the hot-reload key of each terminal in `terminals` (its
     /// `TerminalView::keep_key`): a reload builds new pane ids, and the
     /// terminal is found again by this key.
@@ -199,6 +203,10 @@ const REREAD: Duration = Duration::from_millis(500);
 /// zanagsu: how long an agent state the host's events gave wins over the
 /// reads of the panes: longer than zterm's `ls` copy (250 ms) plus a read.
 const STATE_HOLD: Duration = Duration::from_millis(1500);
+
+/// zanagsu: how long the host may fail its reads before the rail says it
+/// is not there (and drops the panes it showed).
+const ERROR_GRACE: Duration = Duration::from_millis(1500);
 
 /// zanagsu: an event's state as a row carries it: `gone` (its agent left)
 /// is no state at all, like a read without the agent.
@@ -419,6 +427,7 @@ impl Link {
                         }
                     }
                     self.error = None;
+                    self.failing_since = None;
                     if !self.seeded
                         && let Some(first) = self.rows.first()
                     {
@@ -458,6 +467,10 @@ impl Link {
                     }
                 }
                 Ok(Msg::Error) => {
+                    let since = *self.failing_since.get_or_insert_with(Instant::now);
+                    if !self.rows.is_empty() && since.elapsed() < ERROR_GRACE {
+                        continue;
+                    }
                     if !self.rows.is_empty() || self.error.is_none() {
                         self.rows.clear();
                         changed = true;
@@ -874,6 +887,33 @@ mod tests {
         tx.send(Msg::Rows(vec![row("done")])).unwrap();
         link.poll_once();
         assert_eq!(link.rows()[0].state, None);
+    }
+
+    /// #45: one failed read keeps the rail; a session with no panes is an
+    /// empty rail, not "not running"; no read ever worked is the error.
+    #[test]
+    fn one_failed_read_keeps_the_rail() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut link = Link {
+            rx: Some(rx),
+            ..Default::default()
+        };
+        tx.send(Msg::Error).unwrap();
+        link.poll_once();
+        assert!(link.error().is_some());
+        let row = PaneInfo {
+            id: 1,
+            space: 1,
+            ..Default::default()
+        };
+        tx.send(Msg::Rows(vec![row])).unwrap();
+        tx.send(Msg::Error).unwrap();
+        link.poll_once();
+        assert_eq!(link.rows().len(), 1);
+        assert!(link.error().is_none());
+        tx.send(Msg::Rows(Vec::new())).unwrap();
+        link.poll_once();
+        assert!(link.rows().is_empty() && link.error().is_none());
     }
 
     #[test]
