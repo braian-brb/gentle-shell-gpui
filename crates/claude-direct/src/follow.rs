@@ -3199,6 +3199,11 @@ fn live_item(screen: &str) -> Option<(String, String)> {
     // item, and reading it as one left the answer without live text (frozen
     // until its record came, then twice).
     let end = queued_top(&lines[..end]).unwrap_or(end);
+    // zanagsu: with subagents alive Claude Code lists them over its rule
+    // (`  ● main`, `  ○ general-purpose  …  2m 10s · ↓ 109.8k tokens`): no
+    // rows of the answer, and their clock, read as its text, changed it every
+    // second and kept a turn the pane had ended open for good.
+    let end = agents_top(&lines[..end]).unwrap_or(end);
     // (Row 0 is Claude Code's status line and a rule may follow it: neither
     // is the answer's head, whichever layout the pane has.)
     let start = (1..end).rev().find(|&at| {
@@ -3265,6 +3270,26 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         return (!text.is_empty()).then(|| (head.to_string(), text));
     }
     None
+}
+
+/// zanagsu: where Claude Code's list of the session's agents starts, if the
+/// rows above the rule are that list: `  ● main` and one row per subagent.
+fn agents_top(lines: &[&str]) -> Option<usize> {
+    let at = lines
+        .iter()
+        .rposition(|line| line.starts_with("  ") && line.trim() == "● main")?;
+    lines[at + 1..]
+        .iter()
+        .all(|line| {
+            line.trim().is_empty()
+                || (line.starts_with("  ")
+                    && line
+                        .trim_start()
+                        .chars()
+                        .next()
+                        .is_some_and(|glyph| !glyph.is_alphanumeric()))
+        })
+        .then_some(at)
 }
 
 /// zanagsu: where the messages waiting behind the turn start on the screen:
@@ -4258,6 +4283,56 @@ mod tests {
         );
         assert!(
             !of_type(&events, "message_end").iter().any(|end| end["message"]["role"] == "assistant"),
+            "{events:?}"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_background_agents_rows_are_not_the_answer_and_the_turn_ends() {
+        // zanagsu: Claude Code waits for input with a subagent running in
+        // the background: it draws `● main` and `○ general-purpose … 2m 10s
+        // · ↓ 109.8k tokens` (a clock) above its rule. Those rows are not the
+        // answer's, and their clock does not keep the turn open.
+        let scr = screen("background-agent-idle.txt");
+        let (_, text) = live_item(&scr).unwrap();
+        assert!(!text.contains("general-purpose") && !text.contains("main"), "{text}");
+        assert!(text.ends_with("esperando el arreglo de la tanda 1."), "{text}");
+
+        let path = copy("follow-background-agent.jsonl");
+        let host = FakeHost::watch(&path);
+        let shown = host.screen.clone();
+        let (mut follow, _) = follow(host);
+        let working =
+            pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"working"}"#).unwrap();
+        let mut out = Vec::new();
+        follow.on_event(&working, &mut out).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{}", json!({"type": "user", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": "<task-notification>\n<task-id>b1</task-id>\n</task-notification>"}})).unwrap();
+        file.flush().unwrap();
+        follow.tail(&mut out).unwrap();
+        // The answer drawn before its record; then the pane goes done.
+        *shown.lock().unwrap() = scr.clone();
+        follow.live(&mut out).unwrap();
+        let done = pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"done"}"#).unwrap();
+        follow.on_event(&done, &mut out).unwrap();
+        // A second goes by on each read, and the subagent's clock with it.
+        for tick in 11..16 {
+            if let Some(since) = follow.closing.as_mut() {
+                *since -= Duration::from_secs(1);
+            }
+            *shown.lock().unwrap() = scr.replace("2m 10s", &format!("2m {tick}s"));
+            follow.live(&mut out).unwrap();
+        }
+        follow.tick(&mut out).unwrap();
+        let events = events_from(&out);
+        assert!(!follow.busy, "the turn never closed: {events:?}");
+        assert_eq!(of_type(&events, "agent_settled").len(), 1, "{events:?}");
+        assert!(
+            !live_texts(&events).iter().any(|text| text.contains("general-purpose")),
             "{events:?}"
         );
         let _ = std::fs::remove_file(path);

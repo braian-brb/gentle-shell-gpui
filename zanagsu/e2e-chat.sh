@@ -575,9 +575,34 @@ T
     expect '.needles["MIENTRAS90"].most == 1' "the last answer showed again as the new turn's live text"
 }
 
+# Captura 15:17 del 03/12: Claude Code waits for input with a subagent alive
+# in the background and lists it over its rule (`  ● main`, `  ○ general-
+# purpose  …  2m 10s · ↓ 109.8k tokens`, a clock). Those rows are not the
+# answer, and their clock does not keep the ended turn open.
+case_background_agent_idle() {
+    u_prompt "hola"; a_text m0 "hola!"; turn_done; cmd STATE done "$J"; start_bridge
+    u_prompt "SUBAG91 terminó"; cmd STATE working "$J"
+    sleep 0.3
+    for s in 08 09 10 11 12 13 14 15; do
+        [ "$s" = 10 ] && cmd STATE done "$J"
+        screen "c$s" <<T
+▎ SUBAG91 terminó
+
+● RESP91 el gate ya terminó.
+
+  ● main
+  ○ general-purpose  Ejecutando e2e-chat        2m ${s}s · ↓ 109.8k tokens
+T
+        sleep 0.5
+    done
+    finish 0.3 RESP91 general-purpose
+    expect '.needles["general-purpose"].most == 0' "the subagent's row went into the chat as answer text"
+    out_expect 'map(select(.type == "agent_end")) | length == 1' "the turn stayed open while the subagent's clock ticked"
+}
+
 all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
  stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
- record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short"
+ record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short background_agent_idle"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi

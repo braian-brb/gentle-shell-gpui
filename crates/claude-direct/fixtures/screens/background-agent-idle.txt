@@ -1,0 +1,17 @@
+ ✿ w  /tmp/lv0/w                                                         rail »
+
+● El gate terminó en rojo solo por latency: los otros 9 e2e pasaron, hot-follow incluido (80 s).
+  Espero el arreglo de la tanda 1 y vuelvo a correr el gate completo.
+
+▎ Background command "Run the gate on the tree with T1's fix" completed (exit code 0)
+
+● El gate sobre c2bae946 ya terminó. Quedó como te dije: 9 e2e en verde y latency en rojo. Sigo
+  esperando el arreglo de la tanda 1.
+
+  ● main
+  ○ general-purpose  Ejecutando e2e-chat.sh con bridge dist                 2m 10s · ↓ 109.8k tokens
+
+─ ✿ waiting for input ─────────────────────────────────────────────────────────────────────
+
+› 
+ 0 │ AUTO                           claude-haiku-5-5 · medium │ ctx ▱▱▱▱▱▱▱▱ 4%
