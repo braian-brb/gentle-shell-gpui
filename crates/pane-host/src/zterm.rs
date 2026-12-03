@@ -105,6 +105,16 @@ impl ZtermHost {
     /// nothing. Never `down`: in a box recalled from the history it brings
     /// the next entry.
     fn to_end(&self, pane: u64, draft: &str) -> Result<()> {
+        // zanagsu: the box is read once more right before the keys: a dialog
+        // drawn since the caller's read (a permission ask) would take them,
+        // and `send` refuses an ask but `keys` does not.
+        let box_now = self.screen_draft(pane)?;
+        if !box_now
+            .as_deref()
+            .is_some_and(|now| now.split_whitespace().eq(draft.split_whitespace()))
+        {
+            return Err(anyhow!("zterm pane {pane} no longer shows the box it was asked to edit; nothing was typed"));
+        }
         let number = pane.to_string();
         let mut args = vec!["keys", number.as_str(), "--delay", "0"];
         for _ in 1..draft.split('\n').count() {
