@@ -54,9 +54,10 @@ const POLL_BUSY: Duration = Duration::from_millis(40);
 /// zanagsu: how long the screen shows no live item before the live block
 /// goes (see `Follow::live_gone`).
 const LIVE_GONE_AFTER: Duration = Duration::from_millis(1000);
-/// zanagsu: how long a turn the pane ended waits for the record of the answer
-/// it still shows live (see `Follow::closing`).
-const RECORD_WAIT: Duration = Duration::from_secs(4);
+/// zanagsu: how long a turn the pane ended waits for its last records (the
+/// final answer, `turn_duration`) before it ends anyway (see
+/// `Follow::closing`).
+const CLOSE_WAIT: Duration = Duration::from_millis(1500);
 
 /// zanagsu: how long a `/model` waits for Claude Code's `Switch model?`.
 const MODEL_SWITCH_WAIT: Duration = Duration::from_secs(4);
@@ -118,11 +119,15 @@ pub struct Follow {
     /// on that read and back on the next made the answer blink in the
     /// desktop. Only `LIVE_GONE_AFTER` of none takes it away.
     live_gone: Option<Instant>,
-    /// zanagsu: since when the pane says its turn is done while its answer is
-    /// still the live block, its record not written yet (Claude Code writes it
-    /// a moment after going idle). Ending the turn then closed the message
-    /// empty and the record opened another: the answer blinked out and back.
-    /// The turn ends when the record lands, or after `RECORD_WAIT`.
+    /// zanagsu: since when the pane says its turn is done (or Claude Code
+    /// wrote its Stop hooks' summary) and the turn's end, `turn_duration`, has
+    /// not come: Claude Code's Stop hook says done before it writes the last
+    /// answer and the turn's end. Ending the turn then sent `agent_settled`
+    /// ahead of the final answer and without its duration (the app put the
+    /// turn's footer on the message before). The turn ends with
+    /// `turn_duration`, or `CLOSE_WAIT` after the last record; a live text
+    /// still without its record stays as the message's (`kept`) and its
+    /// record replaces it when it lands.
     closing: Option<Instant>,
     /// The conversation as the transcript holds it, for `get_messages`.
     messages: Vec<Value>,
@@ -137,6 +142,14 @@ pub struct Follow {
     stopping: Option<(Instant, u8)>,
     /// zanagsu: the turn's `turn_duration`, for its `agent_settled`.
     turn_took: Option<u64>,
+    /// zanagsu: the turn in course has had a record of its own (its prompt,
+    /// an answer): a turn's end read before that is the last turn's, late.
+    turn_seen: bool,
+    /// zanagsu: the last turn ended before its `turn_duration` was read (the
+    /// pane went done and `CLOSE_WAIT` passed, a prompt came): the one that
+    /// lands later is that turn's — the app gets its duration for the turn's
+    /// footer — and never the end of a turn opened since.
+    end_unread: bool,
     /// zanagsu: the model changed during the turn: its replies still name the
     /// old one and must not move the chip back.
     switched: bool,
@@ -217,6 +230,8 @@ impl Follow {
             pending_model: None,
             stopping: None,
             turn_took: None,
+            turn_seen: false,
+            end_unread: false,
             switched: false,
             queued: Vec::new(),
             ask: None,
@@ -390,7 +405,6 @@ impl Follow {
         let working = matches!(info.state.as_deref(), Some("working" | "ask"));
         self.follow_transcript(info.transcript, info.session_id, out)?;
         if working && !self.busy {
-            self.busy = true;
             // zanagsu: what the pane shows now is the history the app just
             // loaded (`get_messages`), not a live item: without this the
             // first `live` drew its last item a second time. Only an answer
@@ -398,14 +412,25 @@ impl Follow {
             // seconds late) is live.
             if let Some(screen) = self.host.screen(self.pane) {
                 let item = live_item(&screen);
+                // zanagsu: a message sent mid-turn (a steer, filed as a
+                // `queued_command`) is a user message of the history but not
+                // the turn's prompt: the answer before it is this turn's too.
+                let steers: Vec<String> = self
+                    .history
+                    .iter()
+                    .flatten()
+                    .filter_map(resume::queued_command)
+                    .map(|prompt| queued_text(&prompt))
+                    .collect();
                 let streaming = item.as_ref().is_some_and(|(head, text)| {
-                    head.starts_with("● ") && !in_last_answer(&self.messages, text)
+                    head.starts_with("● ") && !in_last_answer(&self.messages, text, &steers)
                 });
                 if !streaming {
                     self.settled_head = item.map(|(head, _)| head);
                 }
             }
-            self.emit(&[json!({"type": "agent_start"})], out)?;
+            // A turn in course has its records already.
+            self.start_turn(true, out)?;
         }
         self.tail(out)
     }
@@ -749,7 +774,12 @@ impl Follow {
             _ => (message, Vec::new()),
         };
         // A prompt sent while the last turn waits for its record starts a
-        // turn of its own, not one queued behind it.
+        // turn of its own, not one queued behind it. zanagsu: what the
+        // transcript holds by now goes first: closing on the screen's text
+        // alone kept a partial answer, and its record doubled it.
+        if self.closing.is_some() {
+            self.tail(out)?;
+        }
         if self.closing.is_some() {
             self.close_turn(out, false)?;
         }
@@ -764,16 +794,19 @@ impl Follow {
         }
         // zanagsu: `!cmd` runs in the box's bash mode: Claude Code writes it
         // to the transcript and answers nothing, so it starts no turn (one
-        // started here would never end and leave the tab running).
-        if !self.busy && message.trim_start().starts_with('!') {
+        // started here would never end and leave the tab running). Only a
+        // leading `!` is one: the app sends ` !…` (a space first) for a prompt
+        // that starts with `!` and is no command, and Claude Code answers it.
+        // A `!cmd` Claude Code does answer with a turn turns the pane
+        // `working`, which opens the tab's turn (`on_event`).
+        if !self.busy && message.starts_with('!') {
             return self.respond(out, id, "prompt", json!({"disposition": "handled"}), true);
         }
         if self.busy {
             return self.respond(out, id, "prompt", json!({"disposition": "queued"}), true);
         }
-        self.busy = true;
         self.respond(out, id, "prompt", json!({"disposition": "started"}), true)?;
-        self.emit(&[json!({"type": "agent_start"})], out)
+        self.start_turn(false, out)
     }
 
     /// zanagsu: a message written while the pane waits on an ask (a question
@@ -826,6 +859,16 @@ impl Follow {
                 return self.host.send(self.pane, "", true);
             }
             Some(draft) if !draft.is_empty() => {
+                // zanagsu: with images the app pushes nothing to the box (its
+                // tokens are its own), so a box that is not this message (or
+                // its start, pushed before the image came) holds what the
+                // person typed in the pane: emptying it lost that text, and
+                // failing to empty it glued it to this prompt.
+                if !images.is_empty() && !message.trim().starts_with(draft.trim()) {
+                    anyhow::bail!(
+                        "zterm's box holds text that was not sent: send or clear it there first"
+                    );
+                }
                 // Not emptied (a long paste, a box it cannot read): typed anyway.
                 let _ = self.host.set_draft(self.pane, "");
                 // Clearing drops any [Image #N] already in the box: paste them again.
@@ -864,7 +907,7 @@ impl Follow {
         // zanagsu: the record replaced the live block, or it is late: the
         // turn the pane ended ends here.
         if let Some(since) = self.closing
-            && (self.stream.live.is_none() || since.elapsed() > RECORD_WAIT)
+            && since.elapsed() > CLOSE_WAIT
         {
             self.close_turn(out, false)?;
         }
@@ -920,6 +963,11 @@ impl Follow {
         }
         let info = &event.info;
         self.follow_transcript(info.transcript.clone(), info.session_id.clone(), out)?;
+        // zanagsu: the records written before the pane changed state come
+        // before the change: a turn closed on `working`/`done` ahead of them
+        // kept the screen's text (doubled when its record landed) and ended
+        // before its last answer.
+        self.tail(out)?;
         // zanagsu: a pane followed since before its first prompt, whose event
         // names no transcript: the host's list may know it by now.
         if self.transcript.is_none()
@@ -938,15 +986,13 @@ impl Follow {
         }
         match event.state() {
             Some("working") => {
-                // The pane works again before the last answer's record: that
-                // turn is over, this is another.
-                if self.closing.is_some() {
-                    self.close_turn(out, false)?;
-                }
+                // zanagsu: the pane works again and no turn's end was read:
+                // the same turn goes on (a Stop hook sent Claude Code on). A
+                // new prompt's own record opens the next one (`record`).
+                self.closing = None;
                 if !self.busy {
-                    self.busy = true;
                     self.settle();
-                    self.emit(&[json!({"type": "agent_start"})], out)?;
+                    self.start_turn(false, out)?;
                 }
             }
             Some("ask") => {
@@ -968,11 +1014,11 @@ impl Follow {
                     self.show_ask(ask, out)?;
                 }
             }
-            // zanagsu: an answer still live waits for its record (`closing`).
-            Some("done" | "idle") if self.busy && self.stream.live.is_some() => {
+            // zanagsu: the turn waits for its last records (`closing`).
+            Some("done" | "idle") if self.busy => {
                 self.closing.get_or_insert_with(Instant::now);
             }
-            Some("done" | "idle") if self.closing.is_none() => self.close_turn(out, false)?,
+            Some("done" | "idle") => self.close_turn(out, false)?,
             _ => {}
         }
         Ok(())
@@ -1125,13 +1171,26 @@ impl Follow {
     /// written yet goes out as a live block of the open message, replaced by
     /// the real one when its record arrives.
     fn live(&mut self, out: &mut impl Write) -> Result<()> {
-        if !self.busy || self.ask.is_some() || self.stopping.is_some() || self.closing.is_some() {
+        // zanagsu: a turn the pane ended (`closing`) still reads the screen:
+        // Claude Code draws the rest of its answer after going done, and a
+        // frozen live block closed the turn on part of it.
+        if !self.busy || self.ask.is_some() || self.stopping.is_some() {
             return Ok(());
         }
         let Some(screen) = self.host.screen(self.pane) else {
             return Ok(());
         };
-        let events = match live_item(&screen) {
+        let item = live_item(&screen);
+        // zanagsu: the record can land before the pane draws its text: that
+        // item is the chat's already (a live copy of it doubled the answer,
+        // and the tool call after it went to an empty row of its own).
+        if let Some((head, text)) = &item
+            && Some(head) != self.settled_head.as_ref()
+            && same_answer(text, &self.stream.recorded)
+        {
+            self.settled_head = Some(head.clone());
+        }
+        let events = match item {
             Some((head, text)) if Some(&head) != self.settled_head.as_ref() => {
                 // Inline code is drawn between powerline caps (U+E0B6 / U+E0B4).
                 let text: String = text
@@ -1146,8 +1205,17 @@ impl Follow {
                 }
                 self.live_gone = None;
                 merge_live(&mut self.live_acc, &window);
-                self.stream
-                    .live(&join_live(&self.live_acc, screen_width(&screen)))
+                let events = self
+                    .stream
+                    .live(&join_live(&self.live_acc, screen_width(&screen)));
+                // zanagsu: Claude Code still drawing after done (a Stop hook
+                // sent it on) keeps the turn open.
+                if !events.is_empty()
+                    && let Some(since) = self.closing.as_mut()
+                {
+                    *since = Instant::now();
+                }
+                events
             }
             // The item the pane shows is the chat's already (its record
             // arrived and replaced the live block): nothing to wait for.
@@ -1155,7 +1223,10 @@ impl Follow {
                 self.live_gone = None;
                 self.live_acc.clear();
                 self.live_acc_head = None;
-                self.stream.unlive()
+                match self.stream.live.take() {
+                    Some((index, _)) => self.stream.drop_live(index),
+                    None => Vec::new(),
+                }
             }
             // No item on this read: the live block stays until the screen
             // shows none for a while (a redraw is not the item going away).
@@ -1182,11 +1253,30 @@ impl Follow {
             self.stopping = None;
             return self.close_turn(out, true);
         }
+        // zanagsu: a prompt of the person's while the tab still runs the turn
+        // its last answer ended (no `turn_duration` read, the pane state
+        // late): that turn is over, this is another.
+        if self.busy && self.turn_seen && is_typed_prompt(record) {
+            self.close_turn(out, false)?;
+        }
         // zanagsu: a prompt typed in the pane opens a turn even when the
         // pane's state never left `working` (it lags after an interrupt).
         if !self.busy && is_typed_prompt(record) {
-            self.busy = true;
-            self.emit(&[json!({"type": "agent_start"})], out)?;
+            self.start_turn(true, out)?;
+        }
+        // zanagsu: a turn the pane ended keeps waiting while records come.
+        if let Some(since) = self.closing.as_mut() {
+            *since = Instant::now();
+        }
+        // What opens a turn in the transcript is a `user` record of the
+        // session (a prompt, a notification, a `!cmd`); the last turn's late
+        // answer or tool results are not this turn's.
+        if record["type"] == "user"
+            && record["isSidechain"] != true
+            && record["isMeta"] != true
+            && !is_tool_result(record)
+        {
+            self.turn_seen = true;
         }
         // A prompt waiting behind the turn is not the chat: it is the app's
         // `N queued` label until Claude Code sends it for real.
@@ -1201,10 +1291,40 @@ impl Follow {
                 Some("turn_duration" | "stop_hook_summary")
             )
         {
-            if let Some(took) = record["durationMs"].as_u64() {
-                self.turn_took = Some(took);
+            // zanagsu: the last turn's end, read after this one opened (a
+            // prompt sent while it waited for its record): it ended the new
+            // turn at once and gave it the old duration.
+            let took = record["durationMs"].as_u64();
+            let summary = record["subtype"] == "stop_hook_summary";
+            if self.busy && !self.turn_seen && self.end_unread {
+                self.end_unread = summary;
+                return Ok(());
             }
-            return self.close_turn(out, false);
+            // zanagsu: the Stop hooks' summary comes first and says no
+            // duration; `turn_duration` follows with it (`closing` waits).
+            // Closing on the summary sent the turn's end without it, and a
+            // hook that sends Claude Code on left the tab ended mid-work.
+            if summary {
+                if self.busy {
+                    self.closing = Some(Instant::now());
+                }
+                return Ok(());
+            }
+            // zanagsu: the turn ended before it (`CLOSE_WAIT`): its footer
+            // gets the duration now.
+            if !self.busy {
+                if std::mem::take(&mut self.end_unread)
+                    && let Some(took) = took
+                {
+                    let event = json!({"type": "turn_duration", "durationMs": took});
+                    self.write(out, &event)?;
+                }
+                return Ok(());
+            }
+            self.turn_took = took;
+            self.close_turn(out, false)?;
+            self.end_unread = false;
+            return Ok(());
         }
         // The person's own record for a prompt that was queued: it is in the
         // chat now, so the label must not keep counting it.
@@ -1214,9 +1334,10 @@ impl Follow {
             && record["origin"]["kind"]
                 .as_str()
                 .is_none_or(|kind| kind == "human")
-            && let Some(text) = record["message"]["content"].as_str()
+            && !is_tool_result(record)
         {
-            self.delivered(text, out)?;
+            // zanagsu: a prompt with an image is blocks, not a string.
+            self.delivered(&text_of(&record["message"]["content"]), out)?;
         }
         // The same records are what the app asks about in its Desktop channel:
         // the subagents it opened and the commands it sent to the background.
@@ -1268,13 +1389,19 @@ impl Follow {
                 if self.queued.is_empty() {
                     return Ok(());
                 }
-                // The queued text names it; one that does not (a prompt this
-                // bridge never saw queued) is the oldest waiting.
-                let ix = self
+                // The queued text names it. zanagsu: Claude Code also queues
+                // with no text (a notification, a reminder it takes back by
+                // its own text): one that names none waiting takes such an
+                // entry, never the person's prompt that still waits (the
+                // label dropped it; its `user` record fixes the count).
+                let Some(ix) = self
                     .queued
                     .iter()
                     .position(|text| *text == content)
-                    .unwrap_or(0);
+                    .or_else(|| self.queued.iter().position(String::is_empty))
+                else {
+                    return Ok(());
+                };
                 self.queued.remove(ix);
             }
             _ => return Ok(()),
@@ -1580,10 +1707,25 @@ impl Follow {
         self.write(out, &request)
     }
 
+    /// zanagsu: a turn opens (the app's `agent_start`); `seen` when the
+    /// record that opens it is already read (a prompt typed in the pane).
+    fn start_turn(&mut self, seen: bool, out: &mut impl Write) -> Result<()> {
+        self.busy = true;
+        self.turn_seen = seen;
+        self.emit(&[json!({"type": "agent_start"})], out)
+    }
+
     /// The turn is over: the open message closes and the tab goes quiet.
     fn close_turn(&mut self, out: &mut impl Write, aborted: bool) -> Result<()> {
         self.closing = None;
         let mut events = self.stream.close();
+        // zanagsu: what the screen shows now is the chat's (its record, or
+        // the live text the close kept): the next turn must not draw it live
+        // again (a prompt sent right after a fast answer doubled it).
+        self.live_acc.clear();
+        self.live_acc_head = None;
+        self.live_gone = None;
+        self.settle();
         if self.busy {
             self.busy = false;
             events.push(
@@ -1593,6 +1735,7 @@ impl Follow {
             if let Some(took) = self.turn_took {
                 settled["durationMs"] = json!(took);
             }
+            self.end_unread = true;
             events.push(settled);
         }
         self.turn_took = None;
@@ -1774,6 +1917,13 @@ fn is_interrupt(record: &Value) -> bool {
             .any(|text| text.starts_with("[Request interrupted"))
 }
 
+/// zanagsu: a `user` record carrying tool results (the tools answering).
+fn is_tool_result(record: &Value) -> bool {
+    record["message"]["content"]
+        .as_array()
+        .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))
+}
+
 /// zanagsu: the person's own prompt (typed in the pane), not a command's
 /// echo, a hook's note or a subagent's.
 fn is_typed_prompt(record: &Value) -> bool {
@@ -1783,9 +1933,16 @@ fn is_typed_prompt(record: &Value) -> bool {
         && record["origin"]["kind"]
             .as_str()
             .is_none_or(|kind| kind == "human")
-        && record["message"]["content"].as_str().is_some_and(|text| {
-            !text.trim_start().starts_with('<') && !text.starts_with("[Request interrupted")
-        })
+        && record["isCompactSummary"] != true
+        && record["isVisibleInTranscriptOnly"] != true
+        && !is_tool_result(record)
+        && {
+            // zanagsu: a prompt with an image is blocks: its text is the prompt.
+            let text = text_of(&record["message"]["content"]);
+            !text.trim().is_empty()
+                && !text.trim_start().starts_with('<')
+                && !text.starts_with("[Request interrupted")
+        }
 }
 
 /// The model a session record says the pane runs, against `current`, as the
@@ -2267,6 +2424,9 @@ struct Stream {
     /// ended before the record): the record that lands later with it is that
     /// message, already in the chat, and opens no other.
     kept: Option<String>,
+    /// zanagsu: the text of this turn's answers the records wrote (since the
+    /// last prompt): the pane drawing one of them late is no live text.
+    recorded: String,
 }
 
 impl Stream {
@@ -2281,7 +2441,13 @@ impl Stream {
         // not this message's end, and closing on it made the answer blink.
         if record["type"] == "user" && record["isMeta"] != true {
             events.extend(self.unlive());
-            self.kept = None;
+            // zanagsu: a tool's result is not the next answer: the record of
+            // a kept text may still come after it. A prompt is, and a kept
+            // text with no record (an Esc cut it) must not stand for it.
+            if !is_tool_result(record) {
+                self.kept = None;
+                self.recorded.clear();
+            }
         }
         // A slash command is two records, the call and what it printed: the
         // call waits for the next record so both go out as one `notice` row.
@@ -2340,6 +2506,16 @@ impl Stream {
                 None => Vec::new(),
             };
         }
+        // zanagsu: a compaction's summary is Claude Code's, written as a user
+        // record only its transcript view shows: one small row, never the
+        // person's bubble with the whole summary in it.
+        if record["isCompactSummary"] == true || record["isVisibleInTranscriptOnly"] == true {
+            return [self.close(), vec![json!({
+                "type": "message_end",
+                "message": {"role": "notice", "content": "Conversation compacted"},
+            })]]
+            .concat();
+        }
         let content = &record["message"]["content"];
         if content
             .as_array()
@@ -2372,33 +2548,42 @@ impl Stream {
             return Vec::new();
         }
         // zanagsu: the late record of an answer a close already showed with
-        // its live text: it is in the chat, and opening it again doubled it.
+        // its live text (`kept`): it takes that message's place in the chat
+        // (`replacesKept`), whole and with its markdown. Opening another one
+        // doubled the answer whenever the screen's text was not the very same
+        // (a part of it, a wrapped line drawn twice, a text + tool_use record).
+        let mut replaces = false;
         if let Some(kept) = self.kept.take() {
             let parts = message["content"].as_array().cloned().unwrap_or_default();
-            let texts: Vec<&str> = parts
+            let text = parts
                 .iter()
                 .filter(|part| part["type"] == "text")
                 .filter_map(|part| part["text"].as_str())
-                .collect();
-            // Only the very same answer (markdown and line breaks aside) is
-            // that message: a record that merely holds the kept text (a short
-            // `Sí.`, or a screen that showed part of a long answer) is another
-            // answer, or the whole of it, and goes out rather than be lost.
-            if texts.len() == parts.len() && !texts.is_empty() {
-                if bare(&kept) == bare(&texts.join("\n")) {
-                    self.ended = Some(id.to_string());
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.trim().is_empty() {
+                // Its thinking, written before the text: the text may come
+                // (the message is shown already; the thinking waits for the
+                // history).
+                if parts.iter().all(|part| part["type"] == "thinking") {
+                    self.kept = Some(kept);
                     return Vec::new();
                 }
-            } else if parts.iter().all(|part| part["type"] == "thinking") {
-                // Its thinking, written before the text: the text may come.
-                self.kept = Some(kept);
+            } else {
+                replaces = kept_answer(&kept, &text);
             }
         }
         let mut events = Vec::new();
         // zanagsu: a live block is replaced by this record's first block,
         // landing at its index; a message the live block opened is this one.
-        let live = self.live.take();
-        if self.open && self.id.is_none() && self.live_opened {
+        // zanagsu: a record with no text nor tool call (its thinking, written
+        // first) is not the live text's: the live block stays, after it.
+        let carries = carries_item(record);
+        let live = match carries {
+            true => self.live.take(),
+            false => None,
+        };
+        if !replaces && self.open && self.id.is_none() && self.live_opened {
             self.id = Some(id.to_string());
             self.usage = usage(&message["usage"]);
             self.live_opened = false;
@@ -2410,17 +2595,19 @@ impl Stream {
             && parts.iter().all(|part| part["type"] == "tool_use");
         // One API message arrives as one record per block, all under the same
         // id: the first opens the message, the rest add to it.
-        if self.id.as_deref() != Some(id) && !more_calls {
+        if (self.id.as_deref() != Some(id) && !more_calls) || replaces {
             events.extend(self.close());
             self.id = Some(id.to_string());
             self.open = true;
             self.blocks.clear();
             self.index = 0;
             self.usage = usage(&message["usage"]);
-            events.push(json!({
-                "type": "message_start",
-                "message": {"role": "assistant", "content": [], "usage": self.usage},
-            }));
+            let mut start =
+                json!({"role": "assistant", "id": id, "content": [], "usage": self.usage});
+            if replaces {
+                start["replacesKept"] = json!(true);
+            }
+            events.push(json!({"type": "message_start", "message": start}));
         }
         for part in parts {
             match part["type"].as_str() {
@@ -2433,6 +2620,8 @@ impl Stream {
                     events.push(self.update(index, "text_start", json!({})));
                     events.push(self.update(index, "text_delta", json!({"delta": text})));
                     events.push(self.update(index, "text_end", json!({"content": text})));
+                    self.recorded.push_str(&text);
+                    self.recorded.push('\n');
                     self.blocks.push(json!({"type": "text", "text": text}));
                 }
                 Some("thinking") => {
@@ -2501,6 +2690,17 @@ impl Stream {
         {
             events.push(self.update(index, "text_end", json!({"content": ""})));
         }
+        // zanagsu: the thinking took the live block's index: the live text
+        // moves to the next one (taking it as thinking blanked the answer
+        // until its record, or for good when the turn was cut there).
+        if let Some((index, text)) = self.live.clone()
+            && index < self.index
+        {
+            let index = self.index;
+            events.push(self.update(index, "text_start", json!({})));
+            events.push(self.update(index, "text_end", json!({"content": text})));
+            self.live = Some((index, text));
+        }
         // zanagsu: a record is whole, so its text is final, but the app shows
         // a message's text only once it ends. The record after it (the next
         // tool call) may not come for a while — Claude Code writes it after
@@ -2551,7 +2751,13 @@ impl Stream {
                 self.index
             }
         };
-        events.push(self.update(index, "text_end", json!({"content": text})));
+        // zanagsu: the same text grown at its end (the usual case while the
+        // pane writes) goes as its new part; only a change above it (a line
+        // re-wrapped, the head scrolled) sends the whole text again.
+        match self.live.as_ref().and_then(|(_, shown)| text.strip_prefix(shown.as_str())) {
+            Some(tail) => events.push(self.update(index, "text_delta", json!({"delta": tail}))),
+            None => events.push(self.update(index, "text_end", json!({"content": text}))),
+        }
         self.live = Some((index, text.to_string()));
         events
     }
@@ -2559,9 +2765,23 @@ impl Stream {
     /// zanagsu: take the live block away (the screen moved on, or a record
     /// that is not this message's arrived).
     fn unlive(&mut self) -> Vec<Value> {
-        let Some((index, _)) = self.live.take() else {
+        let Some((index, text)) = self.live.take() else {
             return Vec::new();
         };
+        // zanagsu: a message only the live block opened ends with its text
+        // (kept, like a turn that ends before the record), never empty: an
+        // empty end took the text away until its record came (seconds later,
+        // with the tool call it precedes), or for good when the turn was cut.
+        if !text.trim().is_empty() {
+            self.live = Some((index, text));
+            return self.close();
+        }
+        self.drop_live(index)
+    }
+
+    /// zanagsu: the live block goes for good: the item it showed is in the
+    /// chat already (its record replaced it).
+    fn drop_live(&mut self, index: usize) -> Vec<Value> {
         if self.live_opened && self.id.is_none() && self.blocks.is_empty() {
             return self.close();
         }
@@ -2609,24 +2829,33 @@ impl Stream {
         // zanagsu: a live block still shown (the turn ended before its record,
         // which can land 6-11 s late) stays as the message's text: ending it
         // empty took the answer away until the record came, or for good.
+        let mut kept = false;
         if let Some((_, text)) = self.live.take()
             && !text.trim().is_empty()
         {
             content.push(json!({"type": "text", "text": text}));
             self.kept = Some(text);
+            kept = true;
         }
         if content.is_empty() && !live_opened {
             return Vec::new();
         }
-        vec![json!({
-            "type": "message_end",
-            "message": {
-                "role": "assistant",
-                "content": content,
-                "usage": self.usage,
-                "stopReason": "stop",
-            },
-        })]
+        let mut message = json!({
+            "role": "assistant",
+            "content": content,
+            "usage": self.usage,
+            "stopReason": "stop",
+        });
+        // The app remembers it: the record that lands later replaces it.
+        if kept {
+            message["kept"] = json!(true);
+        }
+        // zanagsu: the end names its message, so the app never applies it to
+        // another one.
+        if let Some(id) = &self.ended {
+            message["id"] = json!(id);
+        }
+        vec![json!({"type": "message_end", "message": message})]
     }
 }
 
@@ -2803,6 +3032,25 @@ fn bare(text: &str) -> String {
         .collect()
 }
 
+/// zanagsu: a kept live text and the first record that lands after it are the
+/// same answer: one holds the other, or they start alike (the screen draws no
+/// markdown, may wrap a line twice or show only part of a long answer).
+fn kept_answer(kept: &str, record: &str) -> bool {
+    let (kept, record) = (bare(kept), bare(record));
+    if kept.is_empty() || record.is_empty() {
+        return false;
+    }
+    if kept.contains(&record) || record.contains(&kept) {
+        return true;
+    }
+    let common = kept
+        .chars()
+        .zip(record.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    common >= kept.chars().count().min(record.chars().count()).min(24)
+}
+
 /// zanagsu: the pane's live text and a record's text are the same answer:
 /// one holds the other once both are [`bare`] (the screen may show only the
 /// end of a long one, or the record the end of what scrolled).
@@ -2814,12 +3062,15 @@ fn same_answer(screen: &str, record: &str) -> bool {
 }
 
 /// zanagsu: whether `text` (the pane's live item) is one of the texts of the
-/// history's last answer, the assistant messages after the last prompt.
-fn in_last_answer(messages: &[Value], text: &str) -> bool {
+/// history's last answer, the assistant messages after the last prompt
+/// (`steers`, the messages sent mid-turn, are not one).
+fn in_last_answer(messages: &[Value], text: &str, steers: &[String]) -> bool {
     messages
         .iter()
         .rev()
-        .take_while(|message| message["role"] != "user")
+        .take_while(|message| {
+            message["role"] != "user" || steers.contains(&text_of(&message["content"]))
+        })
         .filter(|message| message["role"] == "assistant")
         .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
         .filter(|block| block["type"] == "text")
@@ -2841,6 +3092,11 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         .iter()
         .position(|line| spinner(line))
         .or_else(|| lines.iter().position(|line| rule(line)))?;
+    // zanagsu: a message sent mid-turn waits under the answer as its own
+    // block (`▎ the message`, `▎ ✿ queued`, `⎿  Queued · …`): it is not the
+    // item, and reading it as one left the answer without live text (frozen
+    // until its record came, then twice).
+    let end = queued_top(&lines[..end]).unwrap_or(end);
     // (Row 0 is Claude Code's status line and a rule may follow it: neither
     // is the answer's head, whichever layout the pane has.)
     let start = (1..end).rev().find(|&at| {
@@ -2850,10 +3106,12 @@ fn live_item(screen: &str) -> Option<(String, String)> {
     // An answer longer than the screen: its `●` scrolled off the top, and
     // every line left is its indented rest.
     let Some(start) = start else {
-        // (The row above it, if any, is Claude Code's own header.)
-        let first = lines[..end]
-            .iter()
-            .position(|line| line.starts_with("  ") && !line.trim().is_empty())?;
+        // (The rows above it, if any, are Claude Code's own header; zterm's
+        // pane header can take two, the second one indented too: both end in
+        // its `»`, and read as text they went out live and broke the merge.)
+        let first = lines[..end].iter().position(|line| {
+            line.starts_with("  ") && !line.trim().is_empty() && !line.trim_end().ends_with('»')
+        })?;
         if lines[first..end].iter().any(|line| {
             !line.is_empty() && (!line.starts_with("  ") || line.trim_start().starts_with('▎'))
         }) {
@@ -2871,6 +3129,25 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         let text = rest.join("\n").trim_end().to_string();
         return Some((lines[first].trim_end().to_string(), text));
     };
+    // zanagsu: a tool card under the answer (`▎ • Write {}` while Claude Code
+    // writes its arguments, `▎  read a.txt  ✓ 0.2s` once done) is no item to
+    // show live: the `●` above it is, the text before the tool, whose record
+    // Claude Code writes only with the tool call, seconds later. Reading the
+    // card as the item took that text away (the card replaced it, or no item
+    // for a second emptied the message).
+    let (start, end) = match is_card(lines[start]) {
+        false => (start, end),
+        true => {
+            let head = (1..start).rev().find(|&at| {
+                let line = lines[at];
+                !line.is_empty() && !line.starts_with(' ') && !line.starts_with('─') && !is_card(line)
+            })?;
+            let below = (head + 1..start)
+                .find(|&at| is_card(lines[at]))
+                .unwrap_or(start);
+            (head, below)
+        }
+    };
     let head = lines[start].trim_end();
     if let Some(first) = head.strip_prefix("● ") {
         let mut text = vec![first.to_string()];
@@ -2885,14 +3162,46 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         let text = text.join("\n").trim_end().to_string();
         return (!text.is_empty()).then(|| (head.to_string(), text));
     }
-    // A tool card is `▎  read a.txt   ✓ 0.2s` (two spaces after the bar). The
-    // person's prompt and the `▎ ❀ Working… 4s` status above the spinner use
-    // one space and are not an item of the answer.
-    if let Some(tool) = head.strip_prefix("▎  ") {
-        let tool = tool.trim();
-        return (!tool.is_empty()).then(|| (head.to_string(), format!("`▸ {tool}`")));
-    }
     None
+}
+
+/// zanagsu: where the messages waiting behind the turn start on the screen:
+/// the `▎ ✿ queued` row of the first one and its message's rows above it.
+fn queued_top(lines: &[&str]) -> Option<usize> {
+    let queued = |line: &str| {
+        line.trim_end()
+            .strip_prefix("▎ ")
+            .and_then(|rest| rest.split_once(' '))
+            .is_some_and(|(glyph, word)| {
+                glyph.chars().count() == 1
+                    && !glyph.chars().all(char::is_alphanumeric)
+                    && word == "queued"
+            })
+    };
+    let mut top = lines.iter().position(|line| queued(line))?;
+    while top > 0 && lines[top - 1].starts_with("▎ ") && !is_card(lines[top - 1]) {
+        top -= 1;
+    }
+    Some(top)
+}
+
+/// zanagsu: a tool card of the pane: the bar and two spaces (`▎  read a.txt
+/// ✓ 0.2s`) or the bar, a glyph and a space (`▎ • Write {}`, `▎ <icon> read
+/// a.txt`). The person's prompt (`▎ hola`) and the status above the spinner
+/// (`▎ ❀ Working… 4s`) are not cards.
+fn is_card(line: &str) -> bool {
+    let Some(rest) = line.trim_end().strip_prefix("▎ ") else {
+        return false;
+    };
+    if elapsed_status(line) || line.contains("… (") || line.trim_end().ends_with('…') || rest.trim().is_empty() {
+        return false;
+    }
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(' ') => true,
+        Some(glyph) => !glyph.is_alphanumeric() && chars.next() == Some(' '),
+        None => false,
+    }
 }
 
 // zanagsu: the same reading as the direct path (a loaded tool as a line, error
@@ -2919,6 +3228,24 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use pane_host::{EventStream, PaneInfo};
+
+    /// The live text after each update that changes it: a whole text
+    /// (`text_end`) or the last one grown by its new part (`text_delta`).
+    fn live_texts(events: &[Value]) -> Vec<String> {
+        let mut texts: Vec<String> = Vec::new();
+        for update in events.iter().map(|event| &event["assistantMessageEvent"]) {
+            match update["type"].as_str() {
+                Some("text_end") => texts.push(update["content"].as_str().unwrap().to_string()),
+                Some("text_delta") => {
+                    let grown = texts.last().cloned().unwrap_or_default()
+                        + update["delta"].as_str().unwrap();
+                    texts.push(grown);
+                }
+                _ => {}
+            }
+        }
+        texts
+    }
 
     pub(super) fn fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/follow-transcript.jsonl")
@@ -2989,6 +3316,10 @@ mod tests {
         assert_eq!(live_item(&screen("thinking.txt")), None);
         // Prompt just sent: nothing to show yet.
         assert_eq!(live_item(&screen("prompt-sent.txt")), None);
+        // A message sent mid-answer waits under it: the answer is the item.
+        let (_, text) = live_item(&screen("queued-mid-answer.txt")).unwrap();
+        assert!(text.ends_with("L28-12: El soporte técnico resp"), "{text}");
+        assert!(!text.contains("MSG-28") && !text.contains("Queued"), "{text}");
         // The head of an answer streaming in, no spinner (just the rule).
         let (head, text) = live_item(&screen("answer-head.txt")).unwrap();
         assert_eq!(head, "● 1. Sonó el despertador.");
@@ -3026,6 +3357,18 @@ mod tests {
         assert!(text.ends_with("2. El"), "{text}");
         let (_, text) = live_item(&screen("answer-streaming-after-tool.txt")).unwrap();
         assert!(text.ends_with("15. El número"), "{text}");
+        // zanagsu: a tool card under the text (its arguments being written,
+        // or done) is not the item: the text before the tool still is.
+        for card in ["▎ • Write {}", "▎  write big.txt   ✓ 0.1s", "▎ \u{f15c} read a.txt  ✓ 0.2s"] {
+            let scr = format!("▎ hola\n\n● PASO: voy a escribir\n  big.txt\n{card}\n\n─ ✿ working ─\n› \n");
+            assert_eq!(
+                live_item(&scr),
+                Some(("● PASO: voy a escribir".to_string(), "PASO: voy a escribir\nbig.txt".to_string())),
+                "{card}"
+            );
+        }
+        // Only a card since the prompt: nothing to show.
+        assert_eq!(live_item("▎ hola\n\n▎ • Write {}\n\n─ ✿ working ─\n› \n"), None);
     }
 
     /// A host in memory: nobody runs anything, and what the caller did shows
@@ -3380,11 +3723,7 @@ mod tests {
         follow.live(&mut out).unwrap();
         let events = events_from(&out);
         assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
-        let texts: Vec<_> = events
-            .iter()
-            .filter(|event| event["assistantMessageEvent"]["type"] == "text_end")
-            .map(|event| event["assistantMessageEvent"]["content"].as_str().unwrap())
-            .collect();
+        let texts = live_texts(&events);
         assert_eq!(texts, ["Miro los", "Miro los videos  \nuno por uno."]);
 
         // Its record lands in the same message, once, and the screen's item
@@ -3408,7 +3747,8 @@ mod tests {
         );
         assert_eq!(events.last().unwrap()["type"], "message_end");
 
-        // A tool drawn before its record: live, then the call in its place.
+        // A tool card drawn before its record is no live text (the answer
+        // above it is already the chat's): the call opens its own message.
         show("● Miro los videos\n  uno por uno.\n\n▎  Bash ls");
         let mut out = Vec::new();
         follow.live(&mut out).unwrap();
@@ -3425,13 +3765,7 @@ mod tests {
             .collect();
         assert_eq!(
             updates,
-            [
-                "text_start",
-                "text_end",
-                "toolcall_start",
-                "toolcall_delta",
-                "toolcall_end"
-            ]
+            ["toolcall_start", "toolcall_delta", "toolcall_end"]
         );
 
         // The screen moving on to something that is not an item (thinking)
@@ -3498,7 +3832,7 @@ mod tests {
     }
 
     /// zanagsu: the pane ended its turn and the answer's record is later than
-    /// `RECORD_WAIT` (real ones land 6-11 s late): the turn closes with the
+    /// `CLOSE_WAIT` (real ones land 6-11 s late): the turn closes with the
     /// live text as the message's own, and the record that lands after it is
     /// that message, not another. Before, the close sent `content: []`: the
     /// answer vanished until the record came (it blinked), or for good.
@@ -3514,7 +3848,7 @@ mod tests {
         let mut out = Vec::new();
         follow.live(&mut out).unwrap();
         // The pane is done; the record is late.
-        follow.closing = Some(Instant::now() - RECORD_WAIT - Duration::from_millis(100));
+        follow.closing = Some(Instant::now() - CLOSE_WAIT - Duration::from_millis(100));
         let mut out = Vec::new();
         follow.tick(&mut out).unwrap();
         let events = events_from(&out);
@@ -3525,7 +3859,9 @@ mod tests {
             json!([{"type": "text", "text": "Sí, terminé  \ntodo."}])
         );
         assert_eq!(of_type(&events, "agent_settled").len(), 1);
-        // The record lands, with its markdown: nothing new in the chat.
+        assert_eq!(ends[0]["message"]["kept"], true);
+        // The record lands, with its markdown: it takes the kept message's
+        // place (the app reopens that item), no second message.
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -3535,8 +3871,14 @@ mod tests {
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
         let events = events_from(&out);
-        assert!(of_type(&events, "message_start").is_empty(), "{events:?}");
-        assert!(of_type(&events, "message_end").is_empty(), "{events:?}");
+        let starts = of_type(&events, "message_start");
+        assert_eq!(starts.len(), 1, "{events:?}");
+        assert_eq!(starts[0]["message"]["replacesKept"], true);
+        let ends = of_type(&events, "message_end");
+        assert_eq!(
+            ends[0]["message"]["content"],
+            json!([{"type": "text", "text": "Sí, **terminé** todo."}])
+        );
         // The next answer is chat as ever.
         writeln!(file, "{}", json!({"type": "assistant", "message": {"id": "m10", "content": [{"type": "text", "text": "Otra cosa."}]}})).unwrap();
         file.flush().unwrap();
@@ -3561,7 +3903,7 @@ mod tests {
         follow.busy = true;
         let mut out = Vec::new();
         follow.live(&mut out).unwrap();
-        follow.closing = Some(Instant::now() - RECORD_WAIT - Duration::from_millis(100));
+        follow.closing = Some(Instant::now() - CLOSE_WAIT - Duration::from_millis(100));
         let mut out = Vec::new();
         follow.tick(&mut out).unwrap();
         let mut file = std::fs::OpenOptions::new()
@@ -3609,11 +3951,7 @@ mod tests {
         let events = events_from(&out);
         assert_eq!(of_type(&events, "message_start").len(), 1, "{events:?}");
         assert!(of_type(&events, "message_end").is_empty(), "{events:?}");
-        let texts: Vec<_> = events
-            .iter()
-            .filter(|event| event["assistantMessageEvent"]["type"] == "text_end")
-            .map(|event| event["assistantMessageEvent"]["content"].as_str().unwrap())
-            .collect();
+        let texts = live_texts(&events);
         assert_eq!(
             texts,
             ["Miro los videos", "Miro los videos  \nuno por uno."],
@@ -3696,6 +4034,10 @@ mod tests {
         assert!(follow.busy);
         let done = pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"done"}"#).unwrap();
         follow.on_event(&done, &mut out).unwrap();
+        // zanagsu: it waits for the turn's last records, then ends anyway.
+        assert!(follow.busy && follow.closing.is_some());
+        follow.closing = Some(Instant::now() - CLOSE_WAIT - Duration::from_millis(100));
+        follow.tick(&mut out).unwrap();
         let events = events_from(&out);
         assert_eq!(of_type(&events, "agent_start").len(), 1);
         assert_eq!(of_type(&events, "agent_end").len(), 1);

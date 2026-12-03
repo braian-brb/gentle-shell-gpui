@@ -1336,8 +1336,25 @@ impl SessionView {
             self.capture = Some(builtins::Capture::new(self.capture_seq, &text));
             self.capture_seq
         });
+        // zanagsu: a steer the followed pane took as a turn of its own (the
+        // last one was only waiting for its records): it is a reply to wait
+        // for after all, so its bubble shows now rather than when its record
+        // comes (~300 ms later).
+        let steered = steer.then(|| {
+            let shown: Vec<_> = images.iter().map(|a| a.image.clone()).collect();
+            (text.clone(), shown)
+        });
         self.request(command, cx, move |this, result, cx| {
             let reply = this.report(result);
+            if let Some((text, shown)) = steered
+                && reply
+                    .as_ref()
+                    .is_some_and(|data| data["disposition"] == "started")
+            {
+                let idle = !this.busy();
+                this.live
+                    .expect_reply(&text, shown, this.transcript.items.len(), idle);
+            }
             if reply.is_some() {
                 this.live.reply_acknowledged();
             } else {
