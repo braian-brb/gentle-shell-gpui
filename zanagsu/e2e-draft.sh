@@ -155,7 +155,7 @@ export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -
 gs_pid=$!
 pids="$pids $gs_pid"
 wait_for 30 sh -c "[ \"\$(swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length')\" != 0 ]" || fail "no desktop window"
-sleep 1
+sleep 3
 wtype -s 300 -k Escape; sleep 0.4
 
 echo "== real claude (haiku) in pane $pane"
@@ -170,7 +170,7 @@ z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state 
 z keys "$pane" Enter >/dev/null
 wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
 wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane $pane( |\$)'" || fail "the desktop never followed pane $pane"
-wait_for 6 is_box "" || true
+sleep 3
 is_box "" || fail "the box is not empty at the start: '$(box)'"
 shot 0-up
 # A desktop that just came up (or was reopened) under load (the gate's lanes)
@@ -229,7 +229,7 @@ gs_pid=$!
 pids="$pids $gs_pid"
 wait_for 30 sh -c "[ \"\$(swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length')\" != 0 ]" || fail "no desktop window after reopening"
 wait_for 20 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane $pane( |\$)' | grep -vx '$old_bridge'" || fail "the reopened desktop never followed pane $pane"
-wait_for 6 is_box "" || true
+sleep 3
 is_box "" || fail "the box is not empty after reopening: '$(box)'"
 z read "$pane" --visible | grep -q "Claude Code v" || fail "the pane is not on Claude Code's welcome screen"
 warm_up "0. reopened desktop"
