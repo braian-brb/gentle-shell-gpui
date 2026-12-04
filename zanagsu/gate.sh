@@ -319,6 +319,10 @@ case " $(echo $lanes | tr , " ") " in *" hot"*)
                 sh zanagsu/hot-app.sh prebuild "$pre" >"$plog" 2>&1 9>&- &&
                 { [ -z "$key" ] || echo "$key" >"$pre/.key"; }) &
             prebuild_pid=$!
+            # latency (31 s, response timings) went red beside the prebuild's own
+            # builds in the 4 gates after 02:22 that had one, 8/23 against 7/57
+            # without: it runs alone, once the prebuild is done (below).
+            alone="$alone latency"
             if [ -n "$key" ]; then echo "note  hot prebuild started ($pre, log: $plog)"
             else echo "note  hot prebuild started ($pre, log: $plog; dirty tree under GATE_HERE=1: not reused later)"; fi
         fi
@@ -468,6 +472,8 @@ for lane in $lanes; do
     ) &
 done
 wait
+# A step left the lanes because of the prebuild: its builds end first.
+if [ -n "$prebuild_pid" ]; then wait "$prebuild_pid"; prebuild_pid=""; fi
 for st in $after; do
     echo "note  $st: after the lanes, alone"
     step "$st"
