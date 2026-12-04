@@ -21,6 +21,8 @@
 //! | Alt+Shift+L K / Alt+Shift+J I | next / previous pane |
 //! | Ctrl+Shift+B | sidebar |
 //! | Ctrl+Shift+P | palette |
+//!
+//! With the focus in a terminal, Alt+D/W/V/F/S go to the shell (readline): see [`SHELL_KEYS`].
 
 use std::path::{Path, PathBuf};
 
@@ -124,6 +126,26 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-shift-p", OpenPalette, None),
     ]);
+    cx.bind_keys(shell_keys());
+}
+
+/// Alt+D/W/V/F/S are readline's (kill word, kill word back, …, forward word)
+/// in a terminal: there they go to the shell, a deeper context than the
+/// window's bindings above, and stay the desktop's everywhere else (the
+/// chat included). From a terminal their actions keep other keys: Alt+E /
+/// Ctrl+Shift+PgDn (agents), Alt+Q / Alt+Shift+X (close), Ctrl+PgDn / PgUp
+/// (tabs), the leader + V or the menu (split right).
+pub(crate) const SHELL_KEYS: [&str; 5] = ["alt-d", "alt-w", "alt-v", "alt-f", "alt-s"];
+
+fn shell_keys() -> Vec<KeyBinding> {
+    use crate::features::terminal::{KEY_CONTEXT, SendKeystroke};
+    SHELL_KEYS
+        .iter()
+        .map(|key| {
+            let ks = gpui_kit::Keystroke::parse(key).expect("valid keystroke");
+            KeyBinding::new(key, SendKeystroke(ks), Some(KEY_CONTEXT))
+        })
+        .collect()
 }
 
 impl Workspace {
@@ -567,5 +589,45 @@ mod alt_a_tests {
             alt_a_pick(PaneKind::Terminal, Path::new("/x"), &agents),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod shell_keys_tests {
+    use super::{NextAgent, SHELL_KEYS, shell_keys};
+    use gpui::{Action as _, KeyBinding, KeyContext, Keystroke, TestAppContext};
+
+    /// Punto 85: in a terminal Alt+D/W/V/F/S reach the shell; anywhere else
+    /// (the chat) the window's binding still runs.
+    #[gpui::test]
+    fn alt_readline_keys_go_to_the_shell_only_in_a_terminal(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            cx.bind_keys(SHELL_KEYS.map(|k| KeyBinding::new(k, NextAgent, None)));
+            cx.bind_keys(shell_keys());
+        });
+        fn first(cx: &mut TestAppContext, contexts: &[&str], key: &'static str) -> Option<String> {
+            let contexts: Vec<_> = contexts.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
+            cx.update(|cx| {
+                cx.key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[Keystroke::parse(key).unwrap()], &contexts)
+                    .0
+                    .first()
+                    .map(|b| b.action().name().to_string())
+            })
+        }
+        for key in SHELL_KEYS {
+            assert_eq!(
+                first(cx, &["GentleWorkspace", "Terminal"], key).as_deref(),
+                Some("terminal::SendKeystroke"),
+                "{key} in a terminal"
+            );
+            assert_eq!(
+                first(cx, &["GentleWorkspace", "Chat"], key).as_deref(),
+                Some(NextAgent.name()),
+                "{key} outside a terminal"
+            );
+        }
     }
 }

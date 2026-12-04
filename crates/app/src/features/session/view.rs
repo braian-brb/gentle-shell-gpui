@@ -2777,8 +2777,10 @@ impl Render for SessionView {
         self.list.follow_rem_size(rem_size);
         let scroll = self.scroll_estimate();
         let width = self.pane_width.clone();
+        let height = self.pane_height.clone();
         let view = cx.entity_id();
         let narrow = self.pane_width.get() < f32::from(rems(NARROW / 16.).to_pixels(rem_size));
+        self.cap_composer_rows(rem_size, cx);
         // An expanded generative UI surface takes the conversation's place;
         // the composer stays, to talk about it. A web view there hides while
         // the `/` menu, which opens over it, is up, or the tab isn't shown.
@@ -2830,8 +2832,10 @@ impl Render for SessionView {
                 canvas(
                     move |bounds, _, cx| {
                         let w = f32::from(bounds.size.width);
-                        if (w - width.get()).abs() > 1. {
+                        let h = f32::from(bounds.size.height);
+                        if (w - width.get()).abs() > 1. || (h - height.get()).abs() > 1. {
                             width.set(w);
+                            height.set(h);
                             cx.notify(view);
                         }
                     },
