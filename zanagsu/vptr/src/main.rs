@@ -64,10 +64,16 @@ fn main() {
     let t0 = Instant::now();
     let now = || t0.elapsed().as_millis() as u32;
     let pause = || std::thread::sleep(Duration::from_millis(80));
-    pointer.motion_absolute(now(), x, y, w, h);
-    pointer.frame();
-    queue.roundtrip(&mut state).unwrap();
-    pause();
+    // A new virtual pointer gives the seat its pointer capability only now:
+    // the app has to see it and bind a wl_pointer before any event reaches
+    // it, so wait for that, then hover (two moves) before pressing.
+    std::thread::sleep(Duration::from_millis(400));
+    for dx in [1, 0] {
+        pointer.motion_absolute(now(), x + dx, y, w, h);
+        pointer.frame();
+        queue.roundtrip(&mut state).unwrap();
+        pause();
+    }
     if args.get(2).map(String::as_str) == Some("click") {
         pointer.button(now(), 0x110, ButtonState::Pressed);
         pointer.frame();
