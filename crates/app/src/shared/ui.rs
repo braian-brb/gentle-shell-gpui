@@ -1287,7 +1287,7 @@ pub(crate) fn request_slow_frame(window: &mut Window, cx: &mut App) {
 
 /// [`request_frame_in`] at the caller's own pace, off the [`FRAME_GRID`]:
 /// for motion that has to look smooth (the backdrop scene, a GIF), which at
-/// the grid's 10 frames a second steps visibly. Nothing with reduced motion.
+/// the grid's 30 frames a second can step visibly. Nothing with reduced motion.
 #[track_caller]
 pub(crate) fn request_frame_paced(delay: Duration, window: &mut Window, cx: &mut App) {
     request_frame_from(std::panic::Location::caller(), delay, false, window, cx);
@@ -1350,15 +1350,18 @@ fn request_frame_from(
     .detach();
 }
 
-/// The step every slow clock shares: 10 frames a second for the whole
-/// window, however many indicators run (vsync asks, like the composer's
+/// The step every slow clock shares: 30 frames a second for the whole
+/// window, however many indicators run, the pace a 33 ms spinner was made
+/// for; at 100 ms the tab and sidebar spinners, pulses and shimmers stepped
+/// visibly (vsync asks, like the composer's
 /// kisses and the answers' fade, don't go through it).
-const FRAME_GRID: Duration = Duration::from_millis(100);
+const FRAME_GRID: Duration = Duration::from_millis(33);
 
 /// When a frame asked at `asked` for `delay` later draws: the [`FRAME_GRID`]
 /// point nearest `asked + delay`, never at or before `asked`'s own point, so
-/// a 33 ms spinner and a 120 ms glyph both step on the next 100 ms mark
-/// and a 1 s clock on the tenth. Points count from [`live_clock`]'s start.
+/// a 33 ms spinner steps on the next mark, a 120 ms glyph on the fourth
+/// and a 1 s clock on the thirtieth, all on frames they share. Points count
+/// from [`live_clock`]'s start.
 fn on_frame_grid(asked: std::time::Instant, delay: Duration) -> std::time::Instant {
     let start = clock_start();
     let grid = FRAME_GRID.as_nanos();
