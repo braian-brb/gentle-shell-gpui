@@ -13,8 +13,10 @@
 # Fixed checkout: it tests the COMMITTED HEAD of the tree it is called from
 # (a tree with uncommitted changes to tracked files is RED: they would go
 # untested; GATE_DIRTY_OK=1 tests HEAD anyway, with a warning). Under a
-# flock it moves the detached worktree ~/Dev/gentle-shell-gpui-gate
-# (GATE_DIR=...; created on first use) to that sha with `git checkout
+# flock it moves a detached worktree (~/Dev/gentle-shell-gpui-gate, or
+# -gate-2 / -gate-3 when another gate holds that one: a pool, so the gates
+# of two sessions run at once; GATE_SLOTS=n, GATE_DIR=... for one checkout;
+# created on first use) to that sha with `git checkout
 # --detach -f` (only the files that changed are rewritten, so cargo's mtimes
 # stay right), builds there and runs that tree's e2e. Its target is seeded once
 # (reflink copy of target/release and target/hot from this tree or the main
@@ -79,6 +81,8 @@ trap stop_prebuild EXIT
 trap 'stop_prebuild; exit 130' INT
 trap 'stop_prebuild; exit 143' TERM
 
+blog=$state/build.log
+plog=$state/hot-prebuild.log
 if [ "${GATE_HERE:-}" = 1 ]; then
     here=$src
     dir=$here/target
@@ -97,9 +101,35 @@ else
             red_exit " dirty tree"
         fi
     fi
-    here=${GATE_DIR:-$HOME/Dev/gentle-shell-gpui-gate}
-    exec 9>"$state/gate.lock"
-    flock -n 9 || { echo "note  another gate holds $state/gate.lock: waiting"; flock 9; }
+    # A pool of checkouts, each with its lock and its target: two sessions'
+    # gates run side by side (in one checkout they took turns, each moving it
+    # to its sha and rebuilding the other's release and hot prebuild: 219 and
+    # 253 s for a 45 s gate). The first free slot is taken; with all busy,
+    # the first to free up. GATE_SLOTS=n (3); GATE_DIR=... is one checkout.
+    base=$HOME/Dev/gentle-shell-gpui-gate
+    slot=""
+    if [ -n "${GATE_DIR:-}" ]; then
+        here=$GATE_DIR
+        exec 9>"$state/gate.lock"
+        flock -n 9 || { echo "note  another gate holds $state/gate.lock: waiting"; flock 9; }
+    else
+        said=""
+        while :; do
+            i=1
+            while [ $i -le "${GATE_SLOTS:-3}" ]; do
+                sfx=""; [ $i -gt 1 ] && sfx=-$i
+                exec 9>"$state/gate$sfx.lock"
+                if flock -n 9; then slot=$sfx; break 2; fi
+                i=$((i + 1))
+            done
+            [ -n "$said" ] || { echo "note  ${GATE_SLOTS:-3} gates running (every slot's lock is held): waiting"; said=1; }
+            sleep 1
+        done
+        here=$base$slot
+    fi
+    # A slot's own build logs.
+    blog=$state/build$slot.log
+    plog=$state/hot-prebuild$slot.log
     if [ ! -d "$here" ]; then
         git -C "$src" worktree add -q --detach "$here" "$sha" || { echo "FAIL  worktree add $here"; red_exit " checkout"; }
     fi
@@ -111,7 +141,8 @@ else
     main=$(cd "$(git -C "$src" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
     for p in release hot; do
         [ -e "$dir/$p" ] && continue
-        for from in "$src/target" "$main/target"; do
+        for from in "$base/target" "$src/target" "$main/target"; do
+            [ "$from" = "$dir" ] && continue
             [ -d "$from/$p" ] || continue
             mkdir -p "$dir"
             cp -r --reflink=always --preserve=timestamps "$from/$p" "$dir/" &&
@@ -140,11 +171,11 @@ case " ${*:-hot} " in *hot*)
         else
             rm -f "$pre/.key" "$pre/A/.ready" "$pre/B/.ready" "$pre/salt/.ready"
             (cd "$here" && HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib \
-                sh zanagsu/hot-app.sh prebuild "$pre" >"$state/hot-prebuild.log" 2>&1 9>&- &&
+                sh zanagsu/hot-app.sh prebuild "$pre" >"$plog" 2>&1 9>&- &&
                 { [ -z "$key" ] || echo "$key" >"$pre/.key"; }) &
             prebuild_pid=$!
-            if [ -n "$key" ]; then echo "note  hot prebuild started ($pre, log: $state/hot-prebuild.log)"
-            else echo "note  hot prebuild started ($pre, log: $state/hot-prebuild.log; dirty tree under GATE_HERE=1: not reused later)"; fi
+            if [ -n "$key" ]; then echo "note  hot prebuild started ($pre, log: $plog)"
+            else echo "note  hot prebuild started ($pre, log: $plog; dirty tree under GATE_HERE=1: not reused later)"; fi
         fi
         export HOT_A=$pre/A HOT_B=$pre/B HOT_SALT=$pre/salt
     fi ;;
@@ -162,8 +193,8 @@ if [ -z "${GS_BIN:-}" ] && [ "${GATE_NO_BUILD:-}" != 1 ]; then
         --config 'profile.release.package.gentle-keep.opt-level=0' \
         --config 'profile.release.package.pane-host.opt-level=0' \
         --config 'profile.release.package.pi-rpc.opt-level=0' \
-        --config 'profile.release.package.claude-direct.opt-level=3') >"$state/build.log" 2>&1 ||
-        { echo "FAIL  build: see $state/build.log"; red_exit " build"; }
+        --config 'profile.release.package.claude-direct.opt-level=3') >"$blog" 2>&1 ||
+        { echo "FAIL  build: see $blog"; red_exit " build"; }
     build_s=$(( $(date +%s) - t ))
     echo "ok    build ($build_s s)"
     GS_BIN=$dir/release/gentle-shell-gpui
