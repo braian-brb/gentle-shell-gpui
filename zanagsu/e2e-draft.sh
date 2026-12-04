@@ -56,7 +56,7 @@
 #   sh zanagsu/e2e-draft.sh a    cases 0-6 (no turns)
 #   sh zanagsu/e2e-draft.sh b    cases 7-8 (pastes its own image chip first)
 #   sh zanagsu/e2e-draft.sh c    cases 9-13
-#   sh zanagsu/e2e-draft.sh d    cases 14-18 (each case leaves the box empty: c ran 70 s as one)
+#   sh zanagsu/e2e-draft.sh d    cases 14-19 (each case leaves the box empty: c ran 70 s as one)
 #   sh zanagsu/e2e-draft.sh      all of them, in series, in one scaffold
 # USES THE REAL CLAUDE ACCOUNT (haiku): cases 7 and 8 send two short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
@@ -461,6 +461,24 @@ wait_for 4 is_row_x || fail "18: after erasing the space the box row is '$(row)'
 n_bs=12; bs
 box_settles "" "18 erased"
 
+echo "== 19. a word fixed mid-draft: no kill key reaches the box (no ctrl+y hint)"
+# The push of a change that is not at the end emptied the box with ctrl+u
+# and retyped it: Claude Code then drew 'ctrl+y to paste deleted text' over
+# the end of a long draft's row, and the composer took the hint glued into
+# the text (04/12: «anteriormctrl+y to paste deleted text ahora…»).
+long="mira claramente se ve que hay mucho lag y se ve raro anteriormente funcionaba mas fluido ahora la gpu esta alta"
+wtype -s 5 "$long"
+box_settles "$long" "19 typed"
+wtype -s 50 -k Left -k Left -k Left -k Left
+wtype -s 100 "muy "
+box_settles "${long% alta} muy alta" "19 fixed mid-draft"
+z read "$pane" --visible | grep -q 'to paste deleted text' &&
+    fail "19: the box was emptied with a kill key (Claude Code shows its ctrl+y hint)"
+pre="${long% alta} muy "
+n_bs=${#pre}; bs
+wtype -s 30 -k Delete -k Delete -k Delete -k Delete
+box_settles "" "19 erased"
+
 fi
 
-echo "OK ($G): composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt, a long paste in the box kept, a stopped prompt back in the composer, a draft ending in a space typed on)"
+echo "OK ($G): composer <-> box draft (typed, erased for good, wrapped, zterm's text taken, typed text kept while the box was unknown, erased after an image chip, the box's image sent as an image, the box's and the composer's images sent together, zterm's text kept when both sides type, and after a dialog, /copy emptied, !cmd run in the pane, --release typed, 4 lines as lines, a paste starting with ! sent as a prompt, a long paste in the box kept, a stopped prompt back in the composer, a draft ending in a space typed on, a word fixed mid-draft without a kill key)"
