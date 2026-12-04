@@ -140,17 +140,18 @@ box_settles() {
 }
 bs() { i=0; set --; while [ $i -lt "$n_bs" ]; do set -- "$@" -k BackSpace; i=$((i + 1)); done; wtype -s 30 "$@"; }
 # The box's backspaces are dropped under load (04/12: the box kept the draft's
-# tail with no push after them: 'es', 'esc', 'alta', 'co'), so an erase goes in
-# chunks of 8 with a wait for the box between them, never in one burst.
+# tail with no push after them: 'es', 'esc', 'alta', 'co'), so an erase sends
+# the burst once and, if the box did not shrink, sends 8 more up to 4 times.
+shorter() { [ "$(box | wc -c)" -lt "$1" ]; }
 erase() {
     left=$1
     e=0
-    until is_box ""; do
-        [ "$left" -gt 8 ] && n_bs=8 || n_bs=$left
-        bs
-        left=$((left - n_bs)); [ "$left" -lt 4 ] && left=4
-        wait_for 3 is_box "" && break
-        e=$((e + 1)); [ $e -ge 10 ] && break
+    while ! is_box "" && [ "$e" -lt 4 ]; do
+        n=$(box | wc -c)
+        n_bs=$left; bs
+        left=8
+        wait_for 2 shorter "$n"
+        e=$((e + 1))
     done
     box_settles "" "$2"
 }
