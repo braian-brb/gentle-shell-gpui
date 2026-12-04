@@ -3025,6 +3025,11 @@ impl Render for SessionView {
         }
         // Where the task list shows (Configuration › Appearance).
         let todo_look = self.todo_style_now(rem_size, cx);
+        // zanagsu: toggle_todo paints only the end state; whatever style draws the
+        // tasks (island, line, corner, drawer) keeps animating while they move.
+        if self.todo_moving() {
+            ui::request_animation_frame(window);
+        }
         let todo_floats = self.todo_panel_floats(rem_size);
         let main = v_flex()
             .relative()
@@ -3211,13 +3216,7 @@ impl Render for SessionView {
             )
             .when_some(
                 (!surface_open && todo_look == TodoStyle::Island)
-                    .then(|| {
-                        // zanagsu: the island keeps animating while it moves.
-                        if self.todo_moving() {
-                            ui::request_animation_frame(window);
-                        }
-                        self.render_todo_island(rem_size, cx)
-                    })
+                    .then(|| self.render_todo_island(rem_size, cx))
                     .flatten(),
                 |this, island| this.child(island),
             )
