@@ -850,7 +850,8 @@ impl PanelView {
             check
                 .with_animation(
                     SharedString::from(format!("genui-item-done-{}", item.id)),
-                    Animation::new(std::time::Duration::from_millis(260)),
+                    Animation::new(std::time::Duration::from_millis(260))
+                        .with_easing(ease_out_quint()),
                     |d, t| {
                         let s = ui::spring(t);
                         d.opacity(s.min(1.))
