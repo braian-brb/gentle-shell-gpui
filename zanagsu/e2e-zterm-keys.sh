@@ -145,8 +145,8 @@ shot 1-space1
 echo "== 1b. in a shell, Alt+D/W/V/F/S are readline's: they reach the shell, the layout stays"
 panes() { z ls | jq -s length; }
 before=$(panes)
-wtype -s 300 "cat -v" -k Return; sleep 0.8
-key -M alt d w v f s -m alt
+wtype -s 300 'read -r x; printf "%s\n" "$x" | cat -v' -k Return; sleep 0.8
+key -M alt dwvfs -m alt
 key -k Return
 n=0
 until z read "$p1" 2>/dev/null | grep -qF '^[d^[w^[v^[f^[s'; do
@@ -155,7 +155,6 @@ until z read "$p1" 2>/dev/null | grep -qF '^[d^[w^[v^[f^[s'; do
 done
 [ "$(spaces)" = 3 ] || fail "Alt+W in a shell closed a space ($(spaces) left)"
 [ "$(panes)" = "$before" ] || fail "Alt+V/W in a shell changed the panes ($before -> $(panes))"
-key -M ctrl c -m ctrl
 got=$(typed_in E2E-READLINE)
 [ "$got" = "$p1" ] || fail "after Alt+D/W/V/F/S typed in pane $got, wanted $p1 (Alt+F/S moved the tab?)"
 shot 1b-readline
