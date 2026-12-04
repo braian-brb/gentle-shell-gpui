@@ -316,16 +316,24 @@ fi
 [ "$par" -gt "$n_lanes" ] && par=$n_lanes
 [ "$par" -lt 1 ] && par=1
 [ "$par" -lt "$n_lanes" ] && echo "note  $load of $cpus CPUs busy: $par of $n_lanes lanes at once"
-# A token per slot in a fifo (fd 8): a lane takes one to start and gives it back.
-mkfifo "$run/slots"
-exec 8<>"$run/slots"
-i=0; while [ $i -lt "$par" ]; do echo >&8; i=$((i + 1)); done
+# One lock file per slot, shared by every gate on the machine (fd 8): a lane
+# holds one while it runs. Two gates at once share the $par slots instead of
+# running 15 lanes each (both measured a free machine at the start, ran 30
+# lanes and retried 4-6 red ones alone: 250-280 s each).
+mkdir -p "$state/lanes"
 for lane in $lanes; do
-    read -r _ <&8
-    ( for st in $(echo "$lane" | tr , ' '); do step "$st"; done; echo >&8 ) &
+    (
+        i=1
+        while :; do
+            exec 8>"$state/lanes/$i.lock"
+            flock -n 8 && break
+            i=$((i + 1))
+            [ $i -gt "$par" ] && { i=1; sleep 0.3; }
+        done
+        for st in $(echo "$lane" | tr , ' '); do step "$st"; done
+    ) &
 done
 wait
-exec 8>&-
 for st in $after; do
     echo "note  $st: after the lanes, alone"
     step "$st"
