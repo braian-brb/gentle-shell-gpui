@@ -36,7 +36,10 @@
 # Hot builds: `hot-app.sh prebuild <target>/hot/pre` starts beside the cargo
 # build (A + salted base in parallel, then B); e2e-hot-daily and
 # e2e-hot-follow get them as HOT_A/HOT_B/HOT_SALT and wait for each .ready,
-# so they build nothing themselves and can run at once.
+# so they build nothing themselves and can run at once. Only a hot-daily or
+# hot-follow step starts it (rapido, draft, chat: none), and one at a time on
+# the machine (flock $state/prebuild.lock): a second gate waits and reuses
+# that prebuild's .key when it matches, instead of compiling again.
 # Lanes: every lane runs at once; the steps of one lane run in order. draft,
 # live and hot-follow run split in groups (name:group), one process each.
 # A step listed in $alone leaves its lane and runs after the lanes, alone.
@@ -297,38 +300,59 @@ else
 fi
 
 # The hot e2e's builds, ahead and beside the release build (another target dir).
-case " $(echo $lanes | tr , " ") " in *" hot"*)
-    if [ -f "$here/zanagsu/e2e-hot-daily.sh" ] && grep -q '^prebuild)' "$here/zanagsu/hot-app.sh"; then
-        pre=$dir/hot/pre
-        # The builds only differ by what goes into them: the same crates,
-        # Cargo files, hot-app.sh and rustc as the last prebuild reuse its A,
-        # B and salt (still two app builds of other -C metadata and another
-        # base: what the e2e check). A gate on a commit that only touched
-        # e2e scripts or docs skips the 40-85 s.
-        key=$(git -C "$here" rev-parse HEAD:crates HEAD:Cargo.toml HEAD:Cargo.lock HEAD:zanagsu/hot-app.sh 2>/dev/null |
-            tr '\n' ' ')$(rustc -V 2>/dev/null)
-        # GATE_HERE=1 builds the working tree, not HEAD: dirty, the key
-        # (HEAD's trees) says nothing about it, so no reuse and no .key.
-        [ "${GATE_HERE:-}" = 1 ] && [ -n "$dirty" ] && key=""
-        if [ -n "$key" ] && [ -f "$pre/A/.ready" ] && [ -f "$pre/B/.ready" ] && [ -f "$pre/salt/.ready" ] &&
-            [ "$(cat "$pre/.key" 2>/dev/null)" = "$key" ]; then
-            echo "note  hot prebuild reused ($pre: same crates, Cargo files, hot-app.sh and rustc)"
-        else
+# Only a hot-daily or hot-follow step needs them: this was the critical path
+# (hot-daily 9 s without the prebuild, 90-240 s with), and two gates building
+# at once made them all 6-7x slower, so the prebuild runs under one lock.
+need_pre=""
+for st in $(echo "$lanes" | tr , ' '); do
+    case ${st%%:*} in hot-daily | hot-follow) need_pre=1 ;; esac
+done
+[ -n "$need_pre" ] || echo "note  no hot-daily/hot-follow step: no hot prebuild"
+if [ -n "$need_pre" ] && [ -f "$here/zanagsu/e2e-hot-daily.sh" ] && grep -q '^prebuild)' "$here/zanagsu/hot-app.sh"; then
+    pre=$dir/hot/pre
+    prebuild_lock=$state/prebuild.lock
+    # The builds only differ by what goes into them: the same crates,
+    # Cargo files, hot-app.sh and rustc as the last prebuild reuse its A,
+    # B and salt (still two app builds of other -C metadata and another
+    # base: what the e2e check). A gate on a commit that only touched
+    # e2e scripts or docs skips the 40-85 s.
+    key=$(git -C "$here" rev-parse HEAD:crates HEAD:Cargo.toml HEAD:Cargo.lock HEAD:zanagsu/hot-app.sh 2>/dev/null |
+        tr '\n' ' ')$(rustc -V 2>/dev/null)
+    # GATE_HERE=1 builds the working tree, not HEAD: dirty, the key
+    # (HEAD's trees) says nothing about it, so no reuse and no .key.
+    [ "${GATE_HERE:-}" = 1 ] && [ -n "$dirty" ] && key=""
+    prebuild_ok() {
+        [ -n "$key" ] && [ -f "$pre/A/.ready" ] && [ -f "$pre/B/.ready" ] && [ -f "$pre/salt/.ready" ] &&
+            [ "$(cat "$pre/.key" 2>/dev/null)" = "$key" ]
+    }
+    if prebuild_ok; then
+        echo "note  hot prebuild reused ($pre: same crates, Cargo files, hot-app.sh and rustc)"
+    else
+        # The lock is taken inside the background subshell, so this gate
+        # builds its release meanwhile; a second gate waits there and then
+        # reuses the .key the first left, if it matches.
+        (
+            exec 8>"$prebuild_lock"
+            flock -n 8 || { echo "note  another gate is prebuilding ($prebuild_lock): waiting"; flock 8; }
+            if prebuild_ok; then
+                echo "note  hot prebuild reused after waiting ($pre: same crates, Cargo files, hot-app.sh and rustc)"
+                exit 0
+            fi
             rm -f "$pre/.key" "$pre/A/.ready" "$pre/B/.ready" "$pre/salt/.ready"
-            (cd "$here" && HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib \
-                sh zanagsu/hot-app.sh prebuild "$pre" >"$plog" 2>&1 9>&- &&
-                { [ -z "$key" ] || echo "$key" >"$pre/.key"; }) &
-            prebuild_pid=$!
-            # latency (31 s, response timings) went red beside the prebuild's own
-            # builds in the 4 gates after 02:22 that had one, 8/23 against 7/57
-            # without: it runs alone, once the prebuild is done (below).
-            alone="$alone latency"
             if [ -n "$key" ]; then echo "note  hot prebuild started ($pre, log: $plog)"
             else echo "note  hot prebuild started ($pre, log: $plog; dirty tree under GATE_HERE=1: not reused later)"; fi
-        fi
-        export HOT_A=$pre/A HOT_B=$pre/B HOT_SALT=$pre/salt
-    fi ;;
-esac
+            cd "$here" && HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib \
+                sh zanagsu/hot-app.sh prebuild "$pre" >"$plog" 2>&1 &&
+                { [ -z "$key" ] || echo "$key" >"$pre/.key"; }
+        ) 9>&- &
+        prebuild_pid=$!
+        # latency (31 s, response timings) went red beside the prebuild's own
+        # builds in the 4 gates after 02:22 that had one, 8/23 against 7/57
+        # without: it runs alone, once the prebuild is done (below).
+        alone="$alone latency"
+    fi
+    export HOT_A=$pre/A HOT_B=$pre/B HOT_SALT=$pre/salt
+fi
 
 build_s=-
 if [ -z "${GS_BIN:-}" ] && [ "${GATE_NO_BUILD:-}" != 1 ]; then
