@@ -130,6 +130,7 @@ box() {
         END { print t }' | tr -s ' ' | sed 's/^ *//; s/ *$//'
 }
 is_box() { [ "$(box)" = "$1" ]; }
+box_has() { box | grep -qF -- "$1"; }
 # The box must hold $1 within 4 s and still hold it $3 s later (default 1: the
 # push cycle is 700 ms, draft.rs; 2 right after a message was sent).
 box_settles() {
@@ -154,7 +155,7 @@ export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -
 gs_pid=$!
 pids="$pids $gs_pid"
 wait_for 30 sh -c "[ \"\$(swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length')\" != 0 ]" || fail "no desktop window"
-sleep 3
+sleep 1
 wtype -s 300 -k Escape; sleep 0.4
 
 echo "== real claude (haiku) in pane $pane"
@@ -169,7 +170,7 @@ z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state 
 z keys "$pane" Enter >/dev/null
 wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
 wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane $pane( |\$)'" || fail "the desktop never followed pane $pane"
-sleep 3
+wait_for 6 is_box "" || true
 is_box "" || fail "the box is not empty at the start: '$(box)'"
 shot 0-up
 # A desktop that just came up (or was reopened) under load (the gate's lanes)
@@ -200,6 +201,8 @@ turn_over() { z read "$pane" --visible | grep -q 'waiting for input' && is_box "
 has_chip() { box | grep -q "^\[Image #1\]"; }
 # The composer took the box as the chip over the image file, with no caps.
 has_image() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -q '"\[Image #1\]" images 1$'; }
+# The composer's newest draft, as the app traced it when it took the box's.
+composer_has() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -qF -- "$1"; }
 # An image pasted in zterm's box (Claude Code reads the headless sway's
 # clipboard), the composer taking it: case 6's start, group b's setup.
 paste_chip() {
@@ -209,10 +212,8 @@ paste_chip() {
     z keys "$pane" ctrl+v >/dev/null
     wait_for 8 has_chip || fail "the image did not paste in the box: '$(box)'"
     chip=$(box)
-    sleep 2
     swaymsg -q 'workspace 1'
-    sleep 1
-    wait_for 6 has_image || fail "the composer did not take the image: $(grep -a draft-trace "$tmp/gs.log" | tail -n3)"
+    wait_for 8 has_image || fail "the composer did not take the image: $(grep -a draft-trace "$tmp/gs.log" | tail -n3)"
 }
 
 if run a; then
@@ -228,7 +229,7 @@ gs_pid=$!
 pids="$pids $gs_pid"
 wait_for 30 sh -c "[ \"\$(swaymsg -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length')\" != 0 ]" || fail "no desktop window after reopening"
 wait_for 20 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane $pane( |\$)' | grep -vx '$old_bridge'" || fail "the reopened desktop never followed pane $pane"
-sleep 3
+wait_for 6 is_box "" || true
 is_box "" || fail "the box is not empty after reopening: '$(box)'"
 z read "$pane" --visible | grep -q "Claude Code v" || fail "the pane is not on Claude Code's welcome screen"
 warm_up "0. reopened desktop"
@@ -259,9 +260,9 @@ box_settles "" "long erased"
 # The person moves to zterm: the desktop window loses the keyboard.
 swaymsg -q 'workspace 2'
 z send "$pane" "desde zterm" >/dev/null
-sleep 2
+wait_for 8 box_has "desde zterm" || fail "4: zterm's text never reached the box: '$(box)'"
 swaymsg -q 'workspace 1'
-sleep 1
+wait_for 8 composer_has "desde zterm" || fail "4: the composer never took zterm's text: $(grep -a draft-trace "$tmp/gs.log" | tail -n3)"
 wtype -s 300 "!"
 box_settles "desde zterm!" "composer after zterm wrote"
 
@@ -331,7 +332,8 @@ echo "== 9. typed in the composer and in zterm within one push"
 z send "$pane" "desde zterm" >/dev/null
 sleep 0.3
 wtype -s 1 "abc"
-sleep 3
+typed_both() { case "$(box)" in *"desde zterm"*abc*) return 0 ;; esac; return 1; }
+wait_for 4 typed_both || true
 case "$(box)" in *"desde zterm"*) ;; *) fail "9: zterm's text was wiped: '$(box)'" ;; esac
 n_bs=30; bs
 box_settles "" "9 erased from the composer"
@@ -345,7 +347,7 @@ wtype -s 300 " xyz"
 sleep 1
 z keys "$pane" Escape >/dev/null
 z send "$pane" " zz" >/dev/null
-sleep 3
+wait_for 4 box_has zz || true
 case "$(box)" in *zz*) ;; *) fail "10: zterm's text was replaced: '$(box)'" ;; esac
 n_bs=20; bs
 box_settles "" "10 erased from the composer"
@@ -415,7 +417,8 @@ sleep 1
 swaymsg -q 'workspace 1'
 sleep 1
 wtype -s 300 " fin"
-sleep 3
+token_fin() { case "$(box)" in *"Pasted text"*fin) return 0 ;; esac; return 1; }
+wait_for 4 token_fin || true
 case "$(box)" in *"Pasted text"*fin) ;; *) fail "16: the paste in the box was typed over: '$(box)'" ;; esac
 z keys "$pane" ctrl+e ctrl+u ctrl+u ctrl+u ctrl+u >/dev/null
 box_settles "" "16 box emptied in zterm"
@@ -426,7 +429,7 @@ stopped="escribi un poema muy largo sobre el mar e2e-stop"
 wtype -s 5 "$stopped" -k Return
 sleep 0.3
 wtype -s 50 -k Escape -k Escape
-sleep 2
+wait_for 4 box_has e2e-stop || true
 if box | grep -q 'e2e-stop'; then
     back() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -q 'e2e-stop'; }
     wait_for 5 back || fail "17: the box holds the stopped prompt but the composer never took it: $(grep -a draft-trace "$tmp/gs.log" | tail -n2)"
@@ -441,10 +444,11 @@ echo "== 18. a draft ending in a space, typed on: only the end is added"
 # zterm reads the box's rows trimmed: the space the box holds is not on
 # screen. One space between the words, never two, none lost (box() squeezes
 # spaces: the row is read as is).
-wtype -s 100 "con espacio "
-sleep 2
-wtype -s 100 "fin"
 row() { z read "$pane" --visible 2>/dev/null | sed "s/\xc2\xa0/ /g" | grep '^›' | sed 's/ *$//'; }
+wtype -s 100 "con espacio "
+is_row_sp() { [ "$(row)" = "› con espacio" ]; }
+wait_for 4 is_row_sp || fail "18: the box row is '$(row)', wanted '› con espacio'"
+wtype -s 100 "fin"
 is_row() { [ "$(row)" = "› con espacio fin" ]; }
 wait_for 4 is_row || fail "18: the box row is '$(row)', wanted '› con espacio fin'"
 sleep 2
