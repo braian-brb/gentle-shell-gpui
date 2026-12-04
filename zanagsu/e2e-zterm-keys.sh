@@ -127,21 +127,20 @@ while [ "$(windows)" = 0 ]; do
     n=$((n + 1)); [ $n -gt 300 ] && fail "the desktop opened no window in 30 s"
     sleep 0.1
 done
-# The desktop reads the session and draws the rail, but a first launch opens
-# the folder picker and the rail attaches its first pane only once that picker
-# is closed: Escape closes it, and the wait is for that pane-attach instead of
-# a fixed 3 s. Escape is pressed again every ~1 s while nothing attaches, so a
-# lost one (the app drops the first event of a new virtual keyboard) costs a
-# second, not the whole 15 s.
+# A first launch opens the folder picker: the keys pressed behind it are lost,
+# so Escape goes first. The rail attaches its first pane only once a pane is
+# shown (its first Alt+U, further down), so waiting for a pane-attach here can
+# never be faster than the fixed wait it replaced: the wait is kept as the
+# cheap way out, bounded at the 3 s the old sleep cost (30 polls), with Escape
+# repeated every second because the app drops the first event of each new
+# virtual keyboard.
 n=0
 until pgrep -f "pane-attach [0-9]+ --session $S( |\$)" >/dev/null; do
-    [ $((n % 10)) -eq 0 ] && key -k Escape
-    n=$((n + 1)); [ $n -gt 150 ] && break
+    key -k Escape
+    n=$((n + 1)); [ $n -gt 30 ] && break
     sleep 0.1
 done
 echo "note pane-attach after $n polls"
-key -k Escape # the picker closed either way; behind us it takes no key
-sleep 0.5
 # HOLD=N: keep it all up N seconds to drive by hand (source $tmp/env).
 if [ "${HOLD:-}" ]; then
     env | grep -E "^(XDG_|WAYLAND_|SWAYSOCK|ZTERM_|GENTLE_)" | sed "s/^/export /" >"$tmp/env"
