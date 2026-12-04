@@ -104,9 +104,15 @@ trap cleanup EXIT
 z() { "$ZTERM" "$@" --session "$S"; }
 shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
 fail() {
+    z read "${pane:-}" --visible >"$tmp/screen.txt" 2>&1 || true
+    # A mod that throws over the box (Claude Code prints "threw while drawn")
+    # takes the whole AbovePrompt site down: no image badge, no band. That's a
+    # mod or a stale binpatch of Claude Code, not the desktop; say so up front
+    # (03/12: an old binpatch broke Image in 2.1.336 and #6 read as a desktop bug).
+    threw=$(grep -a -m1 -oE '(hooks: )?[^ ]+( \([A-Za-z]+\))? threw while drawn[^;]*' "$tmp/screen.txt" || true)
+    [ -n "$threw" ] && set -- "$* [Claude Code: $threw; check cc-binpatch status and the mod, not the desktop]"
     echo "FAIL: $*"; shot fail
-    z read "$pane" --visible >"$tmp/screen.txt" 2>&1 || true
-    echo "--- screen"; z read "$pane" --visible 2>&1 | tail -n 12 || true
+    echo "--- screen"; z read "${pane:-}" --visible 2>&1 | tail -n 30 || true
     tail -n 15 "$tmp/gs.log" 2>/dev/null | sed 's/^/gs| /'
     KEEP=1; exit 1
 }
@@ -151,7 +157,14 @@ sleep 3
 wtype -s 300 -k Escape; sleep 0.4
 
 echo "== real claude (haiku) in pane $pane"
-z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state WAYLAND_DISPLAY=$WAYLAND_DISPLAY claude --model claude-haiku-5-5" >/dev/null
+# E2E_PLUGIN_DIRS: Claude Code loads its mods from these dirs (a mod branch's
+# worktree) instead of settings.json's CLAUDE_CODE_PLUGIN_DIRS.
+cc_flags=
+if [ -n "${E2E_PLUGIN_DIRS:-}" ]; then
+    jq -n --arg d "$E2E_PLUGIN_DIRS" '{env: {CLAUDE_CODE_PLUGIN_DIRS: $d}}' >"$tmp/cc-settings.json"
+    cc_flags="--settings $tmp/cc-settings.json"
+fi
+z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state WAYLAND_DISPLAY=$WAYLAND_DISPLAY claude $cc_flags --model claude-haiku-5-5" >/dev/null
 z keys "$pane" Enter >/dev/null
 wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
 wait_for 15 sh -c "pgrep -f 'gsg-claude-direct.*--host-session $S --follow-pane $pane( |\$)'" || fail "the desktop never followed pane $pane"

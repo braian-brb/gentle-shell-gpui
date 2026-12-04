@@ -632,7 +632,11 @@ impl Workspace {
             let rows = self.zterm_link.rows();
             let children = || rows.iter().filter(|row| row.parent == Some(number));
             let pane = children()
-                .find(|row| label.as_deref().is_some_and(|l| row.label == l))
+                .find(|row| {
+                    label
+                        .as_deref()
+                        .is_some_and(|l| crate::features::session::helper_open::pane_runs_helper(&row.label, l))
+                })
                 .or_else(|| children().next())
                 .cloned();
             if let Some(row) = pane {
