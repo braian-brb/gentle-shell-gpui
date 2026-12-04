@@ -537,6 +537,10 @@ Upstream's lists get the hooks at their end (the action chain in
 upstream's own additions rarely touch the same lines. `panes.rs` has three
 startup-tab hooks (a split with no focused pane too).
 
+## Worktrees
+
+New worktree: `sh zanagsu/wt.sh NAME [BRANCH]` (outside the sandbox) puts it in `~/Dev/gentle-shell-gpui-wt/NAME` with `target/debug` and `target/dist` reflinked from the warmest worktree, so its first build compiles only what changed instead of ~900 deps from zero; `sh zanagsu/wt.sh seed [DIR]` seeds one made with `git worktree add`.
+
 ## Before merging into zanagsu
 
 Many branches land in `zanagsu` the same day, and git merges two fixes that
