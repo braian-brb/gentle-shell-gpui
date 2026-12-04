@@ -143,7 +143,7 @@ impl Render for DiagramView {
         if let Some(delay) =
             motion::frame_delay(tweening, marching_on_screen, active, reduce, motion_now)
         {
-            ui::request_frame_in(delay, window, cx);
+            ui::request_frame_paced(delay, window, cx);
         }
         let march = marches.then(|| ui::live_clock() * MARCH_SPEED);
 

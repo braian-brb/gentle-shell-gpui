@@ -519,7 +519,7 @@ impl PanelView {
             cx.reduce_motion(),
             backdrop::motion_now(cx),
         ) {
-            ui::request_frame_in(delay, window, cx);
+            ui::request_frame_paced(delay, window, cx);
         }
     }
 

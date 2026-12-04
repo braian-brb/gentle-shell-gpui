@@ -550,7 +550,7 @@ impl SessionView {
                     if flying {
                         // zanagsu (fluidez #33): ~30 fps on the layer, the
                         // indicators' 33 ms key, not one frame per vsync.
-                        ui::request_frame_in(KISS_FRAME, window, cx);
+                        ui::request_frame_paced(KISS_FRAME, window, cx);
                     }
                 },
             )
