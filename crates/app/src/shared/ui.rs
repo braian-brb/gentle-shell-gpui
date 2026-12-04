@@ -1313,12 +1313,13 @@ fn request_frame_from(
     if cx.reduce_motion() {
         return;
     }
-    crate::shared::diagnostics::frame_at(at);
     let key = (window.current_view(), delay);
     let now = std::time::Instant::now();
     if PENDING.with(|pending| pending.borrow_mut().insert(key, now).is_some()) {
         return;
     }
+    // Only a view's first ask is a frame: the rest ride the one on the way.
+    crate::shared::diagnostics::frame_at(at);
     cx.spawn(async move |cx| {
         loop {
             let asked = PENDING.with(|pending| pending.borrow().get(&key).copied());
