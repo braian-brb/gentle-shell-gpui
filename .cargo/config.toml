@@ -1,0 +1,10 @@
+# zanagsu: the dist build this machine installs (zanagsu/update.sh, and the
+# merge of a branch into zanagsu), over Cargo.toml's [profile.dist] without
+# touching upstream's lines. Thin LTO with one codegen unit took 187 s on
+# every install, for a third less of binary; the daily desktop runs the hot
+# build (app crate at opt-level 0) and dist is its launcher and fallback.
+# Without LTO, 16 units and incremental: seconds after a change (66 -> 75 MB).
+[profile.dist]
+lto = "off"
+codegen-units = 16
+incremental = true
