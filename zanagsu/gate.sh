@@ -9,6 +9,10 @@
 #   sh zanagsu/gate.sh sync live  only e2e-sync.sh and e2e-live.sh
 #   sh zanagsu/gate.sh hot-ui     an e2e outside the lanes: a lane of its own
 #                                 (a name with no zanagsu/e2e-<name>.sh is RED)
+#   sh zanagsu/gate.sh rapido     for a small change that touches neither
+#                                 crates/ nor the hot live reload: sync, live,
+#                                 chat-media, draft:b and chat, no hot prebuild;
+#                                 the full gate is still due before merging.
 #
 # Fixed checkout: it tests the COMMITTED HEAD of the tree it is called from
 # (a tree with uncommitted changes to tracked files is RED: they would go
@@ -100,6 +104,13 @@ write_result() {
 red_exit() { write_result red "$1"; echo "gate: RED ($1 ) — do not merge into zanagsu nor swap the live desktop"; exit 1; }
 dirty=$(git -C "$src" status --porcelain --untracked-files=no)
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
+
+# The presets, before the parse below: rapido is the small gate for a change
+# outside crates/ and the hot live reload (the lanes it picks bring no hot one,
+# so no hot prebuild starts), and it replaces whatever else was asked for.
+case " $* " in
+*" rapido "*) set -- sync live chat-media draft:b chat ;;
+esac
 
 # Keep only the steps asked for on the command line (by name or name:arg).
 # An argument no step matches runs as a lane of its own: an e2e outside the
