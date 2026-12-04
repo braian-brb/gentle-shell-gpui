@@ -47,7 +47,7 @@ set -u
 # A lane is one word; its steps are separated by commas. A step is an e2e name
 # (zanagsu/e2e-<name>.sh) or <name>:<arg> (zanagsu/e2e-<name>.sh <arg>, for an
 # e2e split in groups). The order here is also the order of the final table.
-lanes=${GATE_LANES:-"hot-daily hot-follow:a hot-follow:b zterm-keys sync live:1 live:2 live:3 chat-media draft:a draft:b draft:c chat latency"}
+lanes=${GATE_LANES:-"hot-daily hot-follow:a hot-follow:b zterm-keys sync live:1 live:2 live:3 chat-media draft:a draft:b draft:c draft:d chat latency"}
 # Steps (by name) that run under nice -n 10.
 niced=""
 # Steps that run after the lanes, one by one and with nothing else: sync

@@ -55,14 +55,15 @@
 # Groups (each its own process, its own scaffold, starting on an empty box):
 #   sh zanagsu/e2e-draft.sh a    cases 0-6 (no turns)
 #   sh zanagsu/e2e-draft.sh b    cases 7-8 (pastes its own image chip first)
-#   sh zanagsu/e2e-draft.sh c    cases 9-18
+#   sh zanagsu/e2e-draft.sh c    cases 9-13
+#   sh zanagsu/e2e-draft.sh d    cases 14-18 (each case leaves the box empty: c ran 70 s as one)
 #   sh zanagsu/e2e-draft.sh      all of them, in series, in one scaffold
 # USES THE REAL CLAUDE ACCOUNT (haiku): cases 7 and 8 send two short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
 # Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 when it passes.
 set -eu
 G=${1:-all}
-case $G in all|a|b|c) ;; *) echo "usage: $0 [a|b|c]"; exit 2 ;; esac
+case $G in all|a|b|c|d) ;; *) echo "usage: $0 [a|b|c|d]"; exit 2 ;; esac
 run() { [ "$G" = all ] || [ "$G" = "$1" ]; }
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -187,7 +188,7 @@ warm_up() {
     n_bs=8; bs
     box_settles "" "$1: probe erased"
 }
-case $G in b | c) warm_up "warm-up" ;; esac
+case $G in b | c | d) warm_up "warm-up" ;; esac
 
 # The most image blocks one user message of the pane's session carries.
 proj="$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
@@ -379,6 +380,9 @@ box_settles "cargo test --release" "13 --release typed fast"
 n_bs=20; bs
 box_settles "" "13 erased"
 
+fi
+
+if run d; then
 echo "== 14. a draft of 4 lines shows as its lines"
 # Pasted into the composer: wtype's Shift+Return reaches the headless window
 # as a plain key (no newline in the composer), and what is under test is the
