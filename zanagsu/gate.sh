@@ -566,20 +566,54 @@ res() {
     [ -n "$r" ] || { r=nores; s=-; }
 }
 
-# Retries: any red step once more, alone, after every lane is done. A step
-# red only beside the others (latency's timings, a key lost under load) is
-# green alone and the table says so; a real regression is red twice.
-# GATE_NO_RETRY=1 keeps the first result.
+# Retries: any red step once more after every lane is done. A step red only
+# beside the others (latency's timings, a key lost under load) is green on
+# its retry and the table says so. Two or more red: first one round together,
+# at most GATE_RETRY_PAR (4) at once instead of 15 lanes, which turns most of
+# them green (they were 5-7 per full gate on 04/12, 30 s each one by one:
+# 150-183 s of the 204-241 s); what is still red then gets its retry alone,
+# as before. A single red step goes straight to its retry alone. A real
+# regression is red every time. GATE_NO_RETRY=1 keeps the first result.
+t_lanes=$(date +%s)
+reds=""
 for st in $order; do
     [ "${GATE_NO_RETRY:-}" = 1 ] && break
     res "$st"
     [ "$r" = ok ] || [ "$r" = skip ] || [ "$r" = reused ] && continue
-    mv "$run/$st.log" "$run/$st.first.log"
+    reds="$reds $st"
+done
+rpar=${GATE_RETRY_PAR:-4}
+if [ "$(echo $reds | wc -w)" -gt 1 ] && [ "$rpar" -gt 1 ]; then
+    echo "note  red:$reds: one retry together ($rpar at once), after the lanes"
+    for st in $reds; do
+        mv "$run/$st.log" "$run/$st.first.log"
+        (
+            i=1
+            while :; do
+                exec 6>"$run/retry-$i.lock"
+                flock -n 6 && break
+                i=$((i + 1))
+                [ $i -gt "$rpar" ] && { i=1; sleep 0.3; }
+            done
+            step "$st"
+        ) &
+    done
+    wait
+    still=""
+    for st in $reds; do
+        res "$st"
+        if [ "$r" = ok ]; then echo "retry $s" >"$run/$st.res"; else still="$still $st"; mv "$run/$st.log" "$run/$st.retry1.log"; fi
+    done
+    reds=$still
+fi
+for st in $reds; do
+    [ -f "$run/$st.first.log" ] || mv "$run/$st.log" "$run/$st.first.log"
     echo "note  $st red: one retry alone, after the lanes"
     step "$st"
     res "$st"
     [ "$r" = ok ] && echo "retry $s" >"$run/$st.res"
 done
+echo "note  lanes $(( t_lanes - t0 )) s, retries $(( $(date +%s) - t_lanes )) s"
 
 total=$(( $(date +%s) - t0 ))
 red=""
@@ -606,7 +640,7 @@ for st in $order; do
     case $r in ok | retry) [ -z "$ckey" ] || printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$ckey" "$st" "$r" "$s" "$(date "+%F %T") $short" "$rama" "$sid" >>"$greens" ;; esac
     # The tmp dir a red first run kept, once its retry is green.
     case $r in ok | retry)
-        for k in $(sed -n 's/^kept: //p' "$run/$st.first.log" "$run/$st.log" 2>/dev/null); do
+        for k in $(sed -n 's/^kept: //p' "$run/$st.first.log" "$run/$st.retry1.log" "$run/$st.log" 2>/dev/null); do
             case $k in "${TMPDIR:-/tmp}"/gs-*.* | "${TMPDIR:-/tmp}"/hot-daily-e2e.* | "$dir"/hot/e2e-repo.*) rm -rf "$k" ;; esac
         done ;;
     esac
