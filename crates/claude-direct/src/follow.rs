@@ -472,13 +472,26 @@ impl Follow {
     }
 
     fn write(&self, out: &mut impl Write, record: &Value) -> Result<()> {
-        trace_event(record);
+        self.write_at(out, record, now_ms())
+    }
+
+    /// zanagsu: `stamp` is the trace's time for this event: the events of one
+    /// `emit` share theirs (see there).
+    fn write_at(&self, out: &mut impl Write, record: &Value, stamp: u128) -> Result<()> {
+        trace_event_at(record, stamp);
         writeln!(out, "{record}")?;
         out.flush()?;
         Ok(())
     }
 
     fn emit(&mut self, events: &[Value], out: &mut impl Write) -> Result<()> {
+        // zanagsu: one stamp for the batch in the trace. They are one write
+        // for the app (it paints once), and e2e-chat's sim.js tells that by
+        // the stamp: one per event let a `text_start` and its `text_delta`
+        // fall on two milliseconds with the machine loaded, and the sim read
+        // the text as gone for 1 ms (`thinking_keeps_live_text` red in half
+        // the gate's runs, never alone).
+        let stamp = now_ms();
         for event in events {
             if event["type"] == "message_end" && event["message"]["role"] == "assistant" {
                 let text = event["message"]["content"]
@@ -495,7 +508,7 @@ impl Follow {
                     self.last_text = text;
                 }
             }
-            self.write(out, event)?;
+            self.write_at(out, event, stamp)?;
         }
         Ok(())
     }
@@ -3151,7 +3164,17 @@ fn trim_heap() {
     }
 }
 
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
 fn trace_event(record: &Value) {
+    trace_event_at(record, now_ms());
+}
+
+fn trace_event_at(record: &Value, ms: u128) {
     use std::io::Write as _;
     static TRACE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
         std::sync::OnceLock::new();
@@ -3169,9 +3192,6 @@ fn trace_event(record: &Value) {
     let Ok(mut file) = file.lock() else {
         return;
     };
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
     let ended: String = record["message"]["content"]
         .as_array()
         .into_iter()
