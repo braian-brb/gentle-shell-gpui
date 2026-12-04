@@ -202,10 +202,12 @@ until wtype -s 300 x && wait_for 4 starts_x; do
 done
 [ $i = 0 ] || echo "note: 1: the box took the probe char at try $((i + 1))"
 # The erase is still the warm-up: its backspaces were dropped too once (the
-# box kept 'x'), so up to three tries before it counts.
-i=0
+# box kept 'x', no draft-trace push after them), so up to three tries before
+# it counts. Its own counter: bs() leaves i at n_bs, which ended this loop
+# after the first try (hot-follow:a/b red on "probe erased", 04/12).
+e=0
 until n_bs=8 && bs && wait_for 4 is_box ""; do
-    i=$((i + 1)); [ $i -ge 3 ] && break
+    e=$((e + 1)); [ $e -ge 3 ] && break
 done
 box_settles "" "1: probe erased"
 wtype -s 300 "hola hot"
