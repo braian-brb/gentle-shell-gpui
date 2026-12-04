@@ -43,11 +43,11 @@
 # hot-follow step starts it (rapido, draft, chat: none), and one at a time on
 # the machine (flock $state/prebuild.lock): a second gate waits and reuses
 # that prebuild's .key when it matches, instead of compiling again.
-# Lanes: every lane runs at once; the steps of one lane run in order. draft,
+# Lanes: they run side by side (see par below); the steps of one lane run in order. draft,
 # live and hot-follow run split in groups (name:group), one process each.
 # A step listed in $alone leaves its lane and runs after the lanes, alone.
-# With load on the machine already, fewer lanes run at once (GATE_PAR=<n>
-# fixes how many). Any red step gets ONE more run, alone, after the lanes
+# Half the CPUs' worth of lanes run at once, fewer with load on the machine
+# already (GATE_PAR=<n> fixes how many). Any red step gets ONE more run, alone, after the lanes
 # ("ok (reintento a solas)"; GATE_NO_RETRY=1: none). GATE_JOBS=1: everything
 # in series.
 # Reuse: a step green before for the same tree and the same zterm, Claude Code,
@@ -472,12 +472,19 @@ cpus=$(nproc)
 busy() { awk '/^cpu /{print $2+$3+$4+$7+$8, $5+$6}' /proc/stat; }
 b0=$(busy); sleep 0.5; b1=$(busy)
 load=$(echo "$b0 $b1" | awk -v c="$cpus" '{w=$3-$1; i=$4-$2; t=w+i; print (t > 0) ? int(c*w/t + 0.5) : 0}')
+# Free machine: half the CPUs in lanes, not one lane per CPU. Each lane is a
+# headless sway + zterm + desktop + a real Claude Code: 12 at once on 12 CPUs
+# had 7 of 12 steps red on the first try (keys pressed twice, latency 471 ms,
+# live text frozen 725 ms) and 117 s of retries (194 s in all); 6 at once on
+# the same sha, 2 red and 40 s of retries (120 s in all), the lanes the same 80 s.
 par=${GATE_PAR:-}
 if [ -z "$par" ]; then
-    par=$n_lanes
+    par=$(( cpus / 2 ))
+    [ "$par" -lt 4 ] && par=4
     if [ "$load" -gt 3 ]; then
-        par=$(( n_lanes * (cpus - load) / cpus ))
-        [ "$par" -lt 4 ] && par=4
+        p2=$(( n_lanes * (cpus - load) / cpus ))
+        [ "$p2" -lt 4 ] && p2=4
+        [ "$p2" -lt "$par" ] && par=$p2
     fi
 fi
 [ "$par" -gt "$n_lanes" ] && par=$n_lanes
