@@ -565,22 +565,26 @@ impl SessionView {
         {
             return;
         }
+        // Every applied read counts toward an emptied box, typing or not (a
+        // stale count never survives): only reads in a row where the box's
+        // old text would leave the composer.
+        let emptied = if self.draft.sent.is_empty() {
+            let composer = self.composer.read(cx).value().to_string();
+            draft
+                .as_deref()
+                .and_then(|text| emptied_under_typing(self.draft.known.as_deref(), text, &composer))
+        } else {
+            None
+        };
+        self.draft.typing_empty_reads = if emptied.is_some() { self.draft.typing_empty_reads + 1 } else { 0 };
         if self.draft.typing() {
             // zanagsu: the box was submitted or emptied in the pane (`/clear`
             // and Enter there) and the person started typing here before the
             // empty box was read: the box's old text is gone from the
             // composer, what they typed after it stays. Kept, it went out
             // with the next prompt («/clearresponde…», e2e-hot-follow 5).
-            let composer = self.composer.read(cx).value().to_string();
-            match draft.as_deref() {
-                Some(text) if text.trim().is_empty() => self.draft.typing_empty_reads += 1,
-                _ => self.draft.typing_empty_reads = 0,
-            }
-            if self.draft.sent.is_empty()
-                && self.draft.typing_empty_reads >= SENT_EMPTY_READS
-                && let Some(rest) = draft
-                    .as_deref()
-                    .and_then(|text| emptied_under_typing(self.draft.known.as_deref(), text, &composer))
+            if self.draft.typing_empty_reads >= SENT_EMPTY_READS
+                && let Some(rest) = emptied
             {
                 self.draft.typing_empty_reads = 0;
                 self.draft_drop_emptied(rest, window, cx);
@@ -950,6 +954,7 @@ impl SessionView {
         );
         self.draft.sent_at = Some(Instant::now());
         self.draft.sent_empty_reads = 0;
+        self.draft.typing_empty_reads = 0;
         // zanagsu: the boxes known before are gone with the send: one that
         // shows up again is Claude Code giving the prompt back, not a late
         // draw of this side's text.

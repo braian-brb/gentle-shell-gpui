@@ -61,7 +61,9 @@ pub fn moved_follows(followed: &HashMap<u64, String>, listed: &HashMap<u64, Stri
     let mut moved: Vec<u64> = followed
         .iter()
         .filter(|(id, key)| {
-            listed.get(id).is_some_and(|now| now != *key)
+            // None too: the old number now holds a pane with no session yet (a
+            // shell), and the session shows up under another one.
+            listed.get(id) != Some(*key)
                 && listed.iter().any(|(other, now)| other != *id && now == *key)
         })
         .map(|(id, _)| *id)
@@ -1201,6 +1203,9 @@ mod tests {
         assert!(super::moved_follows(&fresh, &map(&[(1, "sess-a")])).is_empty());
         // Two in one folder, the first gets its session: the second has no key.
         assert!(super::moved_follows(&map(&[(1, "sess-a")]), &map(&[(1, "sess-a")])).is_empty());
+        // After a restart the old number is a shell (no key) and the session
+        // shows up under another number: it moved.
+        assert_eq!(super::moved_follows(&map(&[(3, "sess-a")]), &map(&[(5, "sess-a")])), vec![3]);
     }
 
     use super::*;
