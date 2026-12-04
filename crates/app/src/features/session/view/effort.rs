@@ -6,6 +6,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::ease_out_quint;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -186,7 +187,7 @@ const EFFORT_KNOB: f32 = EFFORT_TRACK_H - 2. * EFFORT_INSET;
 /// How far the knob's left edge travels from the lowest to the highest stop.
 const EFFORT_SPAN: f32 = EFFORT_TRACK_W - 2. * EFFORT_INSET - EFFORT_KNOB;
 /// Knob glide after a change.
-const EFFORT_MOTION: Duration = Duration::from_millis(420);
+const EFFORT_MOTION: Duration = Duration::from_millis(260);
 /// Pixel sparkles in the slider's fill, after the rose's pixel art: x along
 /// the track (0..=1), y and size in px, and a twinkle phase. The fill clips
 /// them, so more show the higher the effort.
@@ -353,7 +354,7 @@ fn effort_slider(
         )
         .with_animation(
             ElementId::NamedInteger("effort-fill".into(), moves),
-            Animation::new(EFFORT_MOTION),
+            Animation::new(EFFORT_MOTION).with_easing(ease_out_quint()),
             move |el, t| el.w(rems(effort_fill_w(glide(t)) / 16.)),
         );
     let knob = div()
@@ -388,7 +389,7 @@ fn effort_slider(
         )
         .with_animation(
             ElementId::NamedInteger("effort-knob".into(), moves),
-            Animation::new(EFFORT_MOTION),
+            Animation::new(EFFORT_MOTION).with_easing(ease_out_quint()),
             move |el, t| el.left(rems((EFFORT_INSET + EFFORT_SPAN * glide(t)) / 16.)),
         );
     let zones = levels.iter().enumerate().map(|(i, level)| {

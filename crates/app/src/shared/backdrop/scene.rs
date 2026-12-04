@@ -123,8 +123,9 @@ impl Scene {
     }
 
     /// Wakes the scene's thread to look at what changed. A wake that comes
-    /// before it rests isn't lost: its next rest returns at once.
-    fn wake(&self) {
+    /// before it rests isn't lost: its next rest returns at once. The canvas
+    /// wakes it after each vsync so the next frame is ready in phase.
+    pub fn wake(&self) {
         if let Some(thread) = &self.thread {
             thread.unpark();
         }
@@ -371,7 +372,7 @@ fn run(shared: &Shared, setup: Setup) -> Result<(), String> {
             .interval
             .store(interval.as_millis() as u64, Ordering::Relaxed);
         if let Some(rest) = interval.checked_sub(spent) {
-            std::thread::sleep(rest);
+            std::thread::park_timeout(rest);
         }
     }
     Ok(())

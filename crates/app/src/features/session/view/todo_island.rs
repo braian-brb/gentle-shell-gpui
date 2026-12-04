@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::ease_out_quint;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -213,7 +214,7 @@ impl SessionView {
         Some(
             card.with_animation(
                 "todo-island-appear",
-                Animation::new(Duration::from_millis(320)),
+                Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()),
                 |card, t| {
                     let s = ui::spring(t);
                     card.opacity(s.min(1.)).mt(px(-8. * (1. - s)))

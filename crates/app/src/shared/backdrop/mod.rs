@@ -420,6 +420,12 @@ pub fn layer(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                     if let Some((_, _, scene)) = &size_slot.read(cx).running {
                         scene.set_size(size.0, size.1);
                         interval = Some(scene.interval());
+                        // Computed at the scene's pace, drawn at vsync: waking
+                        // right after each draw keeps one more frame ready in
+                        // phase, so none repeats or skips between the clocks.
+                        if moving {
+                            scene.wake();
+                        }
                     }
                     // Redraw at the scene's own pace while it moves, or soon
                     // while a frame for this size is still on its way.
@@ -891,21 +897,27 @@ fn paint_frame(
                     window.paint_glyph(baseline, g.font, g.id, px(size), color(c[5], c[6]))
                 };
             }
-            // glow: x, y, r, color, alpha (no radial gradient in GPUI:
-            // stacked discs, densest at the middle)
+            // glow: x, y, r, color, alpha (no radial gradient in GPUI: one
+            // blurred rounded square, dense in the middle and fading out)
             4 => {
-                // Many faint discs, so the steps between them don't show.
-                const RINGS: usize = 28;
                 let r = c[3] as f32;
-                let each = c[5] * 0.085;
-                for ring in 0..RINGS {
-                    let rr = r * (1. - ring as f32 / RINGS as f32);
-                    let bounds = Bounds::new(
-                        at(c[1] - f64::from(rr), c[2] - f64::from(rr)),
-                        size(px(rr * 2.), px(rr * 2.)),
-                    );
-                    window.paint_quad(fill(bounds, color(c[4], each)).corner_radii(px(rr)));
-                }
+                // Same total intensity as the 28 stacked discs this replaces.
+                let alpha = (c[5] * 0.085 * 28. * 0.5).min(1.);
+                let bounds = Bounds::new(
+                    at(c[1] - f64::from(r) / 2., c[2] - f64::from(r) / 2.),
+                    size(px(r), px(r)),
+                );
+                window.paint_drop_shadows(
+                    bounds,
+                    Corners::all(px(r / 2.)),
+                    &[BoxShadow {
+                        color: color(c[4], alpha),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(r * 0.9),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }],
+                );
             }
             // gradient: x, y, w, h, angle, from, to, from alpha, to alpha
             5 => {
