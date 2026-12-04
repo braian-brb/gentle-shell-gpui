@@ -139,6 +139,17 @@ box_settles() {
     is_box "$1" || fail "$2: the box went back to '$(box)' after holding '$1'"
 }
 bs() { i=0; set --; while [ $i -lt "$n_bs" ]; do set -- "$@" -k BackSpace; i=$((i + 1)); done; wtype -s 30 "$@"; }
+# The box's backspaces are dropped under load (04/12, software render: the box
+# kept the draft's tail with no push after them: 'es', 'esc', 'alta', 'co'),
+# so an erase retries, like warm_up's. Its own counter: bs() uses i.
+erase() {
+    n_bs=$1
+    e=0
+    until bs && wait_for 4 is_box ""; do
+        e=$((e + 1)); [ $e -ge 3 ] && break
+    done
+    box_settles "" "$2"
+}
 
 echo "== up"
 "$ZTERM" --server --session "$S" --cwd "$w1" 2>>"$tmp/zterm.log" &
@@ -402,7 +413,7 @@ z read "$pane" --visible | grep -q 'Pasted text' && fail "14: the box folded the
 wtype -s 100 " y mas"
 box_settles "linea uno linea dos linea tres linea cuatro y mas" "14 typed on"
 n_bs=60; bs
-box_settles "" "14 erased"
+erase 60 "14 erased"
 
 echo "== 15. a long paste starting with ! goes as a prompt"
 printf '!echo e2e-paste-bang\nlinea 2\nlinea 3\nlinea 4\nlinea 5\nlinea 6: respondé solo ok' | wl-copy
@@ -439,8 +450,7 @@ wait_for 4 box_has e2e-stop || true
 if box | grep -q 'e2e-stop'; then
     back() { grep -a "draft-trace: composer" "$tmp/gs.log" | tail -n1 | grep -q 'e2e-stop'; }
     wait_for 5 back || fail "17: the box holds the stopped prompt but the composer never took it: $(grep -a draft-trace "$tmp/gs.log" | tail -n2)"
-    n_bs=${#stopped}; bs
-    box_settles "" "17 erased"
+    erase ${#stopped} "17 erased"
 else
     echo "17 skipped: Claude Code did not give the prompt back (it answered first)"
     wait_for 60 turn_over || true
@@ -464,8 +474,7 @@ box_settles "con espacio" "18 erased to the space"
 wtype -s 100 "x"
 is_row_x() { [ "$(row)" = "› con espaciox" ]; }
 wait_for 4 is_row_x || fail "18: after erasing the space the box row is '$(row)', wanted '› con espaciox'"
-n_bs=12; bs
-box_settles "" "18 erased"
+erase 12 "18 erased"
 
 echo "== 19. a word fixed mid-draft: no kill key reaches the box (no ctrl+y hint)"
 # The push of a change that is not at the end emptied the box with ctrl+u
@@ -481,9 +490,9 @@ box_settles "${long% alta} muy alta" "19 fixed mid-draft"
 z read "$pane" --visible | grep -q 'to paste deleted text' &&
     fail "19: the box was emptied with a kill key (Claude Code shows its ctrl+y hint)"
 pre="${long% alta} muy "
-n_bs=${#pre}; bs
+erase ${#pre} "19 erased"
 wtype -s 30 -k Delete -k Delete -k Delete -k Delete
-box_settles "" "19 erased"
+is_box "" || erase 4 "19 erased (deletes)"
 
 fi
 
