@@ -13,7 +13,8 @@
 //! For Claude the newest of the three wins the 5-hour and weekly windows;
 //! Fable comes from zterm's answer. A window past its reset counts as 0%.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -83,8 +84,37 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-fn read(path: PathBuf) -> Option<Value> {
+fn read(path: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// A file's modification time and size: same stamp, same contents.
+type Stamp = Option<(SystemTime, u64)>;
+
+/// zanagsu #49: what `compute` made of `path` the last time, while the file's
+/// modification time and size stay the same (the pattern of
+/// `settings_model_1m`). `providers()` runs every `WATCH` per bridge and
+/// `~/.claude.json` alone is ~1,7 MB: reading and parsing the four files
+/// each time was most of an idle bridge's CPU. A missing file is asked again.
+fn stamped<T: Clone>(
+    slot: &Mutex<Option<(PathBuf, Stamp, T)>>,
+    path: PathBuf,
+    compute: impl FnOnce(&Path) -> T,
+) -> T {
+    let stamp: Stamp = std::fs::metadata(&path)
+        .ok()
+        .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
+    let mut seen = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((was_path, was, value)) = seen.as_ref()
+        && *was_path == path
+        && *was == stamp
+        && stamp.is_some()
+    {
+        return value.clone();
+    }
+    let value = compute(&path);
+    *seen = Some((path, stamp, value.clone()));
+    value
 }
 
 /// `2026-12-02T06:20:00.586689+00:00` (or `…Z`) as Unix ms.
@@ -93,7 +123,7 @@ fn iso(text: &str) -> Option<u64> {
 }
 
 /// The entries of a gs-shaped snapshot (`[{provider, fetchedAt, limits}]`).
-fn snapshot(path: PathBuf) -> Vec<Value> {
+fn snapshot(path: &Path) -> Vec<Value> {
     read(path)
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
@@ -125,8 +155,13 @@ fn claude_from_entry(entry: &Value) -> Option<Claude> {
 
 /// Claude's windows from zterm's raw answer, plus Fable's weekly one.
 fn claude_from_zterm() -> Option<(Claude, Option<Window>)> {
-    let path = home().join(".cache/zterm/claude-usage.json");
-    let fetched_at = std::fs::metadata(&path)
+    type Seen = Mutex<Option<(PathBuf, Stamp, Option<(Claude, Option<Window>)>)>>;
+    static SEEN: Seen = Mutex::new(None);
+    stamped(&SEEN, home().join(".cache/zterm/claude-usage.json"), zterm_file)
+}
+
+fn zterm_file(path: &Path) -> Option<(Claude, Option<Window>)> {
+    let fetched_at = std::fs::metadata(path)
         .ok()?
         .modified()
         .ok()?
@@ -161,7 +196,12 @@ fn claude_from_zterm() -> Option<(Claude, Option<Window>)> {
 /// `claude_max` + `default_claude_max_5x` → `Max 5x`, from Claude Code's
 /// account in `~/.claude.json`, as zterm names it.
 fn claude_plan() -> Option<String> {
-    let v = read(home().join(".claude.json"))?;
+    static SEEN: Mutex<Option<(PathBuf, Stamp, Option<String>)>> = Mutex::new(None);
+    stamped(&SEEN, home().join(".claude.json"), plan_file)
+}
+
+fn plan_file(path: &Path) -> Option<String> {
+    let v = read(path)?;
     let account = &v["oauthAccount"];
     let raw = account["organizationType"].as_str()?;
     let base = raw.trim_start_matches("claude_").replace('_', " ");
@@ -206,8 +246,15 @@ fn status(fetched_at: u64, now: u64) -> &'static str {
 /// Every provider this bridge can report, in the protocol's `providers` shape.
 pub fn providers() -> Vec<Value> {
     let now = now_ms();
-    let cc = snapshot(home().join(".cache/zanagsu/claude-usage.json"));
-    let gs = snapshot(home().join(".gentle-shell/agent/cache/usage-snapshot.json"));
+    type Seen = Mutex<Option<(PathBuf, Stamp, Vec<Value>)>>;
+    static CC: Seen = Mutex::new(None);
+    static GS: Seen = Mutex::new(None);
+    let cc = stamped(&CC, home().join(".cache/zanagsu/claude-usage.json"), snapshot);
+    let gs = stamped(
+        &GS,
+        home().join(".gentle-shell/agent/cache/usage-snapshot.json"),
+        snapshot,
+    );
     let zterm = claude_from_zterm();
 
     let mut claude: Option<Claude> = None;
@@ -295,4 +342,24 @@ mod tests {
 #[ignore]
 fn real_usage() {
     println!("{}", serde_json::to_string_pretty(&providers()).unwrap());
+}
+
+/// zanagsu #49: 100 looks with the stamp against 100 that read the four
+/// files every time (as before #49), with this machine's real files.
+#[test]
+#[ignore]
+fn providers_stamp_bench() {
+    let t = Instant::now();
+    for _ in 0..100 {
+        snapshot(&home().join(".cache/zanagsu/claude-usage.json"));
+        snapshot(&home().join(".gentle-shell/agent/cache/usage-snapshot.json"));
+        zterm_file(&home().join(".cache/zterm/claude-usage.json"));
+        plan_file(&home().join(".claude.json"));
+    }
+    let before = t.elapsed();
+    let t = Instant::now();
+    for _ in 0..100 {
+        providers();
+    }
+    println!("100 looks: re-reading {before:?}, with the stamp {:?}", t.elapsed());
 }
