@@ -64,12 +64,12 @@ pub(super) fn reload_badge(cx: &App) -> Option<(SharedString, SharedString)> {
             let left = left_minutes(since);
             Some((
                 text("workspace.hot_reload.pending")
-                    .replace("{}", &busy.to_string())
-                    .replace("{}", &left.to_string())
+                    .replacen("{}", &busy.to_string(), 1)
+                    .replacen("{}", &left.to_string(), 1)
                     .into(),
                 text("workspace.hot_reload.pending_tip")
-                    .replace("{}", &busy.to_string())
-                    .replace("{}", &left.to_string())
+                    .replacen("{}", &busy.to_string(), 1)
+                    .replacen("{}", &left.to_string(), 1)
                     .into(),
             ))
         }

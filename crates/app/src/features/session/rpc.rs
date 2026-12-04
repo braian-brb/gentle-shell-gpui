@@ -1504,8 +1504,8 @@ impl SessionView {
             let outcome = match result {
                 Ok(data) if data["disposition"] == "handled" => Ok(()),
                 Ok(data) => Err(language::text(cx, "session.rpc.command_not_run")
-                    .replace("{}", &text)
-                    .replace("{}", &data["disposition"].to_string())),
+                    .replacen("{}", &text, 1)
+                    .replacen("{}", &data["disposition"].to_string(), 1)),
                 Err(error) => Err(format!("{error:#}")),
             };
             done(outcome, cx);
