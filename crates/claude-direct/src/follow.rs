@@ -3629,8 +3629,13 @@ mod tests {
 
     /// A copy of the fixture in the test's own file, for a test that appends.
     fn copy(name: &str) -> PathBuf {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        // Its own folder per call: three tests copy the same name at once,
+        // and one removing its copy failed another's read (a flaky
+        // `another_transcript_replaces_the_chat`).
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir()
+            .join(format!("claude-direct-copies-{}-{n}", std::process::id()))
             .join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::copy(fixture(), &path).unwrap();
