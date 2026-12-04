@@ -324,7 +324,7 @@ pub fn badge(cx: &App) -> Option<(String, String)> {
         // zanagsu: points at zanagsu/update.sh.
         Status::Available(r) => Some((
             language::text(cx, "app_update.badge.update"),
-            crate::features::app_profile::update_hint(&r.version),
+            crate::features::app_profile::update_hint(&r.version, cx),
         )),
         Status::Downloading { release: r, .. } | Status::Installing(r) => Some((
             language::text(cx, "app_update.badge.updating"),
@@ -395,7 +395,7 @@ pub fn install(cx: &mut App) {
     };
     // zanagsu: the patched build updates with zanagsu/update.sh, never from releases.
     if crate::features::app_profile::PATCHED_BUILD {
-        let problem = Problem::new(crate::features::app_profile::update_hint(&release.version));
+        let problem = Problem::new(crate::features::app_profile::update_hint(&release.version, cx));
         set_status(
             Status::Failed {
                 problem,

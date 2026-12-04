@@ -1199,15 +1199,19 @@ impl SessionView {
             Some(follow) => {
                 let agent = if follow.pi { "Pi" } else { "Claude Code" };
                 (
-                    format!("Connecting to {agent} in zterm pane {}…", follow.pane),
-                    format!("Could not follow zterm pane {}", follow.pane),
-                    format!("Stopped following zterm pane {}", follow.pane),
+                    language::text(cx, "session.view.follow_connecting")
+                        .replace("{agent}", agent)
+                        .replace("{pane}", &follow.pane.to_string()),
+                    language::text(cx, "session.view.follow_failed")
+                        .replace("{}", &follow.pane.to_string()),
+                    language::text(cx, "session.view.follow_stopped")
+                        .replace("{}", &follow.pane.to_string()),
                 )
             }
             None if self.direct.is_some() => (
-                "Starting Claude Code…".into(),
-                "Could not start Claude Code".into(),
-                "Claude Code stopped".into(),
+                language::text(cx, "session.view.direct_starting"),
+                language::text(cx, "session.view.direct_could_not_start"),
+                language::text(cx, "session.view.direct_stopped"),
             ),
             None => (
                 language::text(cx, "session.view.starting"),
@@ -1216,7 +1220,7 @@ impl SessionView {
             ),
         };
         let restart = if self.follow.is_some() {
-            "Reconnect".to_string()
+            language::text(cx, "session.view.reconnect")
         } else if matches!(self.backend.status, BackendStatus::Exited(_)) {
             language::text(cx, "session.view.restart")
         } else {
@@ -1236,7 +1240,8 @@ impl SessionView {
             // instead of the bare hero.
             BackendStatus::Ready(_) => {
                 let follow = self.follow.as_ref().filter(|_| self.hero_shown())?;
-                let label = format!("Waiting for the first message in zterm pane {}…", follow.pane);
+                let label = language::text(cx, "session.view.follow_waiting")
+                    .replace("{}", &follow.pane.to_string());
                 return Some(self.waiting_line("waiting", label.into()));
             }
             BackendStatus::FolderMissing => return Some(self.render_folder_missing(cx)),
@@ -4213,7 +4218,7 @@ pub(super) fn file_tile(
                     div()
                         .text_size(text.caps)
                         .text_color(ui::faint())
-                        .child("file not found"),
+                        .child(Localized(|cx| language::text(cx, "session.view.file_not_found"))),
                 )
                 .into_any_element(),
             None => glyph().into_any_element(),
@@ -4244,7 +4249,7 @@ pub(super) fn file_tile(
                             .bg(gpui_kit::black().opacity(0.6))
                             .text_size(text.caps)
                             .text_color(gpui_kit::white())
-                            .child("▶ video"),
+                            .child(Localized(|cx| language::text(cx, "session.view.video_badge"))),
                     )
                 })
                 .into_any_element(),
@@ -4392,6 +4397,17 @@ fn notice_card(level: NoticeLevel, text: &str) -> Div {
         )
 }
 
+/// zanagsu: a translated text for an element built without `cx` (a file tile),
+/// looked up when it renders.
+#[derive(IntoElement)]
+struct Localized(fn(&App) -> String);
+
+impl RenderOnce for Localized {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        (self.0)(cx)
+    }
+}
+
 /// The original native header remains in nested blocks and fallback views.
 fn native_code_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div {
     use gpui_kit::component::WindowExt as _;
@@ -4418,7 +4434,7 @@ fn native_code_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div 
                     .cursor_pointer()
                     .text_color(ui::accent())
                     .hover(|s| s.text_color(ui::fg()))
-                    .child("Draw diagram")
+                    .child(language::text(cx, "session.view.draw_diagram"))
                     .on_click(|_, _, cx| crate::features::files::install_diagram_renderer(cx))
             }),
         )

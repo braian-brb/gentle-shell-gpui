@@ -277,7 +277,7 @@ impl SessionView {
                         .flex_none()
                         .px_1()
                         .text_color(ui::muted())
-                        .child(format!("{left}% until auto-compact")),
+                        .child(language::text(cx, "session.activity.auto_compact_left").replace("{}", &left.to_string())),
                 )
             })
             // The working tree has changes: `±` and the count; a click
@@ -410,7 +410,7 @@ impl SessionView {
                 .text_color(ui::muted())
                 .when(busy, |d| d.child(dot()))
                 .child(ui::spinner(gpui_kit::component::Size::XSmall, ui::muted()))
-                .child(format!("{} running", jobs.len()))
+                .child(language::text(cx, "session.activity.jobs_running").replace("{}", &jobs.len().to_string()))
                 .child(dot())
                 .child(
                     div()
@@ -472,7 +472,7 @@ impl SessionView {
             String,
             Hsla,
             Option<String>,
-            Option<&'static str>,
+            Option<(&'static str, String)>,
         );
         let rows: Vec<Row> = running
             .iter()
@@ -481,9 +481,9 @@ impl SessionView {
             .enumerate()
             .map(|(ix, row)| {
                 let heading = if ix == 0 && first_finished > 0 {
-                    Some("Running")
+                    Some(("running", language::text(cx, "session.activity.jobs_heading_running")))
                 } else if ix == first_finished {
-                    Some("Finished")
+                    Some(("finished", language::text(cx, "session.activity.jobs_heading_finished")))
                 } else {
                     None
                 };
@@ -580,9 +580,8 @@ impl SessionView {
                         v_flex()
                             .debug_selector(move || selector.clone())
                             .gap_0p5()
-                            .when_some(*heading, |d, heading| {
-                                let selector =
-                                    format!("jobs-card-group-{}", heading.to_lowercase());
+                            .when_some(heading.clone(), |d, (group, heading)| {
+                                let selector = format!("jobs-card-group-{group}");
                                 d.child(
                                     ui::section_label(heading)
                                         .debug_selector(move || selector.clone())

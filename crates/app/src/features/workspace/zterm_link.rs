@@ -483,7 +483,7 @@ impl Workspace {
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(!self.popups_open(), |d| {
-                        d.tooltip(|window, cx| Tooltip::new("New tab in zterm").build(window, cx))
+                        d.tooltip(|window, cx| Tooltip::new(crate::shared::language::text(cx, "workspace.zterm.new_tab")).build(window, cx))
                     })
                     .child(Icon::new(IconName::Plus).xsmall())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -839,7 +839,7 @@ impl Workspace {
             .as_ref()
             .map(|r| pane_name(r).to_string())
             .unwrap_or_default();
-        let tip: SharedString = format!("{space} · tab {tab} · {name}").into();
+        let tip: SharedString = format!("{space} · {} · {name}", crate::shared::language::text(cx, "workspace.zterm.tab").replace("{}", &tab.to_string())).into();
         h_flex()
             .id(SharedString::from(format!("zterm-tab-{space}-{tab}")))
             .flex_none()
@@ -856,7 +856,7 @@ impl Workspace {
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
-            .child(div().flex_none().child(format!("tab {tab}")))
+            .child(div().flex_none().child(crate::shared::language::text(cx, "workspace.zterm.tab").replace("{}", &tab.to_string())))
             .children(
                 glyph.map(|glyph| div().flex_none().text_color(color).child(glyph.to_string())),
             )
@@ -864,7 +864,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .text_color(ui::faint())
-                    .child(format!("{} panes", rows.len()))
+                    .child(crate::shared::language::text(cx, "workspace.zterm.panes").replace("{}", &rows.len().to_string()))
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(row) = row.as_ref() {
@@ -969,7 +969,7 @@ impl Workspace {
             .text_color(ui::muted())
             .hover(|d| d.bg(ui::surface_hover()).text_color(ui::fg()))
             .child(Icon::new(IconName::Plus).xsmall())
-            .child("New space in zterm")
+            .child(crate::shared::language::text(cx, "workspace.zterm.new_space"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.zterm_new_space();
                 cx.notify();
@@ -1048,8 +1048,11 @@ impl Workspace {
         let current = self.zterm_link.current_space() == Some(space);
         let panes = rows.len();
         let mut tip = match panes {
-            1 => format!("{space} {name} · 1 pane"),
-            n => format!("{space} {name} · {n} panes"),
+            1 => format!("{space} {name} · {}", crate::shared::language::text(cx, "workspace.zterm.one_pane")),
+            n => format!(
+                "{space} {name} · {}",
+                crate::shared::language::text(cx, "workspace.zterm.panes").replace("{}", &n.to_string())
+            ),
         };
         if let Some(agent) = lead.and_then(|i| rows[i].agent.as_deref()) {
             tip.push_str(&format!(" · {agent}"));

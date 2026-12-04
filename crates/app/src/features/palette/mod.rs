@@ -337,7 +337,7 @@ impl PaletteView {
             .map(|card| card_rows(card, cx))
             .unwrap_or_default();
         commands.extend(screen_rows(input.tab_layout, cx));
-        commands.extend(app_profile::rows()); // zanagsu: Claude Code tab, switch profile
+        commands.extend(app_profile::rows(cx)); // zanagsu: Claude Code tab, switch profile
         commands.extend(
             input
                 .commands

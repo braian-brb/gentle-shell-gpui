@@ -1,13 +1,16 @@
 //! zanagsu: the palette's app profile rows (ZANAGSU.md): a Claude Code tab
 //! and switching to another app profile.
 
+use gpui_kit::App;
 use gpui_kit::assets::IconName;
+
+use crate::shared::language;
 
 use crate::features::app_profile;
 
 use super::{PaletteAction, Row};
 
-pub(super) fn rows() -> Vec<Row> {
+pub(super) fn rows(cx: &App) -> Vec<Row> {
     let row = |icon, title: String, detail: String, action| Row {
         icon,
         title,
@@ -22,8 +25,8 @@ pub(super) fn rows() -> Vec<Row> {
     let active = app_profile::active().name;
     let mut rows = vec![row(
         IconName::SquareTerminal,
-        "New Claude Code tab".into(),
-        format!("claude in a terminal in the same folder ({CLAUDE_KEYS})"),
+        language::text(cx, "palette.app_profile.new_claude_tab"),
+        language::text(cx, "palette.app_profile.new_claude_tab_detail").replace("{}", CLAUDE_KEYS),
         PaletteAction::NewClaudeTab,
     )];
     rows.extend(
@@ -33,8 +36,10 @@ pub(super) fn rows() -> Vec<Row> {
             .map(|name| {
                 row(
                     IconName::RefreshCw,
-                    format!("Switch app profile: {name}"),
-                    format!("Reopen the app with its {name} data (now {active})"),
+                    language::text(cx, "palette.app_profile.switch").replace("{}", &name),
+                    language::text(cx, "palette.app_profile.switch_detail")
+                        .replacen("{}", &name, 1)
+                        .replacen("{}", &active, 1),
                     PaletteAction::SwitchAppProfile(name),
                 )
             }),
