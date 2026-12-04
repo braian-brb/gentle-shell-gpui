@@ -118,6 +118,28 @@ follow_pids() {
         { tr '\0' ' ' </proc/"$c"/cmdline; echo; } 2>/dev/null
     done | grep -qE "gsg-claude-direct .*--host-session $S .*--follow-pane $1( |\$)" && echo 1 || echo 0
 }
+# The ms from $2 (uptime_ms, taken at the change) to the start of pane $1's
+# follow bridge, waiting up to 30 s for it to show. The time is the bridge's
+# own start (/proc/<pid>/stat, boot clock like /proc/uptime, 10 ms ticks), not
+# when a read saw it: reading a cmdline takes that process's mmap lock, and a
+# bridge paging itself in from swap held it for seconds (03/12: bridge pid 23
+# after the fake claude's, "took 29074 ms"; 2747 and 7496 ms before).
+uptime_ms() { awk '{printf "%d", $1 * 1000}' /proc/uptime; }
+follow_ms() {
+    n=0
+    until [ "$(follow_pids "$1")" = 1 ]; do
+        n=$((n + 1)); [ $n -gt 600 ] && { echo 30000; return 1; }
+        sleep 0.05
+    done
+    for c in $(cat /proc/"$gs_pid"/task/*/children 2>/dev/null); do
+        tr '\0' ' ' </proc/"$c"/cmdline 2>/dev/null | grep -qE "gsg-claude-direct .*--host-session $S .*--follow-pane $1( |\$)" || continue
+        st=$(sed 's/.*) //' /proc/"$c"/stat | cut -d' ' -f20)
+        ms=$(( st * 1000 / $(getconf CLK_TCK) - $2 ))
+        [ "$ms" -lt 0 ] && ms=0
+        echo "$ms"; [ "$ms" -le "$LIMIT_MS" ]; return
+    done
+    echo 30000; return 1
+}
 attached() { pgrep -f "pane-attach $1 --session $S( |\$)" >/dev/null && echo yes || echo no; }
 agent_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .agent // "none"'; }
 key() { wtype -s 100 "$@"; sleep 0.1; } # the pause lets the new virtual keyboard settle; checks wait with until_is
@@ -182,7 +204,8 @@ focused() { z ls | jq -r 'select(.focused) | .pane'; }
 echo "== 1. zterm tab with an agent appears in the desktop: follow tab in <= ${LIMIT_MS} ms"
 : >"$tmp/state-on"
 out=$(z tab new --space 1 --cwd "$tmp/w1" --run 'claude --model claude-opus-5-5 --effort medium'); pa=$(echo "$out" | jq -r .pane)
-ms=$(rwait 1 "$LIMIT_MS" follow_pids "$pa") || fail "follow tab for zterm pane $pa took ${ms} ms (limit ${LIMIT_MS})"
+t0=$(uptime_ms)
+ms=$(follow_ms "$pa" "$t0") || fail "follow tab for zterm pane $pa took ${ms} ms (limit ${LIMIT_MS})"
 echo "   follow tab for $pa: ${ms} ms"
 n=0
 until z read "$pa" 2>/dev/null | grep -q "FAKE-CLAUDE"; do
@@ -235,7 +258,7 @@ until z read "$pa2" 2>/dev/null | grep -q "FAKE-CLAUDE --model claude-opus-5-5 -
     sleep 0.1
 done
 [ "$(z ls | jq -r --argjson p "$pa2" 'select(.pane == $p) | .cwd')" = "$tmp/w1" ] || fail "agent pane $pa2 not in $tmp/w2"
-ms=$(rwait 1 "$LIMIT_MS" follow_pids "$pa2") || fail "follow tab for the Alt+A agent took ${ms} ms"
+ms=$(follow_ms "$pa2" "$(uptime_ms)") || fail "follow tab for the Alt+A agent took ${ms} ms"
 echo "   follow tab for Alt+A agent: ${ms} ms"
 ms=$(rwait "$pa2" "$LIMIT_MS" focused) || fail "after Alt+A zterm has $(focused) focused, wanted the new agent $pa2 (${ms} ms)"
 echo "   zterm focused the Alt+A agent: ${ms} ms"
