@@ -1255,11 +1255,14 @@ const SLOW_FRAME: Duration = Duration::from_millis(33);
 
 /// Seconds since the first live indicator drew; every indicator shares it.
 pub(crate) fn live_clock() -> f32 {
+    clock_start().elapsed().as_secs_f32()
+}
+
+/// When the first live indicator drew: the origin of [`live_clock`] and of
+/// the [`FRAME_GRID`].
+fn clock_start() -> std::time::Instant {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_secs_f32()
+    *START.get_or_init(std::time::Instant::now)
 }
 
 /// Where a loop of `period` seconds is now, 0..1.
@@ -1290,8 +1293,11 @@ pub(crate) fn request_frame_in(delay: Duration, window: &mut Window, cx: &mut Ap
 }
 
 /// [`request_frame_in`], counted under `at`. Every draw of the view moves its
-/// pending frame to `delay` after that draw. Each delay keeps its own frame,
-/// so a clock's second doesn't hold back a spinner's step.
+/// pending frame to `delay` after that draw, snapped to the [`FRAME_GRID`]
+/// shared by every view: slow clocks of different delays land on the same
+/// frame instead of each drawing the window at its own phase. Each delay
+/// keeps its own frame, so a clock's second doesn't hold back a spinner's
+/// step.
 fn request_frame_from(
     at: &'static std::panic::Location<'static>,
     delay: Duration,
@@ -1314,19 +1320,40 @@ fn request_frame_from(
         return;
     }
     cx.spawn(async move |cx| {
-        let mut wait = delay;
         loop {
-            cx.background_executor().timer(wait).await;
-            let since = PENDING.with(|pending| pending.borrow().get(&key).map(|at| at.elapsed()));
-            match since {
-                Some(since) if since < delay => wait = delay - since,
-                _ => break,
+            let asked = PENDING.with(|pending| pending.borrow().get(&key).copied());
+            let Some(asked) = asked else { break };
+            let due = on_frame_grid(asked, delay);
+            let now = std::time::Instant::now();
+            if due <= now {
+                break;
             }
+            cx.background_executor().timer(due - now).await;
         }
         PENDING.with(|pending| pending.borrow_mut().remove(&key));
         cx.update(|cx| cx.notify(key.0));
     })
     .detach();
+}
+
+/// The step every slow clock shares: 10 frames a second for the whole
+/// window, however many indicators run (vsync asks, like the composer's
+/// kisses and the answers' fade, don't go through it).
+const FRAME_GRID: Duration = Duration::from_millis(100);
+
+/// When a frame asked at `asked` for `delay` later draws: the [`FRAME_GRID`]
+/// point nearest `asked + delay`, never at or before `asked`'s own point, so
+/// a 33 ms spinner and a 120 ms glyph both step on the next 100 ms mark
+/// and a 1 s clock on the tenth. Points count from [`live_clock`]'s start.
+fn on_frame_grid(asked: std::time::Instant, delay: Duration) -> std::time::Instant {
+    let start = clock_start();
+    let grid = FRAME_GRID.as_nanos();
+    let asked_at = asked.saturating_duration_since(start).as_nanos();
+    let wanted = asked_at + delay.as_nanos();
+    let nearest = (wanted + grid / 2) / grid;
+    let first = asked_at / grid + 1;
+    let point = nearest.max(first) * grid;
+    start + Duration::from_nanos(point as u64)
 }
 
 thread_local! {
