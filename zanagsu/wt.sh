@@ -9,7 +9,7 @@
 #       seeded. An existing BRANCH is checked out instead.
 #   sh zanagsu/wt.sh seed [DIR]             seed an existing worktree (default: here)
 #
-# Each profile comes from the worktree of this repo that built it last
+# They come from the worktree of this repo that built the first profile last
 # (newest target/<profile>/.fingerprint), or from WT_FROM=DIR. A profile the
 # worktree already has is left alone. WT_PROFILES lists them (default
 # "debug dist"; hot, hot-daily and gate are big and per-run: not copied).
@@ -20,36 +20,50 @@ profiles=${WT_PROFILES:-debug dist}
 
 seed() {
     dst=$(cd "$1" && pwd)
+    first=${profiles%% *}
+    src=${WT_FROM:-}
+    if [ -z "$src" ]; then
+        best=0
+        for w in $(git -C "$dst" worktree list --porcelain | sed -n 's/^worktree //p'); do
+            if [ "$w" = "$dst" ]; then continue; fi
+            f="$w/target/$first/.fingerprint"
+            if [ ! -d "$f" ]; then continue; fi
+            t=$(stat -c %Y "$f")
+            if [ "$t" -gt "$best" ]; then best=$t src=$w; fi
+        done
+    fi
+    if [ -z "$src" ]; then echo "wt: no warm target/$first to copy"; return; fi
+    src=$(cd "$src" && pwd)
+    t0=$(date +%s)
     mkdir -p "$dst/target"
     for p in $profiles; do
-        if [ -e "$dst/target/$p" ]; then
-            echo "wt: target/$p already there, kept"
-            continue
-        fi
-        src=${WT_FROM:-}
-        if [ -z "$src" ]; then
-            best=0
-            for w in $(git -C "$dst" worktree list --porcelain | sed -n 's/^worktree //p'); do
-                if [ "$w" = "$dst" ]; then continue; fi
-                f="$w/target/$p/.fingerprint"
-                if [ ! -d "$f" ]; then continue; fi
-                t=$(stat -c %Y "$f")
-                if [ "$t" -gt "$best" ]; then best=$t src=$w; fi
-            done
-        fi
-        if [ -z "$src" ] || [ ! -d "$src/target/$p" ]; then
-            echo "wt: no warm target/$p to copy"
-            continue
-        fi
-        t0=$(date +%s)
+        if [ -e "$dst/target/$p" ]; then echo "wt: target/$p already there, kept"; continue; fi
+        if [ ! -d "$src/target/$p" ]; then echo "wt: $src has no target/$p"; continue; fi
         # Under cargo's build lock: not halfway through someone's build.
         tmp="$dst/target/.seed-$p"
         rm -rf "$tmp"
         flock -s -w 300 "$src/target/$p/.cargo-build-lock" \
             cp -a --reflink=always "$src/target/$p" "$tmp"
         mv "$tmp" "$dst/target/$p"
-        echo "wt: target/$p from $src ($(($(date +%s) - t0)) s)"
+        echo "wt: target/$p from $src"
     done
+    # Cargo rebuilds a workspace crate whose files are newer than its last
+    # build, and a fresh checkout makes them all newer: a file identical to
+    # the source's takes the source's mtime, one that differs keeps its own.
+    (cd "$dst" && git ls-files -z | S=$src xargs -0 sh -c \
+        'for f; do [ -f "$S/$f" ] && cmp -s "$S/$f" "$f" && touch -h -r "$S/$f" "$f"; done; true' sh)
+    echo "wt: seeded from $src ($(($(date +%s) - t0)) s)"
+    # rustc's incremental cache doesn't survive the move to another folder:
+    # the first edit would rebuild the app crate in ~30 s instead of ~5 s.
+    # A background build of the workspace crates (nice 10, cargo's lock
+    # orders it with yours) pays that now. WT_WARM=0 skips it.
+    if [ "${WT_WARM:-1}" = 1 ] && [ -d "$dst/target/debug" ]; then
+        (cd "$dst" && for f in crates/*/src/lib.rs crates/*/src/main.rs; do
+            if [ -f "$f" ]; then touch "$f"; fi
+        done
+        setsid nohup cargo build -q --locked -p gentle-shell-gpui >target/.wt-warm.log 2>&1 &)
+        echo "wt: warming target/debug in the background (target/.wt-warm.log)"
+    fi
 }
 
 case "${1:-}" in

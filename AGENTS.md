@@ -56,4 +56,4 @@ Details, "clean machine" variants and screenshots: [`docs/development.md`](docs/
 
 ## Worktrees (zanagsu)
 
-Create one with `sh zanagsu/wt.sh NAME [BRANCH]` (outside the sandbox), not a bare `git worktree add`: it reflinks a warm `target/` so the first build takes seconds, not ~3 min. Details in [`ZANAGSU.md`](ZANAGSU.md#worktrees).
+Create one with `sh zanagsu/wt.sh NAME [BRANCH]` (outside the sandbox), not a bare `git worktree add`: it reflinks a warm `target/` so the first build takes under a second, not ~4 min. Details in [`ZANAGSU.md`](ZANAGSU.md#worktrees).
