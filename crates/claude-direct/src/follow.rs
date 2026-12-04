@@ -56,6 +56,14 @@ const POLL_BUSY: Duration = Duration::from_millis(40);
 /// once, so a quiet bridge only looks for what no event says. At `POLL`
 /// (250 ms) each quiet bridge woke 4 times a second for nothing.
 const POLL_QUIET: Duration = Duration::from_millis(1000);
+/// zanagsu #53: with the pane quiet the subagents' folder is listed every
+/// this many rounds of `POLL_QUIET` (unless the last look found them moving),
+/// not on every one: a quiet bridge's `read_dir` and a `stat` per subagent
+/// file each second were for nothing. A wake (event or command) looks at once.
+const QUIET_LOOK: u32 = 3;
+/// zanagsu #53: how long the settings' model is taken as read before its
+/// file is `stat`ed again (it was on every round, 25 a second while busy).
+const SETTINGS_LOOK: Duration = Duration::from_secs(3);
 /// zanagsu: how long the screen shows no live item before the live block
 /// goes (see `Follow::live_gone`).
 const LIVE_GONE_AFTER: Duration = Duration::from_millis(1000);
@@ -202,6 +210,11 @@ pub struct Follow {
     /// Where the session's subagent transcripts live, and the reading of each
     /// of their files.
     subagents: Option<PathBuf>,
+    /// zanagsu #53: rounds of the loop since the last wake (an event, a
+    /// command or a busy pane), and whether the subagents' last look found
+    /// any of them moving (see `QUIET_LOOK`).
+    quiet_rounds: u32,
+    subagents_moved: bool,
     subagent_tails: HashMap<PathBuf, Tail>,
     /// The subagents whose metadata said they were finished, by the id Claude
     /// Code files them under; a running one is read again on every poll, so
@@ -267,6 +280,8 @@ impl Follow {
             subagent_tails: HashMap::new(),
             known_subagents: HashSet::new(),
             history: None,
+            quiet_rounds: 0,
+            subagents_moved: false,
             sender: mpsc::channel().0,
         }
     }
@@ -287,7 +302,12 @@ impl Follow {
         let mut out = stdout.lock();
         self.seed_from_list(&mut out)?;
         loop {
-            match receiver.recv_timeout(self.poll()) {
+            let got = receiver.recv_timeout(self.poll());
+            self.quiet_rounds = match got {
+                Err(mpsc::RecvTimeoutError::Timeout) if self.poll() == POLL_QUIET => self.quiet_rounds.wrapping_add(1),
+                _ => 0,
+            };
+            match got {
                 Ok(Incoming::Command(command)) => self.command(&command, &mut out)?,
                 Ok(Incoming::State(event)) => {
                     if self.pane_left(&event) {
@@ -1229,9 +1249,11 @@ impl Follow {
             trim_heap();
             self.publish_lists(out)?;
         }
+        let mut grew = false;
         if let Some(path) = self.transcript.clone() {
             // Unreadable is no growth, as it was: the pane may be rewriting it.
             let records = self.transcript_tail.read(&path).unwrap_or_default();
+            grew = !records.is_empty();
             for record in &records {
                 // zanagsu: the conversation grows with the transcript, so
                 // `get_messages` and the counts are today's and not the
@@ -1246,6 +1268,11 @@ impl Follow {
             if records.iter().any(carries_item) {
                 self.settle();
             }
+        }
+        // zanagsu #53: a quiet pane's subagents every `QUIET_LOOK` rounds; at
+        // once when the session's transcript or a subagent's just moved.
+        if !grew && !self.subagents_moved && self.quiet_rounds % QUIET_LOOK != 0 {
+            return Ok(());
         }
         self.tail_subagents(out)
     }
@@ -1724,6 +1751,7 @@ impl Follow {
             }
         }
         let mut changed = false;
+        let mut grew = false;
         for meta in metas {
             let Some(agent) = agent_id(&meta) else {
                 continue;
@@ -1744,10 +1772,12 @@ impl Follow {
                 .or_default()
                 .read(&file)
                 .unwrap_or_default();
+            grew |= !records.is_empty();
             for record in &records {
                 changed |= self.desktop.observe(&with_agent_id(record));
             }
         }
+        self.subagents_moved = grew || changed;
         if changed {
             return self.publish_lists(out);
         }
@@ -2134,28 +2164,36 @@ fn pane_model(record: &Value, current: Option<&str>) -> Option<String> {
 fn settings_model_1m() -> bool {
     // zanagsu #2: asked on every tick (`sync_tower`, each 250 ms, also with
     // the tab hidden): the file is read and parsed again only when its
-    // modification time or size changed.
+    // modification time or size changed. #53: and it is `stat`ed at most
+    // every `SETTINGS_LOOK`.
     type Stamp = Option<(PathBuf, std::time::SystemTime, u64)>;
-    static SEEN: std::sync::Mutex<Option<(Stamp, bool)>> = std::sync::Mutex::new(None);
+    static SEEN: std::sync::Mutex<Option<(Stamp, bool, Instant)>> = std::sync::Mutex::new(None);
+    let Ok(mut seen) = SEEN.lock() else {
+        return false;
+    };
+    if let Some((_, answer, looked)) = seen.as_ref()
+        && looked.elapsed() < SETTINGS_LOOK
+    {
+        return *answer;
+    }
     let stamp: Stamp = settings_path().and_then(|path| {
         let meta = std::fs::metadata(&path).ok()?;
         Some((path, meta.modified().ok()?, meta.len()))
     });
-    let Ok(mut seen) = SEEN.lock() else {
-        return false;
-    };
-    if let Some((was, answer)) = seen.as_ref()
+    if let Some((was, answer, _)) = seen.as_ref()
         && *was == stamp
         && stamp.is_some()
     {
-        return *answer;
+        let answer = *answer;
+        *seen = Some((stamp, answer, Instant::now()));
+        return answer;
     }
     let answer = settings_file().is_some_and(|settings| {
         settings["model"]
             .as_str()
             .is_some_and(|model| model.ends_with("[1m]"))
     });
-    *seen = Some((stamp, answer));
+    *seen = Some((stamp, answer, Instant::now()));
     answer
 }
 
