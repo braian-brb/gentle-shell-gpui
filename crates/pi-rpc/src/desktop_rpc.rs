@@ -1403,6 +1403,10 @@ pub struct Capabilities {
     pub command: Option<String>,
     /// The widget key it declares, when it declares one.
     pub widget: Option<String>,
+    /// zanagsu: the permission modes the peer takes, in its order, when it
+    /// declares them (`permissionModes`, a followed Claude Code pane); empty
+    /// means Pi's four.
+    pub permission_modes: Vec<PermissionMode>,
 }
 
 impl Capabilities {
@@ -1459,6 +1463,16 @@ impl Capabilities {
             schema,
             command,
             widget,
+            permission_modes: data
+                .get("permissionModes")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str()?.parse().ok())
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }

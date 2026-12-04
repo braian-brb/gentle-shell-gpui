@@ -1167,6 +1167,10 @@ pub(in crate::features::session) fn to_desktop_mode(
         gentle_core::gentle_state::PermissionMode::SuperYolo => {
             pi_rpc::desktop_rpc::PermissionMode::SuperYolo
         }
+        gentle_core::gentle_state::PermissionMode::Plan => pi_rpc::desktop_rpc::PermissionMode::Plan,
+        gentle_core::gentle_state::PermissionMode::ClaudeAuto => {
+            pi_rpc::desktop_rpc::PermissionMode::ClaudeAuto
+        }
     }
 }
 
@@ -1187,13 +1191,9 @@ pub(in crate::features::session) fn from_desktop_mode(
         pi_rpc::desktop_rpc::PermissionMode::SuperYolo => {
             gentle_core::gentle_state::PermissionMode::SuperYolo
         }
-        // zanagsu: Claude Code's own modes (a followed pane), until the
-        // picker draws them: the nearest of Pi's.
-        pi_rpc::desktop_rpc::PermissionMode::Plan => {
-            gentle_core::gentle_state::PermissionMode::Normal
-        }
+        pi_rpc::desktop_rpc::PermissionMode::Plan => gentle_core::gentle_state::PermissionMode::Plan,
         pi_rpc::desktop_rpc::PermissionMode::ClaudeAuto => {
-            gentle_core::gentle_state::PermissionMode::Auto
+            gentle_core::gentle_state::PermissionMode::ClaudeAuto
         }
     }
 }

@@ -28,21 +28,48 @@ impl SessionView {
         // Desktop RPC; on a Shell without it the backend restarts on the same
         // conversation, mid-turn once the turn ends, and the chip shows both
         // until then.
+        // zanagsu: a backend that declares its modes (a followed Claude Code
+        // pane) gets exactly those, in its order, by Claude Code's names;
+        // Pi gets its four.
+        let declared: Vec<PermissionMode> = self
+            .desktop
+            .capabilities()
+            .map(|caps| {
+                caps.permission_modes
+                    .iter()
+                    .copied()
+                    .map(crate::features::session::from_desktop_mode)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let claude = !declared.is_empty();
+        let modes: std::rc::Rc<Vec<PermissionMode>> = std::rc::Rc::new(if claude {
+            declared
+        } else {
+            PermissionMode::ALL.to_vec()
+        });
+        let name = move |mode: PermissionMode| {
+            if claude {
+                mode.claude_label()
+            } else {
+                mode.label()
+            }
+        };
         let current = self.mode;
         let default = self.default_mode.or(current);
         let pending = default.filter(|d| current.is_some_and(|c| c != *d));
         let (icon, color) = mode_style(current);
         let weak = cx.entity().downgrade();
         let label = match (current, pending) {
-            (Some(live), Some(next)) => format!("{} → {}", live.label(), next.label()),
-            (Some(live), None) => live.label().to_string(),
+            (Some(live), Some(next)) => format!("{} → {}", name(live), name(next)),
+            (Some(live), None) => name(live).to_string(),
             (None, _) => "Permissions".to_string(),
         };
         let tooltip = match (current, pending) {
             (Some(_), Some(next)) => {
                 format!(
                     "{label} · switches to {} when the current turn ends",
-                    next.label()
+                    name(next)
                 )
             }
             _ => format!("Permission mode: {label}"),
@@ -78,14 +105,15 @@ impl SessionView {
             .appearance(false)
             .content(move |_, window, cx| {
                 // ↑/↓ from the mode in force, Enter picks it, as a click.
-                let start = PermissionMode::ALL
+                let start = modes
                     .iter()
                     .position(|mode| default == Some(*mode))
                     .unwrap_or(0);
                 let keys = ui::PopoverKeys::new("mode-keys", start, window, cx);
                 let cursor = keys.cursor(cx);
-                let rows = PermissionMode::ALL
-                    .into_iter()
+                let rows = modes
+                    .iter()
+                    .copied()
                     .enumerate()
                     .map(|(i, mode)| {
                         let (icon, color) = mode_style(Some(mode));
@@ -122,13 +150,17 @@ impl SessionView {
                                             .text_size(rems(13. / 16.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ui::fg())
-                                            .child(mode.label()),
+                                            .child(name(mode)),
                                     )
                                     .child(
                                         div()
                                             .text_size(rems(12. / 16.))
                                             .text_color(ui::muted())
-                                            .child(mode.description()),
+                                            .child(if claude {
+                                                mode.claude_description()
+                                            } else {
+                                                mode.description()
+                                            }),
                                     ),
                             )
                             .when(is_current, |this| {
@@ -166,7 +198,7 @@ impl SessionView {
                             .child(match pending {
                                 Some(next) => format!(
                                     "Switches to {} when the current turn ends.",
-                                    next.label()
+                                    name(next)
                                 ),
                                 None => {
                                     "Applies now to this conversation and to new ones.".to_string()
@@ -174,12 +206,13 @@ impl SessionView {
                             }),
                     );
                 let pick = weak.clone();
+                let list = modes.clone();
                 let content = keys.list(
                     content,
-                    PermissionMode::ALL.len(),
+                    list.len(),
                     move |i, state, window, cx| {
                         state.dismiss(window, cx);
-                        let mode = PermissionMode::ALL[i];
+                        let mode = list[i];
                         let _ = pick.update(cx, |this, cx| this.choose_mode(mode, window, cx));
                     },
                 );
@@ -200,6 +233,8 @@ fn mode_style(mode: Option<PermissionMode>) -> (IconName, Hsla) {
         Some(PermissionMode::Auto) => (IconName::Sparkles, ui::info()),
         Some(PermissionMode::Yolo) => (IconName::Zap, ui::warning()),
         Some(PermissionMode::SuperYolo) => (IconName::Flame, ui::danger()),
+        Some(PermissionMode::Plan) => (IconName::ListTodo, ui::info()),
+        Some(PermissionMode::ClaudeAuto) => (IconName::Sparkles, ui::info()),
         None => (IconName::Shield, ui::faint()),
     }
 }

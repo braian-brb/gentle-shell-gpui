@@ -11,6 +11,10 @@ pub enum PermissionMode {
     Auto,
     Yolo,
     SuperYolo,
+    /// zanagsu: Claude Code's `plan` (a followed pane).
+    Plan,
+    /// zanagsu: Claude Code's `auto`, its classifier (a followed pane).
+    ClaudeAuto,
 }
 
 impl PermissionMode {
@@ -22,6 +26,8 @@ impl PermissionMode {
             Self::Auto => "auto",
             Self::Yolo => "yolo",
             Self::SuperYolo => "super-yolo",
+            Self::Plan => "plan",
+            Self::ClaudeAuto => "claude-auto",
         }
     }
 
@@ -31,6 +37,8 @@ impl PermissionMode {
             Self::Auto => "Auto",
             Self::Yolo => "YOLO",
             Self::SuperYolo => "Super YOLO",
+            Self::Plan => "Plan",
+            Self::ClaudeAuto => "Auto",
         }
     }
 
@@ -40,6 +48,32 @@ impl PermissionMode {
             Self::Auto => "A classifier decides with the conversation's context",
             Self::Yolo => "Ordinary work runs freely; destructive confirmations remain",
             Self::SuperYolo => "No permission prompts; private paths stay blocked",
+            Self::Plan => "Reads and plans; changes nothing",
+            Self::ClaudeAuto => "A classifier decides what runs",
+        }
+    }
+
+    /// zanagsu: the name in a followed Claude Code pane, Claude Code's own.
+    pub fn claude_label(self) -> &'static str {
+        match self {
+            Self::Normal => "Default",
+            Self::Auto => "Accept edits",
+            Self::Plan => "Plan",
+            Self::ClaudeAuto => "Auto",
+            Self::Yolo => "Bypass permissions",
+            Self::SuperYolo => "Super YOLO",
+        }
+    }
+
+    /// zanagsu: [`Self::claude_label`]'s line.
+    pub fn claude_description(self) -> &'static str {
+        match self {
+            Self::Normal => "Asks before edits and commands",
+            Self::Auto => "Edits run freely; commands still ask",
+            Self::Plan => "Reads and plans; changes nothing",
+            Self::ClaudeAuto => "A classifier decides what runs",
+            Self::Yolo => "No permission prompts",
+            Self::SuperYolo => self.description(),
         }
     }
 
