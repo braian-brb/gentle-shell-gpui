@@ -3025,7 +3025,12 @@ impl Render for SessionView {
             // them): it steps aside while one is expanded.
             .when_some(
                 (!surface_open)
-                    .then(|| self.render_todo_island(rem_size, cx))
+                    .then(|| {
+                        if self.todo_moving() {
+                            ui::request_animation_frame(window);
+                        }
+                        self.render_todo_island(rem_size, cx)
+                    })
                     .flatten(),
                 |this, island| this.child(island),
             )

@@ -238,38 +238,29 @@ impl SessionView {
     }
 
     /// Unfold or fold the card, starting from wherever the morph is now so
-    /// a click mid-animation reverses smoothly. A background task repaints
-    /// for the duration of the motion.
+    /// a click mid-animation reverses smoothly. `render` repaints for the
+    /// duration of the motion.
     fn toggle_todo(&mut self, cx: &mut Context<Self>) {
         let from = self.todo_morph();
         self.todo.open = !self.todo.open;
         self.todo.motion_from = from;
         self.todo.motion_to = if self.todo.open { 1. } else { 0. };
         self.todo.motion_at = Instant::now();
+        // perf3 77: frames come from `render` (vsync, see `todo_moving`);
+        // this only paints the exact end state once the motion has run:
+        // folded at 0 removes the card.
         cx.notify();
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                crate::shared::diagnostics::tick();
-                let moving = this
-                    .update(cx, |this, cx| {
-                        let moving = this.todo.motion_at.elapsed() < TODO_MOTION;
-                        if moving {
-                            cx.notify();
-                        }
-                        moving
-                    })
-                    .unwrap_or(false);
-                if !moving {
-                    break;
-                }
-            }
-            // Paint the exact end state: folded at 0 removes the card.
+            cx.background_executor().timer(TODO_MOTION).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
+    }
+
+    /// Whether the island is unfolding or folding: `render` asks a frame per
+    /// vsync meanwhile (it was a 16 ms timer out of step with vsync).
+    pub(super) fn todo_moving(&self) -> bool {
+        !self.todo.tasks.is_empty() && self.todo.motion_at.elapsed() < TODO_MOTION
     }
 }
 
