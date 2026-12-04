@@ -864,17 +864,16 @@ pub fn commands() -> Value {
 }
 
 /// The `capabilities` answer for a tab that follows a pane's session: the
-/// permission mode is Claude Code's own, so the two methods that read and
-/// write it are not advertised and the app's picker keeps its own path.
+/// permission mode is Claude Code's own, read from its records and set with
+/// shift+tab in the pane; `permissionModes` lists the wire modes the tab
+/// takes, in the order Claude Code cycles them.
 pub fn follow_capabilities() -> Value {
     let mut capabilities = Desktop::capabilities();
-    if let Some(methods) = capabilities["methods"].as_array_mut() {
-        methods.retain(|method| {
-            !matches!(
-                method.as_str(),
-                Some("get_permission_mode" | "set_permission_mode")
-            )
-        });
+    // pi-rpc's `PermissionMode::CLAUDE`, by name (this crate does not use
+    // pi-rpc).
+    capabilities["permissionModes"] = json!(["normal", "auto", "plan", "claude-auto", "yolo"]);
+    if let Some(events) = capabilities["events"].as_array_mut() {
+        events.push(json!("permission_mode_changed"));
     }
     capabilities
 }

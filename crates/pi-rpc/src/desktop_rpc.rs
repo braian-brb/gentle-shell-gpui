@@ -364,18 +364,36 @@ impl std::str::FromStr for DesktopMethod {
 }
 
 /// The permission modes the wire defines. The wire name is lowercase snake
-/// case; `super-yolo` is the only mode with a hyphen.
+/// case; `super-yolo` and `claude-auto` are the modes with a hyphen. `plan`
+/// and `claude-auto` are Claude Code's own (a followed pane): Pi never
+/// reports them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PermissionMode {
     Normal,
     Auto,
     Yolo,
     SuperYolo,
+    /// zanagsu: Claude Code's `plan`.
+    Plan,
+    /// zanagsu: Claude Code's `auto` (its classifier decides), not Pi's
+    /// `auto` (Claude Code's `acceptEdits`).
+    ClaudeAuto,
 }
 
 impl PermissionMode {
-    /// Every mode the protocol speaks, in wire order.
+    /// Every mode Pi speaks, in wire order (the picker's rows).
     pub const ALL: [Self; 4] = [Self::Normal, Self::Auto, Self::Yolo, Self::SuperYolo];
+
+    /// zanagsu: the modes a followed Claude Code pane takes, in the order its
+    /// shift+tab cycles them (`default`, `acceptEdits`, `plan`, `auto`,
+    /// `bypassPermissions`).
+    pub const CLAUDE: [Self; 5] = [
+        Self::Normal,
+        Self::Auto,
+        Self::Plan,
+        Self::ClaudeAuto,
+        Self::Yolo,
+    ];
 
     /// The wire name of the mode.
     pub fn as_str(self) -> &'static str {
@@ -384,6 +402,8 @@ impl PermissionMode {
             Self::Auto => "auto",
             Self::Yolo => "yolo",
             Self::SuperYolo => "super-yolo",
+            Self::Plan => "plan",
+            Self::ClaudeAuto => "claude-auto",
         }
     }
 }
@@ -406,6 +426,8 @@ impl std::str::FromStr for PermissionMode {
             "auto" => Ok(Self::Auto),
             "yolo" => Ok(Self::Yolo),
             "super-yolo" => Ok(Self::SuperYolo),
+            "plan" => Ok(Self::Plan),
+            "claude-auto" => Ok(Self::ClaudeAuto),
             other => Err(DesktopRpcError::InvalidPermissionMode(other.to_string())),
         }
     }
@@ -1381,6 +1403,10 @@ pub struct Capabilities {
     pub command: Option<String>,
     /// The widget key it declares, when it declares one.
     pub widget: Option<String>,
+    /// zanagsu: the permission modes the peer takes, in its order, when it
+    /// declares them (`permissionModes`, a followed Claude Code pane); empty
+    /// means Pi's four.
+    pub permission_modes: Vec<PermissionMode>,
 }
 
 impl Capabilities {
@@ -1437,6 +1463,16 @@ impl Capabilities {
             schema,
             command,
             widget,
+            permission_modes: data
+                .get("permissionModes")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str()?.parse().ok())
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }

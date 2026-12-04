@@ -432,6 +432,7 @@ mod tests {
             schema: Some(SCHEMA.into()),
             command: Some(PROMPT_COMMAND.into()),
             widget: Some(WIDGET_KEY.into()),
+            permission_modes: Vec::new(),
         }
     }
 
