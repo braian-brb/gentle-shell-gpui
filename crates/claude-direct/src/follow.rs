@@ -196,6 +196,12 @@ pub struct Follow {
     /// repeating the ask until the pane moves on).
     question: Option<Asking>,
     answered_question: Option<String>,
+    /// zanagsu: a host ask that names `AskUserQuestion` before the transcript
+    /// holds the call (zterm sets `ask` from the PreToolUse hook, ahead of
+    /// Claude Code writing the `tool_use`), with when it came: it waits for
+    /// the record (`ask_waiting_question`) instead of the first question's
+    /// labels as one dialog, which answered only that one.
+    question_wait: Option<(Ask, Instant)>,
     last_text: String,
     /// zanagsu: the token use the last assistant message reported (Pi's
     /// shape), for the context ring: what the conversation costs the window.
@@ -279,6 +285,7 @@ impl Follow {
             ask_seq: 0,
             question: None,
             answered_question: None,
+            question_wait: None,
             last_text: String::new(),
             usage_last: Value::Null,
             sums: (0, 0, 0, 0),
@@ -333,6 +340,7 @@ impl Follow {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             self.tail(&mut out)?;
+            self.ask_waiting_question(&mut out)?;
             self.live(&mut out)?;
             self.tick(&mut out)?;
             self.sync_tower();
@@ -975,6 +983,7 @@ impl Follow {
             done => return done,
         };
         withdraw_ask(&mut self.ask, out)?;
+        self.question_wait = None;
         if let Some(asking) = self.question.take() {
             self.answered_question = Some(asking.key);
         }
@@ -1152,6 +1161,7 @@ impl Follow {
             self.last_ask = None;
             self.question = None;
             self.answered_question = None;
+            self.question_wait = None;
         }
         match event.state() {
             Some("working") => {
@@ -1233,6 +1243,7 @@ impl Follow {
             self.last_ask = None;
             self.question = None;
             self.answered_question = None;
+            self.question_wait = None;
             self.settled_head = None;
             self.live_acc.clear();
             self.live_acc_head = None;
@@ -2011,6 +2022,7 @@ impl Follow {
                 return Ok(());
             }
             if !asked.is_empty() {
+                self.question_wait = None;
                 self.ask_seq += 1;
                 let mut asking = Asking::new(asked, tool_use, &format!("gsg-ask-{}", self.ask_seq));
                 let dialog = asking.start();
@@ -2021,6 +2033,21 @@ impl Follow {
                 return self.write(out, &dialog);
             }
         }
+        // zanagsu: the host names `AskUserQuestion` but the transcript has no
+        // pending call yet: wait for it (`ask_waiting_question` asks again
+        // after every read). Past `QUESTION_WAIT` (a session that saves no
+        // transcript) the host's own ask shows, as before.
+        if ask.tool == questions::TOOL {
+            let since = match &self.question_wait {
+                Some((_, since)) => *since,
+                None => Instant::now(),
+            };
+            if since.elapsed() < QUESTION_WAIT {
+                self.question_wait = Some((ask, since));
+                return Ok(());
+            }
+        }
+        self.question_wait = None;
         self.ask_seq += 1;
         let id = format!("gsg-ask-{}", self.ask_seq);
         let dialog = match ask.kind.as_str() {
@@ -2058,6 +2085,15 @@ impl Follow {
         self.last_ask = Some(ask.clone());
         self.ask = Some((id, ask));
         self.write(out, &dialog)
+    }
+
+    /// zanagsu: a question that waits for its transcript record, asked again
+    /// (whole once the record is read, or the host's ask past the wait).
+    fn ask_waiting_question(&mut self, out: &mut impl Write) -> Result<()> {
+        match self.question_wait.clone() {
+            Some((ask, _)) => self.show_ask(ask, out),
+            None => Ok(()),
+        }
     }
 
     /// The app's answer, as the pane's own answer (`accept`, `session`,
@@ -2412,6 +2448,10 @@ const ASK_RETRIES: usize = 20;
 const ASK_RETRY_GAP: Duration = Duration::from_millis(150);
 #[cfg(test)]
 const ASK_RETRY_GAP: Duration = Duration::from_millis(0);
+
+/// zanagsu: how long a host ask for `AskUserQuestion` waits for its call in
+/// the transcript before the host's own (first question only) ask shows.
+const QUESTION_WAIT: Duration = Duration::from_secs(3);
 
 /// zanagsu: the pause between two keys typed into a pane's dialog.
 #[cfg(not(test))]
@@ -5433,6 +5473,67 @@ mod tests {
         let mut out = Vec::new();
         follow.on_event(&ask, &mut out).unwrap();
         assert!(out.is_empty());
+    }
+
+    /// zanagsu: the bug this fixes: zterm sets `ask` from the PreToolUse hook,
+    /// before Claude Code writes the `tool_use` to the transcript. The tab
+    /// showed the host's ask (both questions as the title, the first one's
+    /// labels as the options) and its answer (`zterm answer N`) answered the
+    /// first question only; the rest stayed open in the pane. The ask waits
+    /// for the record and then asks every question.
+    #[test]
+    fn a_question_asked_before_its_record_waits_for_it_and_asks_whole() {
+        let fixture = include_str!("../fixtures/ask-user-question.jsonl");
+        let split = fixture
+            .lines()
+            .position(|line| line.contains(questions::TOOL))
+            .unwrap();
+        let lines: Vec<&str> = fixture.lines().collect();
+        let dir = std::env::temp_dir().join(format!("gsg-qwait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = dir.join("session.jsonl");
+        std::fs::write(&transcript, format!("{}\n", lines[..split].join("\n"))).unwrap();
+        let (mut follow, _calls) = follow(FakeHost::watch(&transcript));
+        let mut out = Vec::new();
+        let ask = pane_host::parse_event(
+            r#"{"ev":"state","pane":7,"state":"ask","ask":{"kind":"question","tool":"AskUserQuestion","text":"Which database should the service use?\nWhich features should ship first?","options":["PostgreSQL","SQLite","MySQL"]}}"#,
+        )
+        .unwrap();
+        follow.on_event(&ask, &mut out).unwrap();
+        follow.ask_waiting_question(&mut out).unwrap();
+        assert!(
+            events_from(&out)
+                .iter()
+                .all(|event| event["type"] != "extension_ui_request" || event["method"] == "setWidget"),
+            "no dialog before the record: {}",
+            String::from_utf8_lossy(&out)
+        );
+        // The host repeats its ask: still nothing.
+        follow.on_event(&ask, &mut out).unwrap();
+        // Claude Code writes the call; the next read asks it whole.
+        std::fs::write(&transcript, format!("{}\n", lines[..=split].join("\n"))).unwrap();
+        let mut out = Vec::new();
+        follow.tail(&mut out).unwrap();
+        follow.ask_waiting_question(&mut out).unwrap();
+        let dialogs: Vec<Value> = events_from(&out)
+            .into_iter()
+            .filter(|event| event["type"] == "extension_ui_request" && event["method"] == "select")
+            .collect();
+        assert_eq!(dialogs.len(), 1, "{}", String::from_utf8_lossy(&out));
+        assert_eq!(
+            dialogs[0]["title"],
+            "(1/2) Database: Which database should the service use?"
+        );
+        // Asked once: the next loop turn and the host's repeat open nothing.
+        let mut out = Vec::new();
+        follow.ask_waiting_question(&mut out).unwrap();
+        follow.on_event(&ask, &mut out).unwrap();
+        assert!(
+            events_from(&out).iter().all(|event| event["method"] != "select"),
+            "{}",
+            String::from_utf8_lossy(&out)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// zanagsu: zterm read no ask off the screen of Claude Code's tabbed
