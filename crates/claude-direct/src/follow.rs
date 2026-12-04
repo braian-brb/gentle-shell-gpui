@@ -675,7 +675,15 @@ impl Follow {
         if requested.is_empty() {
             return self.fail_error(out, id, "set_model", "set_model names no model");
         }
-        let entry = crate::catalog::catalog().entry(requested);
+        // zanagsu: the provider the picker named: an id alone took the
+        // catalog's first entry with it, another backend's included.
+        let catalog = crate::catalog::catalog();
+        let entry = command["provider"]
+            .as_str()
+            .filter(|provider| !provider.is_empty())
+            .and_then(|provider| catalog.find(&format!("{provider}/{requested}")))
+            .cloned()
+            .unwrap_or_else(|| catalog.entry(requested));
         // A model behind another endpoint needs Claude Code started with its
         // environment; `/model` in a running pane cannot switch to it.
         if entry.base_url.is_some() {
@@ -4783,6 +4791,35 @@ mod tests {
         assert_eq!(events[0]["data"]["disposition"], "queued");
         assert!(of_type(&events, "agent_start").is_empty());
         assert!(follow.busy);
+    }
+
+    /// zanagsu: an Anthropic model picked in the chat types `/model <id>` in
+    /// the pane; one on another backend answers with an error the chat shows.
+    #[test]
+    fn set_model_types_model_in_the_pane_or_says_why_not() {
+        let (mut follow, calls) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        follow
+            .command(
+                &json!({"id": "1", "type": "set_model", "provider": "anthropic", "modelId": "claude-sonnet-5-5"}),
+                &mut out,
+            )
+            .unwrap();
+        assert!(
+            calls.lock().unwrap().iter().any(|call| call.ends_with("/model claude-sonnet-5-5 true")),
+            "{:?}",
+            calls.lock().unwrap()
+        );
+        let mut out = Vec::new();
+        follow
+            .command(
+                &json!({"id": "2", "type": "set_model", "provider": "nan", "modelId": "glm5.3-flash"}),
+                &mut out,
+            )
+            .unwrap();
+        let answer = events_from(&out).into_iter().find(|event| event["id"] == "2").unwrap();
+        assert_eq!(answer["success"], false);
+        assert!(answer["error"].as_str().unwrap().contains("another backend"));
     }
 
     /// zanagsu #87: a prompt zterm sent blind (the pane has no hook) leaves a
