@@ -51,6 +51,11 @@ pub(crate) const POLL: Duration = Duration::from_millis(250);
 /// record written reached the desktop 0-250 ms late (~120 on average); at
 /// this it is within ~45 ms, for one `zterm read` per look while working.
 const POLL_BUSY: Duration = Duration::from_millis(40);
+/// zanagsu #53: the same while the pane is quiet (not working, closing nor
+/// stopping): the host's events and the desktop's commands wake the loop at
+/// once, so a quiet bridge only looks for what no event says. At `POLL`
+/// (250 ms) each quiet bridge woke 4 times a second for nothing.
+const POLL_QUIET: Duration = Duration::from_millis(1000);
 /// zanagsu: how long the screen shows no live item before the live block
 /// goes (see `Follow::live_gone`).
 const LIVE_GONE_AFTER: Duration = Duration::from_millis(1000);
@@ -336,7 +341,7 @@ impl Follow {
         if self.busy || self.closing.is_some() || self.stopping.is_some() {
             POLL_BUSY
         } else {
-            POLL
+            POLL_QUIET
         }
     }
 
@@ -2570,8 +2575,13 @@ pub(crate) struct Tail {
 impl Tail {
     /// The whole records the file grew by since the last read.
     pub(crate) fn read(&mut self, path: &Path) -> Result<Vec<Value>> {
+        // zanagsu #53: the size first; the file is opened only when it grew
+        // (or shrank): a quiet transcript costs one `stat` a look.
+        let len = std::fs::metadata(path)?.len();
+        if len == self.offset {
+            return Ok(Vec::new());
+        }
         let mut file = std::fs::File::open(path)?;
-        let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
         if len < self.offset {
             // Rewritten or truncated: start over, it is another conversation.
             self.offset = 0;
