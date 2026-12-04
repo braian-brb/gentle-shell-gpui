@@ -1562,8 +1562,8 @@ impl Follow {
                 }
                 if let Some(call) = part["id"].as_str() {
                     let name = part["name"].as_str().unwrap_or_default().to_string();
-                    self.calls
-                        .insert(call.to_string(), (name, part["input"].clone()));
+                    let input = kept_input(&name, &part["input"]);
+                    self.calls.insert(call.to_string(), (name, input));
                 }
             }
         }
@@ -2472,6 +2472,24 @@ fn quoted(summary: &str) -> Option<String> {
         .nth(1)
         .filter(|text| !text.is_empty())
         .map(str::to_string)
+}
+
+/// zanagsu #75: the part of a tool call's arguments its result is read
+/// against later (`desktop_records`): a stop's task, a backgrounded command's
+/// description; nothing for the rest. `calls` lives as long as the
+/// transcript, and it kept every call's whole `input` (a `Write`'s file, an
+/// `Edit`'s text).
+fn kept_input(name: &str, input: &Value) -> Value {
+    let keys: &[&str] = match name {
+        "TaskStop" | "KillShell" | "KillBash" => &["task_id", "shell_id"],
+        "Bash" if input["run_in_background"] == true => &["run_in_background", "description", "command"],
+        _ => return Value::Null,
+    };
+    Value::Object(
+        keys.iter()
+            .filter_map(|key| Some((key.to_string(), input.get(*key)?.clone())))
+            .collect(),
+    )
 }
 
 /// The job a backgrounded `Bash` result started: Claude Code answers it with
@@ -5353,6 +5371,19 @@ mod tests {
         let mut out = Vec::new();
         follow.tail(&mut out).unwrap();
         (follow, calls, events_from(&out))
+    }
+
+    #[test]
+    fn a_call_keeps_only_the_arguments_its_result_is_read_against() {
+        let write = json!({"file_path": "/x", "content": "a lot"});
+        assert_eq!(super::kept_input("Write", &write), Value::Null);
+        assert_eq!(super::kept_input("Bash", &json!({"command": "ls"})), Value::Null);
+        let bash = json!({"command": "make", "description": "build", "run_in_background": true, "timeout": 9});
+        assert_eq!(
+            super::kept_input("Bash", &bash),
+            json!({"command": "make", "description": "build", "run_in_background": true})
+        );
+        assert_eq!(super::kept_input("TaskStop", &json!({"task_id": "j1"})), json!({"task_id": "j1"}));
     }
 
     #[test]
