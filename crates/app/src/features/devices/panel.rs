@@ -192,34 +192,25 @@ impl DevicePanel {
         }
         self.slide = Some((Instant::now(), opening));
         self.apply_cover(cx);
+        // Frames come from `render` (vsync, see `ui::request_animation_frame`);
+        // this only lands the slide once it has run its length.
+        cx.notify();
         self._slide = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                crate::shared::diagnostics::tick();
-                let Ok(done) = this.update(cx, |this, cx| {
-                    cx.notify();
-                    let Some((at, opening)) = this.slide else {
-                        return true;
-                    };
-                    if at.elapsed() < slide_length(opening) {
-                        return false;
-                    }
-                    this.slide = None;
-                    if opening {
-                        this.apply_cover(cx);
-                    } else {
-                        this.finish_hide(cx);
-                    }
-                    true
-                }) else {
-                    return;
-                };
-                if done {
+            cx.background_executor()
+                .timer(slide_length(opening))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                cx.notify();
+                if this.slide.is_none() {
                     return;
                 }
-            }
+                this.slide = None;
+                if opening {
+                    this.apply_cover(cx);
+                } else {
+                    this.finish_hide(cx);
+                }
+            });
         });
     }
 
@@ -786,9 +777,13 @@ impl DevicePanel {
 }
 
 impl Render for DevicePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.visible {
             return div().into_any_element();
+        }
+        // Redraw each frame while the column slides (it lands in `start_slide`).
+        if self.slide.is_some() {
+            ui::request_animation_frame(window);
         }
         match self.mode() {
             // The column's width slides; its content keeps the full width
