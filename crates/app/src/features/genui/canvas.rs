@@ -515,7 +515,7 @@ impl PanelView {
         if let Some(delay) = motion::frame_delay(
             tweening,
             false,
-            window.is_window_active(),
+            window.is_visible(),
             cx.reduce_motion(),
             backdrop::motion_now(cx),
         ) {
