@@ -6338,3 +6338,64 @@ fn a_long_draft_stays_inside_the_window(cx: &mut TestAppContext) {
     // A tall pane still gets the full cap: ten rows of 14 px text.
     assert!(tall_field > px(180.), "the cap shrank on a tall pane: {tall_field:?}");
 }
+
+/// perf3 68, microbench (ignored): one render's Markdown work on a 64 KB
+/// answer with 10 code blocks, before (parse every code segment, compare and
+/// keep the whole source) and after (hash, parse only what changed).
+/// `cargo test --release -p gentle-shell-gpui bench_markdown_segments -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_markdown_segments() {
+    use super::view::{CodeCard, SourceKey};
+    use gentle_core::markdown::{MarkdownPlan, SegmentKind, segment_source};
+    let mut text = String::new();
+    for block in 0..10 {
+        while text.len() < (block + 1) * 6000 {
+            text.push_str("Some prose with `code` and **bold** words to wrap in the answer.\n");
+        }
+        text.push_str("\n```rust\n");
+        for line in 0..40 {
+            text.push_str(&format!("let value_{line} = compute({line}, {block});\n"));
+        }
+        text.push_str("```\n\n");
+    }
+    while text.len() < 64 * 1024 {
+        text.push_str("Closing prose line for the answer.\n");
+    }
+    let MarkdownPlan::Segmented(segments) = segment_source(&text) else {
+        panic!("segmented")
+    };
+    let code: Vec<_> = segments.iter().filter(|s| s.kind == SegmentKind::Code).collect();
+    assert_eq!(code.len(), 10);
+    let renders = 200;
+    // Before: the plan's key was the whole source (compare + kept copy), and
+    // each code segment was parsed and previewed again.
+    let kept = text.clone();
+    let start = std::time::Instant::now();
+    for _ in 0..renders {
+        let mermaid = text.contains("```mermaid") || text.contains("~~~mermaid");
+        let mermaid2 = text.contains("```mermaid") || text.contains("~~~mermaid");
+        assert!(!mermaid && !mermaid2 && kept == text);
+        for segment in &code {
+            std::hint::black_box(CodeCard::parse(&text[segment.range.clone()]));
+        }
+    }
+    let before = start.elapsed() / renders;
+    // After: one mermaid check, the plan's key a hash, cards from the memo.
+    let key = SourceKey::of(&text);
+    let cards: Vec<_> = code
+        .iter()
+        .map(|s| (SourceKey::of(&text[s.range.clone()]), Rc::new(CodeCard::parse(&text[s.range.clone()]))))
+        .collect();
+    let start = std::time::Instant::now();
+    for _ in 0..renders {
+        let mermaid = text.contains("```mermaid") || text.contains("~~~mermaid");
+        assert!(!mermaid && SourceKey::of(&text) == key);
+        for (segment, (at, card)) in code.iter().zip(&cards) {
+            assert!(SourceKey::of(&text[segment.range.clone()]) == *at);
+            std::hint::black_box(card.clone());
+        }
+    }
+    let after = start.elapsed() / renders;
+    println!("perf3 68: per render, 64 KB / 10 code blocks: before {before:?}, after {after:?}; kept source {} B -> 0", kept.len());
+}

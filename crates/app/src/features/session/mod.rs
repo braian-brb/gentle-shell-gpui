@@ -190,9 +190,15 @@ pub struct SessionView {
     /// the shown text already pushed and how many Mermaid diagrams it showed
     /// drawn (a new drawing replaces source, so the text is set again).
     markdown: HashMap<(usize, usize), (Entity<TextViewState>, String, usize)>,
-    /// Source and segmentation plan for rendered blocks, discarded on transcript changes.
+    /// Length and hash of the source and segmentation plan for rendered
+    /// blocks, discarded on transcript changes (perf3 68: a hash, not a copy
+    /// of the source).
     segment_plans:
-        std::cell::RefCell<HashMap<(usize, usize), (String, gentle_core::markdown::MarkdownPlan)>>,
+        std::cell::RefCell<HashMap<(usize, usize), (view::SourceKey, gentle_core::markdown::MarkdownPlan)>>,
+    /// Parsed code cards per (item, block, segment start), with the key of
+    /// the segment they were parsed from: a render parses only the segments
+    /// that changed (perf3 68). Discarded with `segment_plans`.
+    code_cards: std::cell::RefCell<HashMap<(usize, usize, usize), (view::SourceKey, std::rc::Rc<view::CodeCard>)>>,
     /// Which code spans in the answers name a file under `cwd` (see
     /// `view::paths`); remade with `cwd`.
     paths: std::sync::Arc<view::PathLookup>,
@@ -513,6 +519,7 @@ impl SessionView {
             transcript: Transcript::default(),
             markdown: HashMap::new(),
             segment_plans: Default::default(),
+            code_cards: Default::default(),
             paths,
             diagrams: Default::default(),
             bubble_images: Default::default(),

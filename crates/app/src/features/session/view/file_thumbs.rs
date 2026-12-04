@@ -79,6 +79,11 @@ pub(super) fn media_in_parts(parts: &[&str], cwd: &Path, images: bool) -> Vec<Pa
         static MEMO: std::cell::RefCell<std::collections::HashMap<u64, Vec<PathBuf>>> =
             Default::default();
     }
+    // perf3 72: most texts name no media at all; they skip the hash (the
+    // whole text per frame) and the memo.
+    if !parts.iter().any(|part| may_name_media(part)) {
+        return Vec::new();
+    }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     parts.hash(&mut hasher);
     cwd.hash(&mut hasher);
@@ -96,6 +101,24 @@ pub(super) fn media_in_parts(parts: &[&str], cwd: &Path, images: bool) -> Vec<Pa
         memo.insert(key, found.clone());
     });
     found
+}
+
+/// Whether `text` has a `.` followed by a media extension ([`FileKind`]'s,
+/// any case): without one, [`scan_media`] finds nothing.
+fn may_name_media(text: &str) -> bool {
+    const EXTENSIONS: [&[u8]; 12] = [
+        b"png", b"jpg", b"jpeg", b"webp", b"gif", b"mp4", b"mov", b"webm", b"mkv", b"avi", b"m4v",
+        b"pdf",
+    ];
+    let bytes = text.as_bytes();
+    bytes.iter().enumerate().any(|(at, &b)| {
+        b == b'.'
+            && EXTENSIONS.iter().any(|ext| {
+                bytes
+                    .get(at + 1..at + 1 + ext.len())
+                    .is_some_and(|after| after.eq_ignore_ascii_case(ext))
+            })
+    })
 }
 
 fn scan_media(text: &str, cwd: &Path, images: bool) -> Vec<PathBuf> {

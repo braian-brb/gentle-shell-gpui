@@ -360,11 +360,17 @@ impl TranscriptList {
     /// Derive display data for items `from..`.
     pub(super) fn prepare(&mut self, items: &[Item], from: usize) {
         self.stale = true;
+        // Every entry below is for an item the last prepare saw: one weight
+        // per item, so `weights` still counts them here.
+        let before = self.weights.len();
         self.weights.resize(from.min(items.len()), TAIL_WEIGHT);
         // Items from `from` on are re-derived; the view re-states their fold.
-        self.step_collapsed.retain(|&ix| ix < from);
-        self.step_tight.retain(|&ix| ix < from);
-        self.groups.retain(|&ix, _| ix < from);
+        // perf3 73: drop only those (a `retain` walked every item per delta).
+        for ix in from..before {
+            self.step_collapsed.remove(&ix);
+            self.step_tight.remove(&ix);
+            self.groups.remove(&ix);
+        }
         let kept = self.marks.partition_point(|(ix, _)| *ix < from);
         self.marks.truncate(kept);
         let changed = items.get(from..).unwrap_or_default();

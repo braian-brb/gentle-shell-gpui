@@ -33,6 +33,10 @@ const NAME: &str = "answer-path";
 /// before writing it shows once it's there.
 const RECHECK: Duration = Duration::from_secs(5);
 
+/// Spans looked up before the stale ones are dropped (one entry per code
+/// span text seen until the tab's folder changed or it closed).
+const SEEN_PRUNE: usize = 1024;
+
 /// The places the answers of a tab name, under its folder: whether each
 /// exists, asked once per [`RECHECK`] (parsing runs off the main thread;
 /// rendering never touches the disk).
@@ -73,6 +77,11 @@ impl PathLookup {
             line: span.line,
             dir: meta.is_dir(),
         });
+        // perf3 79: entries past their recheck are only a cache miss away
+        // from being asked again; drop them once the map grows.
+        if seen.len() >= SEEN_PRUNE {
+            seen.retain(|_, (at, _)| now.duration_since(*at) < RECHECK);
+        }
         seen.insert(text.to_string(), (now, found.clone()));
         found
     }

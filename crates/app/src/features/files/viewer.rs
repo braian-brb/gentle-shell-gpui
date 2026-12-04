@@ -10,7 +10,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -1595,8 +1595,12 @@ fn restore_scroll(restore: &Cell<Option<(ListOffset, usize)>>, list: &ListState)
     }
 }
 
-/// Decoded `data:` images by URL, so a frame doesn't decode them again.
-pub type EmbeddedImages = Mutex<HashMap<SharedUri, Option<Arc<Image>>>>;
+/// Decoded `data:` images by URL, so a frame doesn't decode them again,
+/// each with when it was last asked for (see [`embedded_image`]).
+pub type EmbeddedImages = Mutex<HashMap<SharedUri, (Option<Arc<Image>>, u64)>>;
+
+/// Decoded `data:` images kept per view.
+const KEEP_IMAGES: usize = 32;
 
 /// Where a preview image loads from: relative paths against the file's
 /// directory, `data:` URLs decoded, anything else as the URL it is.
@@ -1613,12 +1617,20 @@ fn image_source(dir: &Path, embedded: &EmbeddedImages, uri: &SharedUri) -> Image
 
 /// The image a `data:` URL carries, decoded the first time it is asked for.
 fn embedded_image(embedded: &EmbeddedImages, uri: &SharedUri) -> Option<ImageSource> {
+    static CLOCK: AtomicU64 = AtomicU64::new(0);
+    let now = CLOCK.fetch_add(1, Ordering::Relaxed);
     let mut cache = embedded.lock().unwrap_or_else(PoisonError::into_inner);
-    // Typing inside a data URL makes a new one per keystroke.
-    if cache.len() >= 32 && !cache.contains_key(uri) {
-        cache.clear();
+    // Typing inside a data URL makes a new one per keystroke. perf3 40: past
+    // the cap the least recently asked for goes, not all of them (each image
+    // on screen would be decoded again).
+    if cache.len() >= KEEP_IMAGES && !cache.contains_key(uri) {
+        let oldest = cache.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k.clone());
+        if let Some(oldest) = oldest {
+            cache.remove(&oldest);
+        }
     }
-    let image = cache.entry(uri.clone()).or_insert_with(|| data_image(uri));
+    let (image, used) = cache.entry(uri.clone()).or_insert_with(|| (data_image(uri), now));
+    *used = now;
     image.clone().map(ImageSource::Image)
 }
 

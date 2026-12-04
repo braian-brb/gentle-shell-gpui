@@ -171,9 +171,52 @@ enum Drawing {
     Failed(String),
 }
 
-/// The diagrams of one preview, by source and theme.
+/// The diagrams of one preview, by source and theme, each with when it was
+/// last shown (a counter): past [`KEEP`] the least recently shown go.
 #[derive(Default)]
-pub struct Diagrams(Mutex<HashMap<u64, Drawing>>);
+pub struct Diagrams(Mutex<Cache>);
+
+#[derive(Default)]
+struct Cache {
+    drawings: HashMap<u64, (Drawing, u64)>,
+    clock: u64,
+}
+
+impl Cache {
+    fn get(&mut self, key: &u64) -> Option<&Drawing> {
+        self.clock += 1;
+        let clock = self.clock;
+        self.drawings.get_mut(key).map(|(drawing, used)| {
+            *used = clock;
+            &*drawing
+        })
+    }
+
+    fn insert(&mut self, key: u64, drawing: Drawing) {
+        self.clock += 1;
+        self.drawings.insert(key, (drawing, self.clock));
+    }
+
+    /// perf3 40: past `keep`, drop the least recently shown drawings, not
+    /// all of them (each one on screen would go back to the renderer).
+    /// Pending ones stay: their drawing is on its way.
+    fn prune(&mut self, keep: usize) {
+        let over = self.drawings.len().saturating_sub(keep);
+        if over == 0 {
+            return;
+        }
+        let mut done: Vec<(u64, u64)> = self
+            .drawings
+            .iter()
+            .filter(|(_, (d, _))| !matches!(d, Drawing::Pending))
+            .map(|(&key, &(_, used))| (used, key))
+            .collect();
+        done.sort_unstable();
+        for (_, key) in done.into_iter().take(over) {
+            self.drawings.remove(&key);
+        }
+    }
+}
 
 /// A diagram to draw: its key, its source, the theme and the renderer.
 pub struct Job {
@@ -194,7 +237,7 @@ pub struct Prepared {
 }
 
 impl Diagrams {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Drawing>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -244,10 +287,8 @@ impl Diagrams {
             at = block.range.end;
         }
         prepared.text.push_str(&text[at..]);
-        if cache.len() > KEEP {
-            // Edits leave old versions behind; keep only what is pending.
-            cache.retain(|_, d| matches!(d, Drawing::Pending));
-        }
+        // Edits leave old versions behind.
+        cache.prune(KEEP);
         prepared
     }
 
