@@ -156,6 +156,10 @@ pub struct Follow {
     /// transcript yet, with when it was asked: Claude Code may show its
     /// `Switch model?` dialog, which the tick answers.
     pending_model: Option<(String, Instant)>,
+    /// zanagsu: a model picked while the pane waited on an ask (the host
+    /// refuses to type into one, `"code":"ask"`): typed once the pane leaves
+    /// it, instead of failing or declining the ask.
+    deferred_model: Option<String>,
     /// zanagsu: an abort in course: when the last Esc went and how many went.
     /// The turn ends on the transcript's `[Request interrupted` record, not
     /// on the Esc itself (the pane's state stays `working` a while).
@@ -255,6 +259,7 @@ impl Follow {
             messages: Vec::new(),
             busy: false,
             pending_model: None,
+            deferred_model: None,
             stopping: None,
             turn_took: None,
             turn_seen: false,
@@ -709,17 +714,24 @@ impl Follow {
                 ),
             );
         }
-        if let Err(error) = self
-            .host
-            .send(self.pane, &format!("/model {}", entry.id), true)
-        {
-            return self.fail_error(out, id, "set_model", &format!("{error:#}"));
+        match self.type_model(&entry.id) {
+            Ok(()) => self.deferred_model = None,
+            // zanagsu: the pane waits on an ask: the model goes when it
+            // leaves it (`on_event`); the chip moves on its record as always.
+            Err(error) if is_ask_refusal(&error) => self.deferred_model = Some(entry.id.clone()),
+            Err(error) => return self.fail_error(out, id, "set_model", &format!("{error:#}")),
         }
-        // zanagsu: a session with history answers `/model` with its `Switch
-        // model?` dialog (even mid-turn); left open it eats the next Esc. The
-        // tick says yes to it, and the chip moves on the `Set model to` record.
-        self.pending_model = Some((entry.id.clone(), Instant::now()));
         self.respond(out, id, "set_model", self.model_object(), true)
+    }
+
+    /// `/model <id>` typed in the pane. zanagsu: a session with history
+    /// answers it with its `Switch model?` dialog (even mid-turn); left open
+    /// it eats the next Esc. The tick says yes to it, and the chip moves on
+    /// the `Set model to` record.
+    fn type_model(&mut self, model: &str) -> Result<()> {
+        self.host.send(self.pane, &format!("/model {model}"), true)?;
+        self.pending_model = Some((model.to_string(), Instant::now()));
+        Ok(())
     }
 
     /// The pane's model as the app's picker knows it. `reasoning: false`:
@@ -1076,6 +1088,14 @@ impl Follow {
         // zanagsu: the pane left its ask without the app answering it (it was
         // answered in the terminal): the app's dialog goes too.
         if matches!(event.state(), Some("working" | "done" | "idle")) {
+            // zanagsu: the model picked during the ask goes now; refused
+            // again (another ask came first), it waits for the next one.
+            if let Some(model) = self.deferred_model.clone() {
+                match self.type_model(&model) {
+                    Err(error) if is_ask_refusal(&error) => {}
+                    _ => self.deferred_model = None,
+                }
+            }
             withdraw_ask(&mut self.ask, out)?;
             self.last_ask = None;
             self.question = None;
@@ -4946,6 +4966,34 @@ mod tests {
             let _ = std::fs::remove_file(path);
         }
         assert!(String::from_utf8_lossy(&out).contains("\"success\":true"));
+    }
+
+    /// zanagsu: a model picked in the chat while the pane waited on an ask
+    /// (a question of Claude's) failed with the host's `"code":"ask"` and
+    /// never reached the pane: it goes once the pane leaves the ask.
+    #[test]
+    fn a_model_picked_during_an_ask_goes_when_the_ask_ends() {
+        let host = FakeHost::default();
+        *host.refuse_submits.lock().unwrap() = 1;
+        let (mut follow, calls) = follow(host);
+        let mut out = Vec::new();
+        follow
+            .command(
+                &json!({"id": "1", "type": "set_model", "provider": "anthropic", "modelId": "claude-sonnet-5-5"}),
+                &mut out,
+            )
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out).contains("\"success\":true"), "{}", String::from_utf8_lossy(&out));
+        let typed = |calls: &Arc<Mutex<Vec<String>>>| {
+            calls.lock().unwrap().iter().filter(|call| call.contains("/model")).cloned().collect::<Vec<_>>()
+        };
+        assert!(typed(&calls).is_empty(), "{:?}", calls.lock().unwrap());
+        let working = pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"working"}"#).unwrap();
+        follow.on_event(&working, &mut out).unwrap();
+        assert_eq!(typed(&calls), ["send 7 /model claude-sonnet-5-5 true"]);
+        // Sent once: the next state change types nothing more.
+        follow.on_event(&working, &mut out).unwrap();
+        assert_eq!(typed(&calls).len(), 1);
     }
 
     #[test]
