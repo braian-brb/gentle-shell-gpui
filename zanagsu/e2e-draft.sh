@@ -86,7 +86,7 @@ mkdir -p "$XDG_RUNTIME_DIR/zterm" "$ZTERM_STATE_DIR" "$tmp/config/zterm" \
     "$tmp/config/gentle-shell-gpui" "$tmp/data" "$tmp/shots" "$tmp/w1" "$tmp/bin"
 chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
 : >"$ZTERM_CONFIG"
-echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
+echo '{ "onboarding": { "done": true }, "themeDecorations": "hidden" }' >"$tmp/data/settings.json"
 cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOT
 { "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" }, "share_draft": true } } }
 EOT

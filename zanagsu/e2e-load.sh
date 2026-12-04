@@ -259,7 +259,7 @@ ZP=$!
 n=0; until z ls >/dev/null 2>&1; do n=$((n + 1)); [ $n -gt 60 ] && { echo "FAIL: zterm server did not start"; exit 1; }; sleep 0.1; done
 # The desktop of e2e-latency.sh's phase 6, recording diagnostics.
 mkdir -p "$tmp/config/gentle-shell-gpui" "$tmp/data"
-echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
+echo '{ "onboarding": { "done": true }, "themeDecorations": "hidden" }' >"$tmp/data/settings.json"
 printf '{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "%s" } } } }\n' "$S" \
     >"$tmp/config/gentle-shell-gpui/app-profiles.json"
 printf 'output HEADLESS-1 resolution 1400x900\ndefault_border none\n' >"$tmp/sway.conf"
