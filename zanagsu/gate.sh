@@ -14,6 +14,9 @@
 #                                 chat-media, draft:b and chat, no hot prebuild;
 #                                 the full gate is still due before merging.
 #
+# Rendering of the e2e: software (lavapipe + pixman) when GATE_GPU is unset;
+# GATE_GPU=1 runs them on the real GPU.
+#
 # Fixed checkout: it tests the COMMITTED HEAD of the tree it is called from
 # (a tree with uncommitted changes to tracked files is RED: they would go
 # untested; GATE_DIRTY_OK=1 tests HEAD anyway, with a warning). Under a
@@ -57,6 +60,13 @@
 # Code's sandbox. A fix for a bug the user saw adds its case to the e2e of
 # that area, so the gate keeps it fixed.
 set -u
+
+# zanagsu: software Vulkan and pixman unless GATE_GPU=1, so the e2e never take the GPU from the live desktop.
+if [ "${GATE_GPU-}" != 1 ] && [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+    export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+    export WLR_RENDERER=pixman
+fi
 
 # A lane is one word; its steps are separated by commas. A step is an e2e name
 # (zanagsu/e2e-<name>.sh) or <name>:<arg> (zanagsu/e2e-<name>.sh <arg>, for an
