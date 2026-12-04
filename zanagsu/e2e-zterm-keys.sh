@@ -145,13 +145,20 @@ shot 1-space1
 echo "== 1b. in a shell, Alt+D/W/V/F/S are readline's: they reach the shell, the layout stays"
 panes() { z ls | jq -s length; }
 before=$(panes)
-wtype -s 300 'read -r x; printf "%s\n" "$x" | cat -v' -k Return; sleep 0.8
-key -M alt dwvfs -m alt
-key -k Return
-n=0
+# Up to 3 tries: under the gate's parallel lanes a new virtual keyboard can
+# lose its first keys (the shell's read then gets an empty line). A swallowed
+# Alt+W/V would still show in the space and pane counts checked below.
+try=0
 until z read "$p1" 2>/dev/null | grep -qF '^[d^[w^[v^[f^[s'; do
-    n=$((n + 1)); [ $n -gt 30 ] && fail "Alt+D/W/V/F/S did not reach pane $p1's shell as ESC d/w/v/f/s"
-    sleep 0.1
+    try=$((try + 1)); [ $try -gt 3 ] && fail "Alt+D/W/V/F/S did not reach pane $p1's shell as ESC d/w/v/f/s (3 tries)"
+    wtype -s 300 'read -r x; printf "%s\n" "$x" | cat -v' -k Return; sleep 0.8
+    key -M alt dwvfs -m alt
+    key -k Return
+    n=0
+    until z read "$p1" 2>/dev/null | grep -qF '^[d^[w^[v^[f^[s'; do
+        n=$((n + 1)); [ $n -gt 30 ] && break
+        sleep 0.1
+    done
 done
 [ "$(spaces)" = 3 ] || fail "Alt+W in a shell closed a space ($(spaces) left)"
 [ "$(panes)" = "$before" ] || fail "Alt+V/W in a shell changed the panes ($before -> $(panes))"
