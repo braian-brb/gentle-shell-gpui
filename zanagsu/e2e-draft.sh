@@ -347,7 +347,7 @@ wtype -s 300 " xyz"
 sleep 1
 z keys "$pane" Escape >/dev/null
 z send "$pane" " zz" >/dev/null
-wait_for 4 box_has zz || true
+wait_for 6 composer_has "previo zz" || fail "10: the composer never took zterm's text: $(grep -a draft-trace "$tmp/gs.log" | tail -n3)"
 case "$(box)" in *zz*) ;; *) fail "10: zterm's text was replaced: '$(box)'" ;; esac
 n_bs=20; bs
 box_settles "" "10 erased from the composer"
