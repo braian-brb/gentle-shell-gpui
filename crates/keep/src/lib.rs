@@ -65,7 +65,11 @@ fn slots() -> &'static Mutex<HashMap<String, Parked>> {
 
 /// Park `value` under `key` with what ends it (a terminal's or an agent's
 /// shutdown) if nobody takes it back; replaces (and ends) what was there.
-pub fn park_with<T: Any + Send>(key: impl Into<String>, value: T, end: impl Fn(&T) + Send + 'static) {
+pub fn park_with<T: Any + Send>(
+    key: impl Into<String>,
+    value: T,
+    end: impl Fn(&T) + Send + 'static,
+) {
     let parked = Parked {
         value: Box::new(value),
         end: Box::new(move |v| v.downcast_ref::<T>().iter().for_each(|v| end(v))),
@@ -111,7 +115,6 @@ pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-
 /// zanagsu: process-wide values of the hot app that no layout owns (the
 /// instance channel, target/dist's binary, the once-per-process flags):
 /// `retain` and `clear` never end them. Stable types only, as above.
@@ -129,12 +132,20 @@ pub mod process {
 
     /// Sets `key` (replacing what was there).
     pub fn set<T: Any + Send + Sync>(key: &str, value: T) {
-        slots().lock().unwrap().insert(key.to_string(), Box::new(value));
+        slots()
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), Box::new(value));
     }
 
     /// A copy of `key`'s value, if it is a `T`.
     pub fn get<T: Any + Send + Sync + Clone>(key: &str) -> Option<T> {
-        slots().lock().unwrap().get(key)?.downcast_ref::<T>().cloned()
+        slots()
+            .lock()
+            .unwrap()
+            .get(key)?
+            .downcast_ref::<T>()
+            .cloned()
     }
 }
 

@@ -64,7 +64,9 @@ pub fn moved_follows(followed: &HashMap<u64, String>, listed: &HashMap<u64, Stri
             // None too: the old number now holds a pane with no session yet (a
             // shell), and the session shows up under another one.
             listed.get(id) != Some(*key)
-                && listed.iter().any(|(other, now)| other != *id && now == *key)
+                && listed
+                    .iter()
+                    .any(|(other, now)| other != *id && now == *key)
         })
         .map(|(id, _)| *id)
         .collect();
@@ -408,9 +410,15 @@ fn restored_for(
 ) -> Option<(Vec<u64>, Option<u64>, Option<u64>)> {
     let saved = saved.filter(|saved| Some(saved.session.as_str()) == session)?;
     let here = |(id, key): &(u64, String)| {
-        rows.iter().find(|row| row.id == *id && row_key(row) == *key)
+        rows.iter()
+            .find(|row| row.id == *id && row_key(row) == *key)
     };
-    let closed = saved.dismissed.iter().filter(|closed| here(closed).is_some()).map(|closed| closed.0).collect();
+    let closed = saved
+        .dismissed
+        .iter()
+        .filter(|closed| here(closed).is_some())
+        .map(|closed| closed.0)
+        .collect();
     let front = saved.front.as_ref().and_then(here).map(|row| row.id);
     let space = saved.selected.as_ref().and_then(here).map(|row| row.space);
     Some((closed, front, space))
@@ -446,7 +454,10 @@ impl Link {
             self.seeded,
         );
         gentle_keep::park(KEEP, kept);
-        gentle_keep::park(KEEP_SLOTS, (self.session.clone(), self.follow_slots.clone()));
+        gentle_keep::park(
+            KEEP_SLOTS,
+            (self.session.clone(), self.follow_slots.clone()),
+        );
         gentle_keep::park(KEEP_FRONT, (self.session.clone(), self.front));
     }
 
@@ -459,7 +470,8 @@ impl Link {
         {
             self.follow_slots = slots;
         }
-        if let Some((Some(was), front)) = gentle_keep::take::<(Option<String>, Option<u64>)>(KEEP_FRONT)
+        if let Some((Some(was), front)) =
+            gentle_keep::take::<(Option<String>, Option<u64>)>(KEEP_FRONT)
             && was == session
         {
             self.front = front;
@@ -488,7 +500,10 @@ impl Link {
             return self.restored.clone();
         }
         let keyed = |id: u64| {
-            self.rows.iter().find(|row| row.id == id).map(|row| (id, row_key(row)))
+            self.rows
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| (id, row_key(row)))
         };
         let mut dismissed: Vec<_> = self.dismissed.iter().filter_map(|id| keyed(*id)).collect();
         dismissed.sort();
@@ -734,7 +749,8 @@ impl Link {
                     // state until the next read (half a second).
                     self.event_states
                         .retain(|_, (_, _, at)| at.elapsed() < STATE_HOLD);
-                    self.event_places.retain(|_, (_, at)| at.elapsed() < STATE_HOLD);
+                    self.event_places
+                        .retain(|_, (_, at)| at.elapsed() < STATE_HOLD);
                     for row in &mut self.rows {
                         if let Some((place, _)) = self.event_places.get(&row.id) {
                             place.apply(row);
@@ -756,11 +772,8 @@ impl Link {
                     self.failing_since = None;
                     self.listed = true;
                     if !self.seeded
-                        && let Some((closed, front, space)) = restored_for(
-                            self.restored.take(),
-                            self.session.as_deref(),
-                            &self.rows,
-                        )
+                        && let Some((closed, front, space)) =
+                            restored_for(self.restored.take(), self.session.as_deref(), &self.rows)
                     {
                         self.dismissed.extend(closed);
                         // #90: the one a hot reload parked is newer.
@@ -1181,14 +1194,23 @@ mod tests {
     fn a_follow_tab_finds_its_pane_by_session_after_a_restart() {
         use std::collections::HashMap;
         let map = |pairs: &[(u64, &str)]| -> HashMap<u64, String> {
-            pairs.iter().map(|(id, key)| (*id, key.to_string())).collect()
+            pairs
+                .iter()
+                .map(|(id, key)| (*id, key.to_string()))
+                .collect()
         };
         // Two Claude Code in split, same tab and folder: the restart swapped
         // their numbers. Both tabs showed the other's chat.
         let followed = map(&[(1, "sess-a"), (2, "sess-b")]);
-        assert_eq!(super::moved_follows(&followed, &map(&[(1, "sess-b"), (2, "sess-a")])), vec![1, 2]);
+        assert_eq!(
+            super::moved_follows(&followed, &map(&[(1, "sess-b"), (2, "sess-a")])),
+            vec![1, 2]
+        );
         // Only one moved (its number now holds a new pane).
-        assert_eq!(super::moved_follows(&followed, &map(&[(1, "sess-a"), (2, "/w"), (3, "sess-b")])), vec![2]);
+        assert_eq!(
+            super::moved_follows(&followed, &map(&[(1, "sess-a"), (2, "/w"), (3, "sess-b")])),
+            vec![2]
+        );
         // A `/clear`: the number's session changed and the old one is nowhere.
         assert!(super::moved_follows(&followed, &map(&[(1, "sess-c"), (2, "sess-b")])).is_empty());
         // Same folder, no session yet: the folder is no identity to follow.
@@ -1205,7 +1227,10 @@ mod tests {
         assert!(super::moved_follows(&map(&[(1, "sess-a")]), &map(&[(1, "sess-a")])).is_empty());
         // After a restart the old number is a shell (no key) and the session
         // shows up under another number: it moved.
-        assert_eq!(super::moved_follows(&map(&[(3, "sess-a")]), &map(&[(5, "sess-a")])), vec![3]);
+        assert_eq!(
+            super::moved_follows(&map(&[(3, "sess-a")]), &map(&[(5, "sess-a")])),
+            vec![3]
+        );
     }
 
     use super::*;
@@ -1617,7 +1642,10 @@ mod tests {
 
     #[test]
     fn a_default_profile_watches_the_session_zterm_gave_the_desktop() {
-        let config = |session: &str| PaneHostConfig { kind: "zterm".into(), session: session.into() };
+        let config = |session: &str| PaneHostConfig {
+            kind: "zterm".into(),
+            session: session.into(),
+        };
         let env = |s: &str| Some(s.to_string());
         assert_eq!(host_session(&config("default"), env("work")), "work");
         assert_eq!(host_session(&config("default"), None), "default");
@@ -1642,7 +1670,8 @@ mod tests {
             selected: Some((5, "b".into())),
             front: Some((5, "b".into())),
         };
-        let (closed, front, space) = restored_for(Some(saved.clone()), Some("default"), &rows).unwrap();
+        let (closed, front, space) =
+            restored_for(Some(saved.clone()), Some("default"), &rows).unwrap();
         assert_eq!((closed, front, space), (vec![3], Some(5), Some(2)));
         assert!(restored_for(Some(saved), Some("work"), &rows).is_none());
     }

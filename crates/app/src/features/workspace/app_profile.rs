@@ -84,7 +84,8 @@ impl Workspace {
                 } else {
                     window.push_notification(
                         Notification::error(
-                            crate::shared::language::text(cx, "app_profile.switch_failed").replace("{}", &name),
+                            crate::shared::language::text(cx, "app_profile.switch_failed")
+                                .replace("{}", &name),
                         ),
                         cx,
                     );
@@ -108,7 +109,13 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(ui::popover_bg().opacity(0.8)))
             .when(!self.popups_open(), |chip| {
-                chip.tooltip(|window, cx| Tooltip::new(crate::shared::language::text(cx, "app_profile.chip_tooltip")).build(window, cx))
+                chip.tooltip(|window, cx| {
+                    Tooltip::new(crate::shared::language::text(
+                        cx,
+                        "app_profile.chip_tooltip",
+                    ))
+                    .build(window, cx)
+                })
             })
             .occlude()
             .on_mouse_down(
@@ -140,13 +147,15 @@ impl Workspace {
                 for name in others {
                     let weak = weak.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(crate::shared::language::text(cx, "app_profile.switch_to").replace("{}", &name))
-                            .icon(Icon::new(IconName::RefreshCw))
-                            .on_click(move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.switch_app_profile(&name, window, cx)
-                                });
-                            }),
+                        PopupMenuItem::new(
+                            crate::shared::language::text(cx, "app_profile.switch_to")
+                                .replace("{}", &name),
+                        )
+                        .icon(Icon::new(IconName::RefreshCw))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak
+                                .update(cx, |this, cx| this.switch_app_profile(&name, window, cx));
+                        }),
                     );
                 }
                 menu

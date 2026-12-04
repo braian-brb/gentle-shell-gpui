@@ -153,7 +153,13 @@ fn serve(cwd: &Path, json: bool) -> Result<(Server, String), String> {
         if let Some(url) = ready_url(&line) {
             drain(stdout);
             drain(stderr);
-            return Ok((Server { child: Some(child), stdin }, url));
+            return Ok((
+                Server {
+                    child: Some(child),
+                    stdin,
+                },
+                url,
+            ));
         }
         line.clear();
     }

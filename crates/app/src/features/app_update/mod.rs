@@ -395,7 +395,10 @@ pub fn install(cx: &mut App) {
     };
     // zanagsu: the patched build updates with zanagsu/update.sh, never from releases.
     if crate::features::app_profile::PATCHED_BUILD {
-        let problem = Problem::new(crate::features::app_profile::update_hint(&release.version, cx));
+        let problem = Problem::new(crate::features::app_profile::update_hint(
+            &release.version,
+            cx,
+        ));
         set_status(
             Status::Failed {
                 problem,

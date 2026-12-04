@@ -235,10 +235,17 @@ impl Pane {
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);
         let (running, needs_you, direct, todo) =
-            self.session.as_ref().map_or((false, false, false, None), |s| {
-                let s = s.read(cx);
-                (s.is_running(), s.needs_you(), s.is_claude_direct(), s.todo_brief(cx))
-            });
+            self.session
+                .as_ref()
+                .map_or((false, false, false, None), |s| {
+                    let s = s.read(cx);
+                    (
+                        s.is_running(),
+                        s.needs_you(),
+                        s.is_claude_direct(),
+                        s.todo_brief(cx),
+                    )
+                });
         let changed = title != self.title
             || running != self.running
             || needs_you != self.needs_you

@@ -1,8 +1,8 @@
 //! zanagsu: GPUI, the Kit and gentle-keep as one shared library (see Cargo.toml).
 pub use gentle_keep;
-pub use pi_rpc;
 pub use gpui_kit;
 pub use libloading;
+pub use pi_rpc;
 
 /// The fingerprint of what cannot reload in place (16 hex digits, build.rs).
 pub const BASE_ID: &str = env!("HOT_BASE_ID");

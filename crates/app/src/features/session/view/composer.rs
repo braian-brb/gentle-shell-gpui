@@ -22,7 +22,9 @@ use gpui_kit::*;
 use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
 use super::session_details::{DetailsText, context_metrics, render_session_details};
-use super::{COMPOSER_MAX, FileStrip, NARROW, TINY, file_thumbs, file_tile, image_tile, number_badge};
+use super::{
+    COMPOSER_MAX, FileStrip, NARROW, TINY, file_thumbs, file_tile, image_tile, number_badge,
+};
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
 use crate::features::session::{CONTEXT, SessionView, Stop};
@@ -633,13 +635,15 @@ impl SessionView {
             .right(out)
             .rounded_2xl()
             .border_1()
-            .border_color(match (self.strip_host_label().is_some(), self.composer_focused) {
-                // zanagsu: a helper tab writes to that helper: zterm's teal.
-                (true, true) => ui::teal(),
-                (true, false) => ui::teal().opacity(0.6),
-                (false, true) => ui::petal().opacity(0.45),
-                (false, false) => ui::border(),
-            })
+            .border_color(
+                match (self.strip_host_label().is_some(), self.composer_focused) {
+                    // zanagsu: a helper tab writes to that helper: zterm's teal.
+                    (true, true) => ui::teal(),
+                    (true, false) => ui::teal().opacity(0.6),
+                    (false, true) => ui::petal().opacity(0.45),
+                    (false, false) => ui::border(),
+                },
+            )
             .bg(ui::surface())
             .shadow_lg()
     }

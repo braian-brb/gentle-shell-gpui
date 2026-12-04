@@ -162,7 +162,12 @@ impl Workspace {
     /// The window just closed something: say so, with a way back. Not when
     /// the close kept nothing (`stacked` false): the way back would reopen an
     /// older close.
-    pub(super) fn announce_close(&self, stacked: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn announce_close(
+        &self,
+        stacked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !stacked {
             return;
         }
@@ -661,7 +666,9 @@ mod tests {
             ws.panes
                 .insert(3, inert_pane(&root, PaneKind::Terminal, cx));
             let saved = SavedPane {
-                keep: None, zterm: None, zterm_key: None, // zanagsu
+                keep: None,
+                zterm: None,
+                zterm_key: None, // zanagsu
 
                 kind: PaneKind::Terminal,
                 cwd: root.clone(),
@@ -786,7 +793,9 @@ mod tests {
 
     fn saved(kind: PaneKind, cwd: &std::path::Path) -> SavedPane {
         SavedPane {
-            keep: None, zterm: None, zterm_key: None, // zanagsu
+            keep: None,
+            zterm: None,
+            zterm_key: None, // zanagsu
             kind,
             cwd: cwd.to_path_buf(),
             path: None,

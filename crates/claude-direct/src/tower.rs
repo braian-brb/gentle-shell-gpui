@@ -132,10 +132,14 @@ impl Tower {
         let message = &record["message"];
         let usage = &message["usage"];
         if usage.is_object() {
-            let used = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
-                .iter()
-                .map(|k| usage[*k].as_u64().unwrap_or(0))
-                .sum::<u64>();
+            let used = [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            ]
+            .iter()
+            .map(|k| usage[*k].as_u64().unwrap_or(0))
+            .sum::<u64>();
             if used > 0 {
                 self.context_used = used;
             }
@@ -179,7 +183,11 @@ impl Tower {
                     .as_str()
                     .or_else(|| input["description"].as_str())
                     .unwrap_or_default();
-                self.todos.push(Todo { id, title: title.to_string(), status: "pending" });
+                self.todos.push(Todo {
+                    id,
+                    title: title.to_string(),
+                    status: "pending",
+                });
             }
             "TaskUpdate" => {
                 let id = input["taskId"]
@@ -221,10 +229,7 @@ impl Tower {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
         let cwd = cwd.to_string_lossy().to_string();
-        let project = clip(
-            cwd.rsplit('/').find(|p| !p.is_empty()).unwrap_or(&cwd),
-            200,
-        );
+        let project = clip(cwd.rsplit('/').find(|p| !p.is_empty()).unwrap_or(&cwd), 200);
         let name = self
             .name
             .as_deref()
@@ -241,7 +246,11 @@ impl Tower {
             .map(|t| json!({"id": t.id, "title": clip(&t.title, 300), "status": t.status}))
             .collect();
         let subagents = subagents(&self.subagents);
-        let model = if self.model.is_empty() { "no-model" } else { &self.model };
+        let model = if self.model.is_empty() {
+            "no-model"
+        } else {
+            &self.model
+        };
         let mut snapshot = json!({
             "pid": std::process::id(),
             "version": 1,
@@ -321,7 +330,11 @@ fn subagents(agents: &[Value]) -> Vec<Value> {
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
             .collect::<String>()
             .to_lowercase();
-        if role.is_empty() { "helper".to_string() } else { clip(&role, 80) }
+        if role.is_empty() {
+            "helper".to_string()
+        } else {
+            clip(&role, 80)
+        }
     };
     let roles: Vec<String> = agents.iter().take(SUBAGENTS_MAX).map(role).collect();
     agents
@@ -337,7 +350,10 @@ fn subagents(agents: &[Value]) -> Vec<Value> {
                     .collect::<String>()
                     .to_lowercase();
                 let tail = &word[word.len().saturating_sub(4)..];
-                clip(&format!("{role}-{}", if tail.is_empty() { "x" } else { tail }), 80)
+                clip(
+                    &format!("{role}-{}", if tail.is_empty() { "x" } else { tail }),
+                    80,
+                )
             } else {
                 role.clone()
             };
@@ -409,18 +425,33 @@ mod tests {
         assert_eq!(s["sessionId"], "abc-123");
         assert_eq!(s["name"], "proyecto");
         assert!(s["todos"].is_array() && s["subagents"].is_array());
-        assert_eq!(s["project"], json!({"cwd": "/home/x/proyecto", "name": "proyecto"}));
+        assert_eq!(
+            s["project"],
+            json!({"cwd": "/home/x/proyecto", "name": "proyecto"})
+        );
         assert_eq!(s["model"], "claude-opus-5-5");
         assert_eq!(s["effort"], "medium");
         assert_eq!(s["context"], json!({"percent": 25.0, "window": 200_000}));
-        assert_eq!(s["cost"], json!({"total": 0.25, "input": 1000, "output": 20}));
+        assert_eq!(
+            s["cost"],
+            json!({"total": 0.25, "input": 1000, "output": 20})
+        );
         let todos: Vec<(u64, &str, &str)> = s["todos"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|t| (t["id"].as_u64().unwrap(), t["title"].as_str().unwrap(), t["status"].as_str().unwrap()))
+            .map(|t| {
+                (
+                    t["id"].as_u64().unwrap(),
+                    t["title"].as_str().unwrap(),
+                    t["status"].as_str().unwrap(),
+                )
+            })
             .collect();
-        assert_eq!(todos, vec![(2, "escribir", "in_progress"), (3, "probar", "pending")]);
+        assert_eq!(
+            todos,
+            vec![(2, "escribir", "in_progress"), (3, "probar", "pending")]
+        );
         assert_eq!(s["subagents"][0]["role"], "explore");
         assert_eq!(s["subagents"][0]["status"], "running");
         assert_eq!(s["pid"], std::process::id());
@@ -428,9 +459,13 @@ mod tests {
 
         tower.publish();
         let file = dir.join("abc-123.json");
-        let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(written["sessionId"], "abc-123");
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         drop(tower);
         assert!(!file.exists(), "the floor goes with the bridge");
         let _ = std::fs::remove_dir_all(dir);

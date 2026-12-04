@@ -3,9 +3,9 @@
 
 mod app_profile; // zanagsu: Ctrl+C to a quiet terminal
 mod colors;
-mod keys;
 #[cfg(test)]
-mod keep_test; // zanagsu
+mod keep_test;
+mod keys; // zanagsu
 
 pub(crate) use keys::{CONTEXT as KEY_CONTEXT, SendKeystroke, shortcut_catalog};
 
@@ -163,13 +163,16 @@ impl Drop for TerminalView {
             && let (Some(key), Some(pty)) = (self.keep_key.as_deref(), self.pty.take())
         {
             let events = self.keep_events.clone();
-            gentle_keep::term::park(key, gentle_keep::term::Live {
-                term: self.term.clone(),
-                pty,
-                events,
-                pid: self.pid,
-                idle: self.shell_idle.take().map(ShellIdle::into_parts),
-            });
+            gentle_keep::term::park(
+                key,
+                gentle_keep::term::Live {
+                    term: self.term.clone(),
+                    pty,
+                    events,
+                    pid: self.pid,
+                    idle: self.shell_idle.take().map(ShellIdle::into_parts),
+                },
+            );
             return;
         }
         if let Some(pty) = &self.pty {
@@ -230,24 +233,24 @@ fn spawn_pty(
             None,
         ),
         None => match crate::features::backend::terminal(cwd) {
-        Some(argv) => (
-            tty::Shell::new(argv[0].clone(), argv[1..].to_vec()),
-            dirs::home_dir().unwrap_or_else(std::env::temp_dir),
-            None,
-        ),
-        None => {
-            let (program, args) = login_shell();
-            let working_directory = if cwd.is_dir() {
-                cwd.to_path_buf()
-            } else {
-                dirs::home_dir().unwrap_or_else(|| cwd.to_path_buf())
-            };
-            (
-                tty::Shell::new(program.clone(), args),
-                working_directory,
-                Some(program),
-            )
-        }
+            Some(argv) => (
+                tty::Shell::new(argv[0].clone(), argv[1..].to_vec()),
+                dirs::home_dir().unwrap_or_else(std::env::temp_dir),
+                None,
+            ),
+            None => {
+                let (program, args) = login_shell();
+                let working_directory = if cwd.is_dir() {
+                    cwd.to_path_buf()
+                } else {
+                    dirs::home_dir().unwrap_or_else(|| cwd.to_path_buf())
+                };
+                (
+                    tty::Shell::new(program.clone(), args),
+                    working_directory,
+                    Some(program),
+                )
+            }
         },
     };
     let env = HashMap::from([
@@ -332,19 +335,24 @@ impl TerminalView {
             cell,
             dims,
         };
-        let (pty, shell_idle, error, pid) =
-            match spawn_pty(&cwd, term.clone(), listener, geometry.window_size(), command) {
-                Ok((sender, shell_idle, pid)) => (Some(sender), shell_idle, None, pid),
-                Err(err) => (
-                    None,
-                    None,
-                    Some(SharedString::from(format!(
-                        "{} {err}",
-                        language::text(cx, "terminal.error.start.prefix")
-                    ))),
-                    None,
-                ),
-            };
+        let (pty, shell_idle, error, pid) = match spawn_pty(
+            &cwd,
+            term.clone(),
+            listener,
+            geometry.window_size(),
+            command,
+        ) {
+            Ok((sender, shell_idle, pid)) => (Some(sender), shell_idle, None, pid),
+            Err(err) => (
+                None,
+                None,
+                Some(SharedString::from(format!(
+                    "{} {err}",
+                    language::text(cx, "terminal.error.start.prefix")
+                ))),
+                None,
+            ),
+        };
         Self::assemble(term, pty, shell_idle, error, rx, pid, dims, cwd, window, cx)
     }
 

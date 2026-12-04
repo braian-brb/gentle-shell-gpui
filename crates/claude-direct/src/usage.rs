@@ -75,7 +75,9 @@ struct Claude {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 fn now_ms() -> u64 {
@@ -157,7 +159,11 @@ fn claude_from_entry(entry: &Value) -> Option<Claude> {
 fn claude_from_zterm() -> Option<(Claude, Option<Window>)> {
     type Seen = Mutex<Option<(PathBuf, Stamp, Option<(Claude, Option<Window>)>)>>;
     static SEEN: Seen = Mutex::new(None);
-    stamped(&SEEN, home().join(".cache/zterm/claude-usage.json"), zterm_file)
+    stamped(
+        &SEEN,
+        home().join(".cache/zterm/claude-usage.json"),
+        zterm_file,
+    )
 }
 
 fn zterm_file(path: &Path) -> Option<(Claude, Option<Window>)> {
@@ -249,7 +255,11 @@ pub fn providers() -> Vec<Value> {
     type Seen = Mutex<Option<(PathBuf, Stamp, Vec<Value>)>>;
     static CC: Seen = Mutex::new(None);
     static GS: Seen = Mutex::new(None);
-    let cc = stamped(&CC, home().join(".cache/zanagsu/claude-usage.json"), snapshot);
+    let cc = stamped(
+        &CC,
+        home().join(".cache/zanagsu/claude-usage.json"),
+        snapshot,
+    );
     let gs = stamped(
         &GS,
         home().join(".gentle-shell/agent/cache/usage-snapshot.json"),
@@ -361,5 +371,8 @@ fn providers_stamp_bench() {
     for _ in 0..100 {
         providers();
     }
-    println!("100 looks: re-reading {before:?}, with the stamp {:?}", t.elapsed());
+    println!(
+        "100 looks: re-reading {before:?}, with the stamp {:?}",
+        t.elapsed()
+    );
 }

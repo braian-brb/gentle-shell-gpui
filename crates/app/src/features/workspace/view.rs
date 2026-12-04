@@ -1325,7 +1325,9 @@ pub(super) mod tests {
                     pinned: false,
                     state: TabState::Unbuilt(SavedTab {
                         layout: PaneTree::Leaf(SavedPane {
-                keep: None, zterm: None, zterm_key: None, // zanagsu
+                            keep: None,
+                            zterm: None,
+                            zterm_key: None, // zanagsu
 
                             kind: PaneKind::Terminal,
                             cwd: std::env::temp_dir(),
@@ -1609,8 +1611,8 @@ pub(super) mod tests {
                             right_sidebar_focus: cx.focus_handle(),
                             web_covered: false,
                             window_hidden: false,
-                            zoom: None,       // zanagsu
-                            next_agent: None, // zanagsu
+                            zoom: None,                     // zanagsu
+                            next_agent: None,               // zanagsu
                             zterm_link: Default::default(), // zanagsu
                             shell_check: Default::default(),
                             pane_mode: false,

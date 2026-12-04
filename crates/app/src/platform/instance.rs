@@ -373,10 +373,12 @@ fn open_request_for(line: &str, token: &str) -> bool {
 
 fn listen(path: &Path) -> std::io::Result<async_channel::Receiver<Incoming>> {
     let (tx, rx) = async_channel::unbounded();
-    listen_with(path, move |stream, line, token| match decode((stream, line, token.to_string())) {
-        // A dropped request drops its reply too: its answer says so.
-        Some(incoming) => tx.send_blocking(incoming).is_ok(),
-        None => true,
+    listen_with(path, move |stream, line, token| {
+        match decode((stream, line, token.to_string())) {
+            // A dropped request drops its reply too: its answer says so.
+            Some(incoming) => tx.send_blocking(incoming).is_ok(),
+            None => true,
+        }
     })?;
     Ok(rx)
 }
@@ -466,7 +468,9 @@ pub fn decode((mut stream, line, token): Raw) -> Option<Incoming> {
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                         gentle_core::browser::error("closed", "the app is closing")
                     }
-                    Err(_) => gentle_core::browser::error("timeout", "the app didn't answer in time"),
+                    Err(_) => {
+                        gentle_core::browser::error("timeout", "the app didn't answer in time")
+                    }
                 };
                 let mut line = answer.to_string();
                 line.push('\n');
@@ -508,8 +512,14 @@ mod tests {
         assert!(open_request_for(r#"{"token":"t","request":{}}"#, "t"));
         assert!(open_request_for(r#"{"token":"t"}"#, "t"));
         assert!(!open_request_for(r#"{"token":"x","request":{}}"#, "t"));
-        assert!(!open_request_for(r#"{"token":"t","browser":{"op":"tabs"}}"#, "t"));
-        assert!(!open_request_for(r#"{"token":"t","workspace":"list"}"#, "t"));
+        assert!(!open_request_for(
+            r#"{"token":"t","browser":{"op":"tabs"}}"#,
+            "t"
+        ));
+        assert!(!open_request_for(
+            r#"{"token":"t","workspace":"list"}"#,
+            "t"
+        ));
         assert!(!open_request_for("not json", "t"));
     }
 

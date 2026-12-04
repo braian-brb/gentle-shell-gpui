@@ -72,7 +72,7 @@ impl SessionView {
                 crate::shared::diagnostics::tick();
                 let t = (started.elapsed().as_secs_f32()
                     / crate::shared::banner::WRITE.as_secs_f32())
-                    .min(1.0);
+                .min(1.0);
                 if this
                     .update(cx, |this, cx| {
                         this.banner_reveal = t;
@@ -456,7 +456,8 @@ impl SessionView {
             .map(|(process, rx, draft)| {
                 // zanagsu: the composer's text the reload parked with it.
                 if !draft.is_empty() && self.composer.read(cx).value().is_empty() {
-                    self.composer.update(cx, |state, cx| state.set_value(draft, window, cx));
+                    self.composer
+                        .update(cx, |state, cx| state.set_value(draft, window, cx));
                 }
                 (process, rx)
             });
@@ -1453,7 +1454,8 @@ mod tests {
                 })
             })
         };
-        let ready = |view: &gpui_kit::Entity<super::SessionView>, cx: &mut gpui::VisualTestContext| {
+        let ready = |view: &gpui_kit::Entity<super::SessionView>,
+                     cx: &mut gpui::VisualTestContext| {
             within(|| {
                 cx.run_until_parked();
                 view.read_with(cx, |view, _| view.backend.is_ready())
@@ -1475,7 +1477,10 @@ mod tests {
         second.update_in(cx, |view, window, cx| view.start(window, cx));
         assert!(ready(&second, cx), "the second tab never started");
         let launches = log(&dir).iter().filter(|l| l.starts_with("rpc")).count();
-        assert_eq!(launches, 1, "the backend was taken back, not launched again");
+        assert_eq!(
+            launches, 1,
+            "the backend was taken back, not launched again"
+        );
 
         stop(&second, cx);
         std::fs::remove_dir_all(&dir).unwrap();

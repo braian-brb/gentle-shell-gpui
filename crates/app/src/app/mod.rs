@@ -112,40 +112,40 @@ fn pane_mode_bindings() -> Vec<KeyBinding> {
 /// zanagsu: what every UI load does (once per process in the normal app, on
 /// every reload under the hot base): globals, keys, actions and menus.
 fn init_ui(cx: &mut App) -> Vec<String> {
-        // zanagsu: under the hot base the Kit is stable: the base runs
-        // gpui_kit::init (again after every reset), never the app.
-        if !cfg!(feature = "hot") {
-            gpui_kit::init(cx);
-        }
-        Theme::change(ThemeMode::Dark, None, cx);
-        themes::init(cx);
-        crate::features::browser::init(cx);
-        #[cfg(target_os = "macos")]
-        crate::platform::icons::set_dock_icon();
-        app_update::init(cx);
-        crate::features::hydration::init(cx);
-        crate::shared::kisses::init(cx);
-        crate::shared::panel_borders::init(cx);
-        crate::features::genui::mode::init(cx);
-        crate::features::session::input_style::init(cx);
-        crate::shared::language::init(cx);
-        crate::features::session::todo_style::init(cx);
-        crate::features::session::helper_open::init(cx);
-        crate::shared::vim_keys::init(cx);
-        crate::features::backend::init(cx);
-        workspace::last_tab::init(cx);
-        crate::features::diagnostics::start(cx);
+    // zanagsu: under the hot base the Kit is stable: the base runs
+    // gpui_kit::init (again after every reset), never the app.
+    if !cfg!(feature = "hot") {
+        gpui_kit::init(cx);
+    }
+    Theme::change(ThemeMode::Dark, None, cx);
+    themes::init(cx);
+    crate::features::browser::init(cx);
+    #[cfg(target_os = "macos")]
+    crate::platform::icons::set_dock_icon();
+    app_update::init(cx);
+    crate::features::hydration::init(cx);
+    crate::shared::kisses::init(cx);
+    crate::shared::panel_borders::init(cx);
+    crate::features::genui::mode::init(cx);
+    crate::features::session::input_style::init(cx);
+    crate::shared::language::init(cx);
+    crate::features::session::todo_style::init(cx);
+    crate::features::session::helper_open::init(cx);
+    crate::shared::vim_keys::init(cx);
+    crate::features::backend::init(cx);
+    workspace::last_tab::init(cx);
+    crate::features::diagnostics::start(cx);
 
-        let key_messages = bind_keys(cx);
-        cx.on_action(|_: &ZoomIn, cx| step_interface_size(interface_size::bigger, cx));
-        cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
-        cx.on_action(|_: &ActualSize, cx| themes::set_interface_size(interface_size::DEFAULT, cx));
-        set_menus(cx);
-        // The menu bar is the one surface that keeps its labels: `set_menus`
-        // fixes them, so it runs again whenever the language changes.
-        cx.observe_global::<language::InterfaceLanguage>(set_menus)
-            .detach();
-        key_messages
+    let key_messages = bind_keys(cx);
+    cx.on_action(|_: &ZoomIn, cx| step_interface_size(interface_size::bigger, cx));
+    cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
+    cx.on_action(|_: &ActualSize, cx| themes::set_interface_size(interface_size::DEFAULT, cx));
+    set_menus(cx);
+    // The menu bar is the one surface that keeps its labels: `set_menus`
+    // fixes them, so it runs again whenever the language changes.
+    cx.observe_global::<language::InterfaceLanguage>(set_menus)
+        .detach();
+    key_messages
 }
 
 /// zanagsu: the hot base's entry (same shape as crates/hot `hot_ui_mount`):
@@ -187,7 +187,9 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
     let workspace = cx.new(|cx| Workspace::new(folder, prompt, url, window, cx));
     integration::attach_sidebar(&workspace, window, cx);
     workspace.update(cx, |_, cx| {
-        cx.defer_in(window, move |w, window, cx| w.report_keymap(&key_messages, window, cx))
+        cx.defer_in(window, move |w, window, cx| {
+            w.report_keymap(&key_messages, window, cx)
+        })
     });
     // Closing the window quits: ask first when work would stop (replaces the
     // old build's callback; the base quits once the last window closed).
@@ -429,9 +431,7 @@ fn act(
         // An agent driving a page doesn't pull the window forward.
         instance::Incoming::Browser { op, reply } => {
             let answered = handle.update(cx, |_, window, cx| {
-                workspace.update(cx, |w, cx| {
-                    w.browser_request(op, reply.clone(), window, cx)
-                })
+                workspace.update(cx, |w, cx| w.browser_request(op, reply.clone(), window, cx))
             });
             if !matches!(answered, Ok(Ok(()))) {
                 let _ = reply.send(gentle_core::browser::error(

@@ -780,7 +780,10 @@ mod tests {
             json!({"content": "total 0"}),
         );
         assert_eq!(start["args"]["description"], "List files");
-        assert_eq!((end["toolName"].as_str(), output(&end).as_str()), (Some("Bash"), "total 0"));
+        assert_eq!(
+            (end["toolName"].as_str(), output(&end).as_str()),
+            (Some("Bash"), "total 0")
+        );
 
         // An MCP result that is JSON in text reads as its `result` text.
         let (_, end) = call_and_result(
@@ -796,7 +799,11 @@ mod tests {
             json!({"title": "x", "content": "y"}),
             json!({"content": [{"type": "text", "text": "{\"candidates\":[{\"id\":6088}]}"}]}),
         );
-        assert!(output(&end).contains("\n  \"candidates\": ["), "{}", output(&end));
+        assert!(
+            output(&end).contains("\n  \"candidates\": ["),
+            "{}",
+            output(&end)
+        );
 
         // ToolSearch answers with tool references, not text.
         let (_, end) = call_and_result(

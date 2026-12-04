@@ -238,7 +238,10 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // the bottom of the screen, where the box sits. A quote under a line of
     // dashes higher up read as the box (with the real one hidden by a
     // dialog), and a push that found it unchanged cleared the box for it.
-    let bottom = lines.iter().rposition(|line| !is_blank(line)).unwrap_or(marker);
+    let bottom = lines
+        .iter()
+        .rposition(|line| !is_blank(line))
+        .unwrap_or(marker);
     if lines[marker].starts_with('>') && bottom - marker > ASCII_MARKER_ROWS {
         return None;
     }
@@ -251,7 +254,12 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // Ctrl+U) between the rule and the prompt line too: box, not text.
     // Without skipping it the box read as absent after every clear, and the
     // desktop's draft stopped following it both ways.
-    if above > 0 && HINTS.iter().chain(HINTS_ABOVE).any(|hint| lines[above].contains(hint)) {
+    if above > 0
+        && HINTS
+            .iter()
+            .chain(HINTS_ABOVE)
+            .any(|hint| lines[above].contains(hint))
+    {
         above -= 1;
     }
     // zanagsu: paste-thumbs closes thumbnails it cut short with a `↓ 2 more`
@@ -299,13 +307,15 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // the person's own. Asking only "is the row above full?" stopped at the
     // first row a long word pushed down, and the draft came back cut.
     let wraps = |above: &str, row: &str| {
-        let word = row.split_whitespace().next().map_or(0, |word| word.chars().count());
+        let word = row
+            .split_whitespace()
+            .next()
+            .map_or(0, |word| word.chars().count());
         word > 0 && above.chars().count() + 1 + word + BOX_SLACK > width
     };
     // The prompt line and the rows under it that belong to the box, each with
     // whether it continues the row above.
-    let mut rows: Vec<(&str, Join)> =
-        vec![(without_hint(prompt_text(lines[marker])?), Join::Line)];
+    let mut rows: Vec<(&str, Join)> = vec![(without_hint(prompt_text(lines[marker])?), Join::Line)];
     let mut last = lines[marker];
     // Every row of the draft under the prompt line keeps the box's two-column
     // padding, a wrapped one and a row the person broke (Shift+Enter) alike;
@@ -323,7 +333,8 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
                 // on`) keeps the padding too.
                 .map(without_hint)
                 .is_some_and(|row| {
-                    !HINTS.iter().any(|hint| row.contains(hint)) && !row.trim_start().starts_with('⏵')
+                    !HINTS.iter().any(|hint| row.contains(hint))
+                        && !row.trim_start().starts_with('⏵')
                 })
     };
     for (ix, line) in below.iter().enumerate() {
@@ -360,7 +371,11 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
                 Join::Cut => {}
             }
         }
-        let row = if *join == Join::Line { row.trim_end() } else { row.trim() };
+        let row = if *join == Join::Line {
+            row.trim_end()
+        } else {
+            row.trim()
+        };
         draft.push_str(&without_caps(row));
     }
     // A box it reads and finds empty is `Some("")`; `None` is a screen that is
@@ -372,7 +387,9 @@ pub fn draft_from_screen(screen: &str) -> Option<String> {
     // zanagsu: the spaces the last row ends with are the draft's (#74): only
     // `zterm read --visible --exact` keeps them (the cursor's row, up to the
     // cursor); a plain read trims every row and nothing changes.
-    let spaces = rows.last().map_or(0, |(row, _)| row.len() - row.trim_end_matches(' ').len());
+    let spaces = rows
+        .last()
+        .map_or(0, |(row, _)| row.len() - row.trim_end_matches(' ').len());
     Some(format!("{draft}{}", " ".repeat(spaces)))
 }
 
@@ -399,8 +416,14 @@ enum Join {
 /// not.)
 fn cuts_word(above: &str, row: &str, width: usize) -> bool {
     let full = above.trim_end().chars().count() + 2 >= width;
-    let end = above.split_whitespace().last().map_or(0, |word| word.chars().count());
-    let start = row.split_whitespace().next().map_or(0, |word| word.chars().count());
+    let end = above
+        .split_whitespace()
+        .last()
+        .map_or(0, |word| word.chars().count());
+    let start = row
+        .split_whitespace()
+        .next()
+        .map_or(0, |word| word.chars().count());
     full && end + start + BOX_SLACK > width
 }
 
@@ -432,7 +455,11 @@ pub fn image_hashes_from_screen(screen: &str) -> Vec<String> {
         return Vec::new();
     };
     let from = marker.saturating_sub(THUMB_ROWS + 8);
-    let Some(row) = lines[from..marker].iter().rev().find(|line| line.contains(BADGE_ICON)) else {
+    let Some(row) = lines[from..marker]
+        .iter()
+        .rev()
+        .find(|line| line.contains(BADGE_ICON))
+    else {
         return Vec::new();
     };
     let mut hashes = Vec::new();
@@ -472,7 +499,11 @@ fn without_hint(text: &str) -> &str {
         return text;
     };
     let tail = trimmed[gap..].trim_start();
-    if HINTS.iter().chain(HINTS_ABOVE).any(|hint| tail.contains(hint)) {
+    if HINTS
+        .iter()
+        .chain(HINTS_ABOVE)
+        .any(|hint| tail.contains(hint))
+    {
         text[..gap].trim_end_matches(' ')
     } else {
         text
@@ -508,15 +539,32 @@ fn is_thumb_row(line: &str) -> bool {
             c if c.is_whitespace() => {}
             '\u{10EEEE}' => any = true,
             // Combining marks kitty uses to number the placeholder's row/column.
-            '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0487}' | '\u{0591}'..='\u{05C7}'
-            | '\u{0610}'..='\u{065F}' | '\u{06D6}'..='\u{06ED}' | '\u{0730}'..='\u{074A}'
-            | '\u{07EB}'..='\u{07F3}' | '\u{0816}'..='\u{082D}' | '\u{0951}'..='\u{0954}'
-            | '\u{0F82}'..='\u{0F87}' | '\u{135D}'..='\u{135F}' | '\u{17DD}'
-            | '\u{193A}'..='\u{193B}' | '\u{1A17}'..='\u{1A18}' | '\u{1A75}'..='\u{1A7C}'
-            | '\u{1B6B}'..='\u{1B73}' | '\u{1CD0}'..='\u{1CF9}' | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20F0}' | '\u{2CEF}'..='\u{2CF1}' | '\u{2DE0}'..='\u{2DFF}'
-            | '\u{A66F}'..='\u{A67D}' | '\u{A69E}'..='\u{A69F}' | '\u{A6F0}'..='\u{A6F1}'
-            | '\u{A8E0}'..='\u{A8F1}' | '\u{FE20}'..='\u{FE2F}' => {}
+            '\u{0300}'..='\u{036F}'
+            | '\u{0483}'..='\u{0487}'
+            | '\u{0591}'..='\u{05C7}'
+            | '\u{0610}'..='\u{065F}'
+            | '\u{06D6}'..='\u{06ED}'
+            | '\u{0730}'..='\u{074A}'
+            | '\u{07EB}'..='\u{07F3}'
+            | '\u{0816}'..='\u{082D}'
+            | '\u{0951}'..='\u{0954}'
+            | '\u{0F82}'..='\u{0F87}'
+            | '\u{135D}'..='\u{135F}'
+            | '\u{17DD}'
+            | '\u{193A}'..='\u{193B}'
+            | '\u{1A17}'..='\u{1A18}'
+            | '\u{1A75}'..='\u{1A7C}'
+            | '\u{1B6B}'..='\u{1B73}'
+            | '\u{1CD0}'..='\u{1CF9}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20F0}'
+            | '\u{2CEF}'..='\u{2CF1}'
+            | '\u{2DE0}'..='\u{2DFF}'
+            | '\u{A66F}'..='\u{A67D}'
+            | '\u{A69E}'..='\u{A69F}'
+            | '\u{A6F0}'..='\u{A6F1}'
+            | '\u{A8E0}'..='\u{A8F1}'
+            | '\u{FE20}'..='\u{FE2F}' => {}
             c if ('\u{F0000}'..='\u{10FFFF}').contains(&c) => any = true,
             _ => return false,
         }
@@ -552,7 +600,10 @@ pub struct EventStream {
 /// Where a stream's lines come from.
 enum Source {
     /// A child printing one JSON per line (`zterm events`).
-    Child { child: Child, reader: BufReader<ChildStdout> },
+    Child {
+        child: Child,
+        reader: BufReader<ChildStdout>,
+    },
     /// zanagsu #4: lines the host reads its own way (a socket, no process).
     Lines(Box<dyn FnMut() -> Option<std::io::Result<String>> + Send>),
 }
@@ -571,7 +622,9 @@ impl EventStream {
     /// zanagsu #4: from lines the host reads itself: `next` hands one JSON
     /// line at a time, `None` once it ended. What it holds goes with the
     /// stream, so dropping it must not block.
-    pub fn from_lines(next: impl FnMut() -> Option<std::io::Result<String>> + Send + 'static) -> Self {
+    pub fn from_lines(
+        next: impl FnMut() -> Option<std::io::Result<String>> + Send + 'static,
+    ) -> Self {
         Self {
             source: Source::Lines(Box::new(next)),
         }
@@ -719,14 +772,26 @@ mod tests {
         let rule = format!("─ ✿ waiting for input {}", "─".repeat(58));
         let empty = format!("{rule}\n›{}ctrl+y to paste deleted text\n", " ".repeat(49));
         assert_eq!(draft_from_screen(&empty).as_deref(), Some(""));
-        let typed = format!("{rule}\n› hola{}ctrl+y to paste deleted text\n", " ".repeat(44));
+        let typed = format!(
+            "{rule}\n› hola{}ctrl+y to paste deleted text\n",
+            " ".repeat(44)
+        );
         assert_eq!(draft_from_screen(&typed).as_deref(), Some("hola"));
         // A draft that only says the words, with no gap before them, stays.
         let said = format!("{rule}\n› ctrl+y to paste deleted text\n");
-        assert_eq!(draft_from_screen(&said).as_deref(), Some("ctrl+y to paste deleted text"));
+        assert_eq!(
+            draft_from_screen(&said).as_deref(),
+            Some("ctrl+y to paste deleted text")
+        );
         // A draft of several lines: `ctrl+g to edit in Nvim` right of its last row.
-        let lines = format!("{rule}\n› linea uno\n  linea dos{}ctrl+g to edit in Nvim\n", " ".repeat(40));
-        assert_eq!(draft_from_screen(&lines).as_deref(), Some("linea uno\nlinea dos"));
+        let lines = format!(
+            "{rule}\n› linea uno\n  linea dos{}ctrl+g to edit in Nvim\n",
+            " ".repeat(40)
+        );
+        assert_eq!(
+            draft_from_screen(&lines).as_deref(),
+            Some("linea uno\nlinea dos")
+        );
     }
     /// zanagsu: an image pasted in zterm: the box's chip comes back as
     /// `[Image #1]` without zterm's caps, and the badge row names its hash.
@@ -734,8 +799,14 @@ mod tests {
     fn an_image_chip_reads_without_caps() {
         let rule = "─".repeat(60);
         let screen = rule + "\n \u{F02E9} imagen fe1c6f43\n› \u{E0B6}[Image #1]\u{E0B4} hola\n";
-        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("[Image #1] hola"));
-        assert_eq!(super::image_hashes_from_screen(&screen), vec!["fe1c6f43".to_string()]);
+        assert_eq!(
+            super::draft_from_screen(&screen).as_deref(),
+            Some("[Image #1] hola")
+        );
+        assert_eq!(
+            super::image_hashes_from_screen(&screen),
+            vec!["fe1c6f43".to_string()]
+        );
     }
 
     /// zanagsu: a pasted path's thumbnail rows between the rule and the prompt
@@ -744,15 +815,23 @@ mod tests {
     fn a_box_with_a_thumbnail_is_still_the_box() {
         let rule = "\u{2500}".repeat(40);
         let thumb = "\u{10EEEE}\u{0305}\u{10EEEE}\u{030D}  ";
-        let screen = format!("hola\n{rule}\n{thumb}\n{thumb}\n\u{203a} hola como estas? video\n main | AUTO\n");
-        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("hola como estas? video"));
+        let screen = format!(
+            "hola\n{rule}\n{thumb}\n{thumb}\n\u{203a} hola como estas? video\n main | AUTO\n"
+        );
+        assert_eq!(
+            super::draft_from_screen(&screen).as_deref(),
+            Some("hola como estas? video")
+        );
     }
 
     /// zanagsu: paste-thumbs' badge row over the thumbnails (one or more
     /// images pasted) is part of the box too, with or without thumbnails.
     #[test]
     fn a_box_with_image_badges_is_still_the_box() {
-        let rule = format!("\u{2500} \u{273f}waiting for input {}", "\u{2500}".repeat(40));
+        let rule = format!(
+            "\u{2500} \u{273f}waiting for input {}",
+            "\u{2500}".repeat(40)
+        );
         let badges = "\u{F02E9} imagen b375299f    \u{F02E9} imagen 7ab85ac8";
         let thumb = "\u{10EEEE}\u{0305}\u{10EEEE}\u{030D}  ";
         let prompt = "\u{203a} que onda todo bien? [Image #1] [Image #2]";
@@ -764,7 +843,9 @@ mod tests {
         let screen = format!("hola\n{rule}\n{badges}\n{prompt}\n main | AUTO\n");
         assert!(super::draft_from_screen(&screen).is_some());
         // Thumbnails cut short end in a `↓ 2 more` row, then a blank one.
-        let screen = format!("hola\n{rule}\n{badges}\n{thumb}\n{thumb}\n\u{2193} 2 more\n\n{prompt}\n main | AUTO\n");
+        let screen = format!(
+            "hola\n{rule}\n{badges}\n{thumb}\n{thumb}\n\u{2193} 2 more\n\n{prompt}\n main | AUTO\n"
+        );
         assert_eq!(
             super::draft_from_screen(&screen).as_deref(),
             Some("que onda todo bien? [Image #1] [Image #2]")
@@ -780,13 +861,19 @@ mod tests {
     /// them in an 80-column pane.
     #[test]
     fn a_long_word_cut_by_the_row_comes_back_whole() {
-        let rule = format!("\u{2500} \u{273f} waiting for input {}", "\u{2500}".repeat(57));
+        let rule = format!(
+            "\u{2500} \u{273f} waiting for input {}",
+            "\u{2500}".repeat(57)
+        );
         let foot = " 0 \u{2502} AUTO                 claude-haiku-5-5 \u{b7} medium";
         let tens = "abcdefghij".repeat(12);
         let url = format!("mirá https://example.com/{tens}/fin");
         let (first, rest) = url.split_at(url.char_indices().nth(76).unwrap().0);
         let screen = format!("{rule}\n\u{203a} {first}\n  {rest}\n{foot}\n");
-        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some(url.as_str()));
+        assert_eq!(
+            super::draft_from_screen(&screen).as_deref(),
+            Some(url.as_str())
+        );
         // A full row of short words wrapped by word: the space comes back.
         let words = "uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece";
         let full = format!("{words} catorce");
@@ -807,7 +894,10 @@ mod tests {
         let screen = format!("{rule}\n\u{203a} hola \n main | AUTO\n");
         assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("hola "));
         let screen = format!("{rule}\n\u{203a} uno\n  dos  \n main | AUTO\n");
-        assert_eq!(super::draft_from_screen(&screen).as_deref(), Some("uno\ndos  "));
+        assert_eq!(
+            super::draft_from_screen(&screen).as_deref(),
+            Some("uno\ndos  ")
+        );
         let screen = format!("{rule}\n\u{203a} \n main | AUTO\n");
         assert_eq!(super::draft_from_screen(&screen).as_deref(), Some(""));
     }
@@ -981,7 +1071,10 @@ mod tests {
             "the box's own space is no text"
         );
         assert_eq!(draft.matches("word").count(), 100, "{draft:?}");
-        assert!(!draft.contains("wordword"), "a wrap keeps its space: {draft:?}");
+        assert!(
+            !draft.contains("wordword"),
+            "a wrap keeps its space: {draft:?}"
+        );
         // The empty box under the same rules holds nothing.
         assert_eq!(draft_from_screen(EMPTY).as_deref(), Some(""));
     }
@@ -1018,11 +1111,26 @@ mod tests {
     fn a_word_wrapped_draft_with_chips_comes_back_whole() {
         let screen = include_str!("../tests/screens/wrapped-chips.txt");
         let draft = draft_from_screen(screen).expect("the box's draft");
-        assert!(draft.starts_with("corregir porque no me deja borrar"), "{draft:?}");
-        assert!(draft.contains("no esta bien sinocrnizado por ejemplo"), "{draft:?}");
-        assert!(draft.contains("que aparecen y desaparecen en el desktop"), "{draft:?}");
-        assert!(draft.ends_with("en el dekstop dice tres cosas"), "{draft:?}");
-        assert!(!draft.contains('\n'), "its wrapped rows are one line: {draft:?}");
+        assert!(
+            draft.starts_with("corregir porque no me deja borrar"),
+            "{draft:?}"
+        );
+        assert!(
+            draft.contains("no esta bien sinocrnizado por ejemplo"),
+            "{draft:?}"
+        );
+        assert!(
+            draft.contains("que aparecen y desaparecen en el desktop"),
+            "{draft:?}"
+        );
+        assert!(
+            draft.ends_with("en el dekstop dice tres cosas"),
+            "{draft:?}"
+        );
+        assert!(
+            !draft.contains('\n'),
+            "its wrapped rows are one line: {draft:?}"
+        );
         assert!(!draft.contains("Transcript"), "{draft:?}");
         // The same box once sent: empty, under the turn's band.
         let sent = screen
@@ -1044,7 +1152,10 @@ mod tests {
     /// overwrote what the person typed next in the composer.
     #[test]
     fn a_hint_over_the_prompt_line_is_still_the_box() {
-        let rule = format!("\u{2500} \u{273f} waiting for input {}", "\u{2500}".repeat(60));
+        let rule = format!(
+            "\u{2500} \u{273f} waiting for input {}",
+            "\u{2500}".repeat(60)
+        );
         let hint = format!("{}ctrl+y to paste deleted text", " ".repeat(50));
         let footer = " 0 \u{2502} AUTO          claude-haiku-5-5 \u{b7} medium";
         let empty = format!("\n{rule}\n{hint}\n\u{203a}\u{a0}\n{footer}\n");

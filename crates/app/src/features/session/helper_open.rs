@@ -75,7 +75,8 @@ pub fn set_choice(choice: HelperOpen, cx: &mut App) {
 /// helper tab's own row had no dot and every row of the strip opened the
 /// first child pane (recording 03/12 16:41).
 pub fn pane_runs_helper(pane: &str, description: &str) -> bool {
-    !description.is_empty() && (pane == description || pane.strip_prefix("ag ") == Some(description))
+    !description.is_empty()
+        && (pane == description || pane.strip_prefix("ag ") == Some(description))
 }
 
 #[cfg(test)]
@@ -87,7 +88,10 @@ mod tests {
         let desc = "Desktop jobs row + autocompact";
         assert!(pane_runs_helper("ag Desktop jobs row + autocompact", desc));
         assert!(pane_runs_helper(desc, desc));
-        assert!(!pane_runs_helper("ag CC mod: background jobs on rule", desc));
+        assert!(!pane_runs_helper(
+            "ag CC mod: background jobs on rule",
+            desc
+        ));
         assert!(!pane_runs_helper("ag ", ""));
     }
 }

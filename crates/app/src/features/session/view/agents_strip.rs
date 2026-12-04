@@ -19,8 +19,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
-use crate::features::session::helper_open;
 use crate::features::session::agents::{now_ms, status_color};
+use crate::features::session::helper_open;
 use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::transcript::format_tokens;
@@ -67,7 +67,8 @@ impl SessionView {
     /// The strip's rows; empty while no helper or job runs or just ended.
     pub(in crate::features::session) fn strip_rows(&self) -> Vec<StripRow> {
         let now = now_ms();
-        let recent = |ended: Option<u64>| ended.is_some_and(|end| now.saturating_sub(end) < LINGER_MS);
+        let recent =
+            |ended: Option<u64>| ended.is_some_and(|end| now.saturating_sub(end) < LINGER_MS);
         let mut rows = Vec::new();
         if self.desktop.subagents_ready() {
             for agent in self.desktop.subagents() {
@@ -140,7 +141,9 @@ impl SessionView {
 
     /// The `main` tab this helper tab belongs to, while it is still open.
     fn strip_host_view(&self) -> Option<Entity<SessionView>> {
-        self.strip_host.as_ref().and_then(|host| host.view.upgrade())
+        self.strip_host
+            .as_ref()
+            .and_then(|host| host.view.upgrade())
     }
 
     /// The rows this tab draws, its own marked: a helper tab borrows its
@@ -271,7 +274,11 @@ impl SessionView {
             let current = row.current;
             let right = match (row.elapsed_ms, row.tokens) {
                 (Some(ms), Some(t)) => {
-                    format!("{} · ↓ {} tokens", ui::format_duration(ms), format_tokens(t))
+                    format!(
+                        "{} · ↓ {} tokens",
+                        ui::format_duration(ms),
+                        format_tokens(t)
+                    )
                 }
                 (Some(ms), None) => ui::format_duration(ms),
                 (None, Some(t)) => format!("↓ {} tokens", format_tokens(t)),
@@ -309,7 +316,11 @@ impl SessionView {
                     .child(
                         div()
                             .flex_none()
-                            .text_color(if row.current || selected { ui::fg() } else { ui::muted() })
+                            .text_color(if row.current || selected {
+                                ui::fg()
+                            } else {
+                                ui::muted()
+                            })
                             .when(row.current, |d| d.font_weight(FontWeight::BOLD))
                             .child(row.name),
                     )
@@ -381,7 +392,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if keystroke.modifiers.modified() || !self.composer.focus_handle(cx).contains_focused(window, cx) {
+        if keystroke.modifiers.modified()
+            || !self.composer.focus_handle(cx).contains_focused(window, cx)
+        {
             return false;
         }
         let key = keystroke.key.as_str();

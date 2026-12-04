@@ -23,8 +23,9 @@ impl Workspace {
             let mut looked: Option<(PathBuf, PathBuf)> = None;
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(()) = this.update(cx, |this, cx| this.follow_focused(&mut followed, &mut looked, cx))
-                else {
+                let Ok(()) = this.update(cx, |this, cx| {
+                    this.follow_focused(&mut followed, &mut looked, cx)
+                }) else {
                     break;
                 };
             }

@@ -444,7 +444,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_rename_field(usize::MAX, WorkspaceMenuSource::Chip, name, Some(target), window, cx);
+        self.open_rename_field(
+            usize::MAX,
+            WorkspaceMenuSource::Chip,
+            name,
+            Some(target),
+            window,
+            cx,
+        );
     }
 
     fn open_rename_field(

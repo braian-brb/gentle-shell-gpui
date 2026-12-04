@@ -11,12 +11,12 @@
 //! `×` closes a pane there, so both sides stay the same session. Without a
 //! `pane_host` (the `raw` profile) nothing of this is drawn.
 
+use super::menu::ZtermRename;
 use super::*;
 use crate::features::app_profile;
-use crate::features::zterm_link::{self, chat_ready, pane_name};
-use super::menu::ZtermRename;
-use pane_host::PaneInfo;
 use crate::features::terminal::TerminalView;
+use crate::features::zterm_link::{self, chat_ready, pane_name};
+use pane_host::PaneInfo;
 
 /// A pane's agent in its state's colour, like zterm's rail.
 fn state_color(state: Option<&str>) -> Hsla {
@@ -73,8 +73,12 @@ fn mark(row: Option<&PaneInfo>) -> (Option<char>, Hsla) {
 impl Drop for Workspace {
     fn drop(&mut self) {
         // #90: where each follow tab is, for the next build to put it back.
-        let host_of: HashMap<PaneId, u64> =
-            self.zterm_link.panes.iter().map(|(host, pane)| (*pane, *host)).collect();
+        let host_of: HashMap<PaneId, u64> = self
+            .zterm_link
+            .panes
+            .iter()
+            .map(|(host, pane)| (*pane, *host))
+            .collect();
         let mut slots = HashMap::new();
         for (s, space) in self.spaces.iter().enumerate() {
             for (t, tab) in space.tabs.iter().enumerate() {
@@ -182,16 +186,19 @@ impl Workspace {
         let kept = std::mem::take(&mut self.zterm_link.kept_terminals);
         for (number, key) in kept {
             let unbuilt = self.spaces.iter().enumerate().find_map(|(s, space)| {
-                space.tabs.iter().position(|tab| {
-                    tab.state.unbuilt().is_some_and(|saved| {
-                        saved
-                            .layout
-                            .leaves()
-                            .iter()
-                            .any(|pane| pane.keep.as_deref() == Some(key.as_str()))
+                space
+                    .tabs
+                    .iter()
+                    .position(|tab| {
+                        tab.state.unbuilt().is_some_and(|saved| {
+                            saved
+                                .layout
+                                .leaves()
+                                .iter()
+                                .any(|pane| pane.keep.as_deref() == Some(key.as_str()))
+                        })
                     })
-                })
-                .map(|t| (s, t))
+                    .map(|t| (s, t))
             });
             if let Some((space, tab)) = unbuilt {
                 self.ensure_tab_built(space, tab, window, cx);
@@ -332,7 +339,13 @@ impl Workspace {
             return;
         }
         // A tab zterm just made is listed a moment after its focus: wait.
-        let Some(row) = self.zterm_link.rows().iter().find(|r| r.id == pane).cloned() else {
+        let Some(row) = self
+            .zterm_link
+            .rows()
+            .iter()
+            .find(|r| r.id == pane)
+            .cloned()
+        else {
             if at.elapsed() > Duration::from_secs(3) {
                 self.zterm_link.host_focus = None;
             }
@@ -360,7 +373,12 @@ impl Workspace {
 
     /// zanagsu: Alt+Shift+N / Alt+Shift+R: the rename field for the space
     /// the rail shows / the host's tab on screen, with its name.
-    pub(super) fn zterm_start_rename(&mut self, tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn zterm_start_rename(
+        &mut self,
+        tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.zterm_mirror() {
             return;
         }
@@ -460,7 +478,12 @@ impl Workspace {
             .as_ref()
             .is_some_and(|rename| rename.zterm.is_some())
         {
-            strip = strip.child(div().w(rems(220. / 16.)).flex_none().child(self.workspace_rename_input(cx)));
+            strip = strip.child(
+                div()
+                    .w(rems(220. / 16.))
+                    .flex_none()
+                    .child(self.workspace_rename_input(cx)),
+            );
         }
         for tab in self.zterm_link.space_tabs(space, active) {
             strip = strip.child(self.zterm_top_tab(space, tab, cx));
@@ -483,7 +506,13 @@ impl Workspace {
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(!self.popups_open(), |d| {
-                        d.tooltip(|window, cx| Tooltip::new(crate::shared::language::text(cx, "workspace.zterm.new_tab")).build(window, cx))
+                        d.tooltip(|window, cx| {
+                            Tooltip::new(crate::shared::language::text(
+                                cx,
+                                "workspace.zterm.new_tab",
+                            ))
+                            .build(window, cx)
+                        })
                     })
                     .child(Icon::new(IconName::Plus).xsmall())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -665,7 +694,7 @@ impl Workspace {
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.zterm_link.user_moved();
-            this.open_zterm_pane(&r, window, cx);
+                this.open_zterm_pane(&r, window, cx);
             }))
             .into_any_element()
     }
@@ -839,7 +868,12 @@ impl Workspace {
             .as_ref()
             .map(|r| pane_name(r).to_string())
             .unwrap_or_default();
-        let tip: SharedString = format!("{space} · {} · {name}", crate::shared::language::text(cx, "workspace.zterm.tab").replace("{}", &tab.to_string())).into();
+        let tip: SharedString = format!(
+            "{space} · {} · {name}",
+            crate::shared::language::text(cx, "workspace.zterm.tab")
+                .replace("{}", &tab.to_string())
+        )
+        .into();
         h_flex()
             .id(SharedString::from(format!("zterm-tab-{space}-{tab}")))
             .flex_none()
@@ -856,15 +890,20 @@ impl Workspace {
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
-            .child(div().flex_none().child(crate::shared::language::text(cx, "workspace.zterm.tab").replace("{}", &tab.to_string())))
+            .child(
+                div().flex_none().child(
+                    crate::shared::language::text(cx, "workspace.zterm.tab")
+                        .replace("{}", &tab.to_string()),
+                ),
+            )
             .children(
                 glyph.map(|glyph| div().flex_none().text_color(color).child(glyph.to_string())),
             )
             .children((rows.len() > 1).then(|| {
-                div()
-                    .flex_none()
-                    .text_color(ui::faint())
-                    .child(crate::shared::language::text(cx, "workspace.zterm.panes").replace("{}", &rows.len().to_string()))
+                div().flex_none().text_color(ui::faint()).child(
+                    crate::shared::language::text(cx, "workspace.zterm.panes")
+                        .replace("{}", &rows.len().to_string()),
+                )
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(row) = row.as_ref() {
@@ -969,7 +1008,10 @@ impl Workspace {
             .text_color(ui::muted())
             .hover(|d| d.bg(ui::surface_hover()).text_color(ui::fg()))
             .child(Icon::new(IconName::Plus).xsmall())
-            .child(crate::shared::language::text(cx, "workspace.zterm.new_space"))
+            .child(crate::shared::language::text(
+                cx,
+                "workspace.zterm.new_space",
+            ))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.zterm_new_space();
                 cx.notify();
@@ -1048,10 +1090,14 @@ impl Workspace {
         let current = self.zterm_link.current_space() == Some(space);
         let panes = rows.len();
         let mut tip = match panes {
-            1 => format!("{space} {name} · {}", crate::shared::language::text(cx, "workspace.zterm.one_pane")),
+            1 => format!(
+                "{space} {name} · {}",
+                crate::shared::language::text(cx, "workspace.zterm.one_pane")
+            ),
             n => format!(
                 "{space} {name} · {}",
-                crate::shared::language::text(cx, "workspace.zterm.panes").replace("{}", &n.to_string())
+                crate::shared::language::text(cx, "workspace.zterm.panes")
+                    .replace("{}", &n.to_string())
             ),
         };
         if let Some(agent) = lead.and_then(|i| rows[i].agent.as_deref()) {
@@ -1624,7 +1670,14 @@ impl Workspace {
         link.follow_keys = link
             .panes
             .keys()
-            .filter_map(|pane| Some((*pane, keys.get(pane).or_else(|| link.follow_keys.get(pane))?.clone())))
+            .filter_map(|pane| {
+                Some((
+                    *pane,
+                    keys.get(pane)
+                        .or_else(|| link.follow_keys.get(pane))?
+                        .clone(),
+                ))
+            })
             .collect();
         link.panes.retain(|pane, _| listed.contains(pane));
         link.terminals.retain(|pane, _| listed.contains(pane));
@@ -1671,7 +1724,12 @@ impl Workspace {
         // #90: tabs that had a place go back to it in order, so each lands
         // between the same neighbours; the rest go to the end after them.
         let slots = &self.zterm_link.follow_slots;
-        rows.sort_by_key(|row| slots.get(&row.id).copied().unwrap_or((usize::MAX, usize::MAX)));
+        rows.sort_by_key(|row| {
+            slots
+                .get(&row.id)
+                .copied()
+                .unwrap_or((usize::MAX, usize::MAX))
+        });
         let person = self.focused_pane();
         for row in rows {
             let cwd = PathBuf::from(&row.cwd);
@@ -1679,7 +1737,11 @@ impl Workspace {
             self.zterm_follow_of_row(&row, cwd, window, cx);
         }
         // #76: the follow tab that was in front when the app last ran.
-        let front = self.zterm_link.front.take().and_then(|host| self.zterm_link.panes.get(&host).copied());
+        let front = self
+            .zterm_link
+            .front
+            .take()
+            .and_then(|host| self.zterm_link.panes.get(&host).copied());
         if let Some(front) = front.filter(|pane| self.panes.contains_key(pane)) {
             self.reveal_pane(front, window, cx);
             return;
@@ -1752,7 +1814,12 @@ impl Workspace {
     ) {
         let shown: Vec<crate::shared::pane::PaneId> = numbers
             .iter()
-            .flat_map(|n| [self.zterm_link.panes.get(n), self.zterm_link.terminals.get(n)])
+            .flat_map(|n| {
+                [
+                    self.zterm_link.panes.get(n),
+                    self.zterm_link.terminals.get(n),
+                ]
+            })
             .flatten()
             .copied()
             .filter(|id| self.panes.contains_key(id))
@@ -1928,7 +1995,12 @@ impl Workspace {
                 .and_then(|row| row.parent)
                 .and_then(|parent| self.zterm_link.panes.get(&parent))
                 .and_then(session_of)
-                .map(|host| (host.downgrade(), row.map(zterm_tab_name).unwrap_or_default()));
+                .map(|host| {
+                    (
+                        host.downgrade(),
+                        row.map(zterm_tab_name).unwrap_or_default(),
+                    )
+                });
             links.push((view, host));
         }
         for (view, host) in links {

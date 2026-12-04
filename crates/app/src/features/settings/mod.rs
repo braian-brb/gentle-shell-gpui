@@ -13,7 +13,6 @@ use crate::{
 };
 
 mod agent_ui;
-mod helper_open; // zanagsu
 mod app;
 mod background;
 mod browser;
@@ -24,6 +23,7 @@ mod devices;
 mod diagnostics;
 mod events;
 mod fonts;
+mod helper_open; // zanagsu
 mod hydration;
 mod input_style;
 mod interface;

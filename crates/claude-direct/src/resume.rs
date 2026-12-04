@@ -238,7 +238,11 @@ pub(crate) fn queued_command(record: &Value) -> Option<Value> {
     };
     // zanagsu: a notification queued under another mode (a Monitor's event)
     // is still no message of the person's.
-    if text_starts_tagged(&content) || attachment["origin"]["kind"].as_str().is_some_and(|k| k != "human") {
+    if text_starts_tagged(&content)
+        || attachment["origin"]["kind"]
+            .as_str()
+            .is_some_and(|k| k != "human")
+    {
         return None;
     }
     Some(json!({
@@ -607,11 +611,19 @@ mod tests {
     fn a_slash_command_is_one_notice_row_not_bubbles_of_tags() {
         let user = |content: &str| json!({"type": "user", "message": {"role": "user", "content": content}});
         let messages = messages_in([
-            user("<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args></command-args>"),
-            user("<local-command-stdout>Set model to `Fable 5.2` and saved\u{1b}[0m</local-command-stdout>"),
-            user("<command-name>/effort</command-name>\n<command-message>effort</command-message>\n<command-args>medium</command-args>"),
+            user(
+                "<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args></command-args>",
+            ),
+            user(
+                "<local-command-stdout>Set model to `Fable 5.2` and saved\u{1b}[0m</local-command-stdout>",
+            ),
+            user(
+                "<command-name>/effort</command-name>\n<command-message>effort</command-message>\n<command-args>medium</command-args>",
+            ),
             user("<local-command-stdout></local-command-stdout>"),
-            user("<local-command-stdout>Copied to clipboard\nAlso written to /tmp/x</local-command-stdout>"),
+            user(
+                "<local-command-stdout>Copied to clipboard\nAlso written to /tmp/x</local-command-stdout>",
+            ),
             user("hi <command-name>not one</command-name>"),
         ]);
         let rows: Vec<_> = messages
