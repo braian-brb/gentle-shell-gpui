@@ -79,6 +79,12 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}/zanagsu-gate
 mkdir -p "$state"
 sha=$(git -C "$src" rev-parse HEAD)
 short=${sha%${sha#????????}}
+# Whose gate this is: the lock owners (below) and the green.tsv rows say it.
+rama=$(git -C "$src" rev-parse --abbrev-ref HEAD 2>/dev/null)
+sid=${CLAUDE_CODE_SESSION_ID:-}
+# A note on the user's zclaim board when it is there: a nicety, never a
+# reason to stop (no set -e here, and the exit code is ignored anyway).
+command -v zclaim >/dev/null 2>&1 && zclaim take gate:gentle-shell-gpui --why "gate $short" >/dev/null 2>&1 || :
 # The final result, written atomically (tmp + mv) so a waiter never reads half
 # of it: $state/result/<sha> always, and $GATE_RESULT when set. One line:
 # "green|red <sha> <total s> <logs> <red steps>". Launch the gate in the
@@ -178,9 +184,22 @@ fi
 prebuild_pid=""
 killtree() { kids=$(pgrep -P "$1" 2>/dev/null); kill "$1" 2>/dev/null; for c in $kids; do killtree "$c"; done; }
 stop_prebuild() { [ -z "$prebuild_pid" ] || killtree "$prebuild_pid"; prebuild_pid=""; }
-trap stop_prebuild EXIT
-trap 'stop_prebuild; exit 130' INT
-trap 'stop_prebuild; exit 143' TERM
+# Beside each lock this gate holds, a one-line JSON saying which gate it is
+# ("$state/gate.lock.owner", "$state/lanes/2.lock.owner", ...): a gate that
+# waits on it can say who it waits for. A lock dies with its process, so every
+# path written here is also removed by the traps (below); a lane subshell
+# removes its own at the end. Written atomically: a waiter never reads half.
+owners=""
+lock_own() {
+    o=$1.owner
+    owners="$owners $o"
+    printf '{"sha":"%s","rama":"%s","sid":"%s","pid":%s,"ts":%s}\n' \
+        "$short" "$rama" "$sid" "$$" "$(date +%s)" >"$o.tmp.$$" && mv -f "$o.tmp.$$" "$o"
+}
+release_owners() { for o in $owners; do rm -f "$o"; done; owners=""; }
+trap 'stop_prebuild; release_owners' EXIT
+trap 'stop_prebuild; release_owners; exit 130' INT
+trap 'stop_prebuild; release_owners; exit 143' TERM
 
 blog=$state/build.log
 plog=$state/hot-prebuild.log
@@ -212,7 +231,8 @@ else
     if [ -n "${GATE_DIR:-}" ]; then
         here=$GATE_DIR
         exec 9>"$state/gate.lock"
-        flock -n 9 || { echo "note  another gate holds $state/gate.lock: waiting"; flock 9; }
+        flock -n 9 || { echo "note  another gate holds $state/gate.lock: waiting (dueño: $(cat "$state/gate.lock.owner" 2>/dev/null || echo desconocido))"; flock 9; }
+        lock_own "$state/gate.lock"
     else
         said=""
         while :; do
@@ -220,10 +240,21 @@ else
             while [ $i -le "${GATE_SLOTS:-3}" ]; do
                 sfx=""; [ $i -gt 1 ] && sfx=-$i
                 exec 9>"$state/gate$sfx.lock"
-                if flock -n 9; then slot=$sfx; break 2; fi
+                if flock -n 9; then slot=$sfx; lock_own "$state/gate$sfx.lock"; break 2; fi
                 i=$((i + 1))
             done
-            [ -n "$said" ] || { echo "note  ${GATE_SLOTS:-3} gates running (every slot's lock is held): waiting"; said=1; }
+            if [ -z "$said" ]; then
+                held=""
+                j=1
+                while [ $j -le "${GATE_SLOTS:-3}" ]; do
+                    js=""; [ $j -gt 1 ] && js=-$j
+                    [ -f "$state/gate$js.lock.owner" ] &&
+                        held="$held $(cat "$state/gate$js.lock.owner" 2>/dev/null)"
+                    j=$((j + 1))
+                done
+                echo "note  ${GATE_SLOTS:-3} gates running (every slot's lock is held): waiting${held:+ (dueños:$held)}"
+                said=1
+            fi
             sleep 1
         done
         here=$base$slot
@@ -404,9 +435,13 @@ mkdir -p "$state/lanes"
 # by side, even sharing the slots, each gate had 3-8 steps red (keys lost,
 # 250 ms limits) and retried them: 215-309 s each, against 45 s + 45 s in a row.
 exec 7>"$state/e2e.lock"
-flock -n 7 || { echo "note  another gate is running its e2e: waiting for it"; tw=$(date +%s); flock 7; echo "note  waited $(( $(date +%s) - tw )) s"; }
+flock -n 7 || { echo "note  another gate is running its e2e: waiting for it (dueño: $(cat "$state/e2e.lock.owner" 2>/dev/null || echo desconocido))"; tw=$(date +%s); flock 7; echo "note  waited $(( $(date +%s) - tw )) s"; }
+lock_own "$state/e2e.lock"
 for lane in $lanes; do
     (
+        # Its own owners list: this subshell removes only the lane lock's .owner.
+        owners=""
+        trap 'for o in $owners; do rm -f "$o"; done' EXIT
         i=1
         while :; do
             exec 8>"$state/lanes/$i.lock"
@@ -414,7 +449,9 @@ for lane in $lanes; do
             i=$((i + 1))
             [ $i -gt "$par" ] && { i=1; sleep 0.3; }
         done
+        lock_own "$state/lanes/$i.lock"
         for st in $(echo "$lane" | tr , ' '); do step "$st"; done
+        rm -f "$state/lanes/$i.lock.owner"
     ) &
 done
 wait
@@ -468,7 +505,7 @@ for st in $order; do
     cols="$cols $st=$r:$s"
     # A step green on this run is green for this key (reuse, above); a skipped one
     # (load) is not: the next gate runs it.
-    case $r in ok | retry) [ -z "$ckey" ] || printf "%s\t%s\t%s\t%s\t%s\n" "$ckey" "$st" "$r" "$s" "$(date "+%F %T") $short" >>"$greens" ;; esac
+    case $r in ok | retry) [ -z "$ckey" ] || printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$ckey" "$st" "$r" "$s" "$(date "+%F %T") $short" "$rama" "$sid" >>"$greens" ;; esac
     # The tmp dir a red first run kept, once its retry is green.
     case $r in ok | retry)
         for k in $(sed -n 's/^kept: //p' "$run/$st.first.log" "$run/$st.log" 2>/dev/null); do
