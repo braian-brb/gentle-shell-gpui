@@ -1496,7 +1496,12 @@ impl SessionView {
     ) -> Div {
         let key = fold_key(ix, block_ix, THINKING);
         // Live thoughts read along; finished ones fold away. A click flips either.
-        let open = live != self.expanded.contains(&key);
+        let toggled = self.expanded.contains(&key);
+        let open = live != toggled;
+        // zanagsu: a live thought reads along in a short window (its last
+        // words, three lines at most) instead of growing open and folding
+        // away all at once when it ends: the rows below no longer jump.
+        let peek = live && !toggled;
         let elapsed = self.live.thinking.get(&(ix, block_ix)).map(Span::elapsed);
         let star = div()
             .text_color(if live { ui::info() } else { ui::faint() })
@@ -1537,7 +1542,10 @@ impl SessionView {
                         .text_color(ui::faint()),
                     ),
             )
-            .when(open, |this| {
+            .when(peek, |this| {
+                this.child(thought_text(thought_peek(text)).line_clamp(3))
+            })
+            .when(open && !peek, |this| {
                 // Trimmed once per change of the item, not per frame.
                 let shown = match self.list.prepared(ix) {
                     Some(Prepared::Thoughts(cells)) => cells.get(block_ix),
@@ -4183,6 +4191,21 @@ fn code_preview(code: &str, language: Option<&str>) -> Option<(String, usize)> {
     ))
 }
 
+/// zanagsu: the last words of a live thought, about three lines' worth,
+/// on one line from a word boundary ("… and then the list").
+fn thought_peek(text: &str) -> SharedString {
+    const CHARS: usize = 240;
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = flat.chars().count();
+    if count <= CHARS {
+        return flat.into();
+    }
+    let cut = flat.char_indices().nth(count - CHARS).map_or(0, |(at, _)| at);
+    let tail = &flat[cut..];
+    let tail = tail.split_once(' ').map_or(tail, |(_, rest)| rest);
+    format!("… {tail}").into()
+}
+
 /// A thought's text as the conversation shows it: plain, set in under its
 /// header, italic and muted.
 pub(super) fn thought_text(text: SharedString) -> Div {
@@ -4299,6 +4322,7 @@ mod tests {
     use super::{
         BubbleText, USER_LINES, USER_SLACK, command_language, extension_caps, follows_step,
         head_slice, language_for_path, line_count, local_stamp, parse_diff_line, tail_slice,
+        thought_peek,
     };
     use gentle_core::transcript::{Block, Item, ToolStatus};
     use gpui_kit::AppContext as _;
@@ -4975,6 +4999,16 @@ mod tests {
                 < cx.debug_bounds("skill-body-0").unwrap().origin.y,
             "the typed args stay above the loaded body"
         );
+    }
+
+    #[test]
+    fn a_live_thought_peeks_at_its_last_words() {
+        assert_eq!(&*thought_peek("short\n\n  thought"), "short thought");
+        let long = "word ".repeat(100) + "the end";
+        let peek = thought_peek(&long);
+        assert!(peek.starts_with("… word"));
+        assert!(peek.ends_with("the end"));
+        assert!(peek.chars().count() <= 242);
     }
 
     #[test]
