@@ -139,7 +139,13 @@ impl Workspace {
         self.spaces[index].last_active = workspaces::now();
         self.remember_folder(self.spaces[index].root.clone());
         if changed {
-            cx.emit(WorkspaceEvent::RootChanged(self.spaces[index].root.clone()));
+            // zanagsu: the new root re-roots the file sidebar (disk scan and
+            // tree layout), so it enters the next frame instead of the one
+            // that swaps the workspace: the switch paints first.
+            let root = self.spaces[index].root.clone();
+            cx.defer_in(window, move |_this, _window, cx| {
+                cx.emit(WorkspaceEvent::RootChanged(root));
+            });
         }
         self.schedule_save(cx);
         cx.notify();
