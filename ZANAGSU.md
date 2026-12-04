@@ -548,7 +548,7 @@ the branch committed, hand it to the queue,
 `sh ~/Dev/zanagsu.dots/claude/integra/cola.sh pedir gentle-shell-gpui <branch> [lanes]`
 (without lanes they are inferred from the files touched). The queue merges
 over the live branch, runs the gate on those lanes and, when it is green,
-pushes and installs the new live desktop. If a pedido bounces (conflict or
+advances it and installs the new live desktop (never a git push). If a pedido bounces (conflict or
 red gate), fix the branch and ask again. A reference-transaction hook refuses
 to move `zanagsu` outside the queue (`INTEGRA_SUBIR=1` does it by hand).
 
