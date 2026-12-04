@@ -33,7 +33,7 @@
 #
 #   sh zanagsu/e2e-load.sh                 (outside Claude Code's sandbox)
 #   GS_BIN=/path/gentle-shell-gpui  BR=/path/gsg-claude-direct
-#   ZTERM_BIN=/path/zterm (default ~/Dev/zterm-fluidez-base/target/release/zterm)
+#   ZTERM_BIN=/path/zterm (default ~/.local/bin/zterm, the installed one)
 #   NS="1 8"  MODES="all one none"  WINDOW=10  REPS=3  WARM=4
 #   GAP_MS=130  REC_EVERY=8  PI_EVERY=4  OUT=dir (table.txt + load.tsv)  KEEP=1
 # Optional limits (off by default; exit 1 when crossed):
@@ -47,7 +47,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 if [ -n "${GS_BIN:-}" ]; then dist=$(dirname "$GS_BIN"); else dist=$here/target/dist; fi
 GS=$(realpath "${GS_BIN:-$dist/gentle-shell-gpui}")
 BR=$(realpath "${BR:-$dist/gsg-claude-direct}")
-ZTERM=${ZTERM_BIN:-$HOME/Dev/zterm-fluidez-base/target/release/zterm}
+ZTERM=${ZTERM_BIN:-$HOME/.local/bin/zterm}
 AGENT_STATE=${ZTERM_AGENT_STATE:-$HOME/.local/bin/zterm-agent-state}
 NS=${NS:-1 4 8 12}
 MODES=${MODES:-all one none}
