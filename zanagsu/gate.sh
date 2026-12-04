@@ -89,6 +89,9 @@ niced=""
 # 100ed465); since then it passes in its lane (3 of 3 full runs, 03/12) and
 # a red one is retried alone like any other step.
 alone=${GATE_ALONE-}
+# Steps that leave the lanes only because of the prebuild's own builds, not
+# the lanes: they start as soon as the prebuild is done, beside what is left.
+after_pre=""
 # chat (e2e-chat.sh) and latency (e2e-latency.sh) came with their branches: a
 # tree without them skips them, and says so.
 optional="chat latency"
@@ -363,8 +366,12 @@ if [ -n "$need_pre" ] && [ -f "$here/zanagsu/e2e-hot-daily.sh" ] && grep -q '^pr
         prebuild_pid=$!
         # latency (31 s, response timings) went red beside the prebuild's own
         # builds in the 4 gates after 02:22 that had one, 8/23 against 7/57
-        # without: it runs alone, once the prebuild is done (below).
-        alone="$alone latency"
+        # without: it leaves the lanes and starts once the prebuild is done
+        # (below), beside whatever lanes are still running. Waiting for the
+        # lanes too was 31 s of an idle machine at the end of every gate on
+        # crates/: in the 15:53 run (e57e92c0) B was ready 87 s in and the
+        # lanes ended 13 s later.
+        after_pre="$after_pre latency"
     fi
     export HOT_A=$pre/A HOT_B=$pre/B HOT_SALT=$pre/salt
 fi
@@ -414,13 +421,17 @@ run=$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX")
 ln -sfn "$run" "${TMPDIR:-/tmp}/gate-last"
 # The steps reused from an earlier green (above) get their row as "reused".
 for st in $reused; do echo "reused $(grep "^$ckey	$st	" "$greens" | tail -n1 | cut -f4)" >"$run/$st.res"; done
-# The $alone steps leave their lanes: they run after them (below).
+# The $alone steps leave their lanes: they run after them (below). The
+# $after_pre ones leave them too, but start once the prebuild is done.
 after=""
+pre_after=""
 kept=""
 for lane in $lanes; do
     l=""
     for step in $(echo "$lane" | tr , ' '); do
-        if has "$alone" "${step%%:*}"; then after="$after $step"; else l=${l:+$l,}$step; fi
+        if has "$alone" "${step%%:*}"; then after="$after $step"
+        elif has "$after_pre" "${step%%:*}"; then pre_after="$pre_after $step"
+        else l=${l:+$l,}$step; fi
     done
     [ -n "$l" ] && kept="$kept $l"
 done
@@ -545,14 +556,22 @@ for lane in $lanes; do
         rm -f "$state/lanes/$i.lock.owner"
     ) &
 done
-wait
 # A step left the lanes because of the prebuild: its builds end first (the
 # prebuild is not a child of this shell, so wait for its last .ready instead;
-# a red one leaves none and its process going away ends the wait too).
+# a red one leaves none and its process going away ends the wait too). The
+# lanes that need it wait for the same .ready, so waiting here hurries nobody.
 if [ -n "$prebuild_pid" ]; then
     while kill -0 "$prebuild_pid" 2>/dev/null && [ ! -f "$pre/salt/.ready" ]; do sleep 1; done
     prebuild_pid=""
 fi
+# $after_pre (latency while a prebuild ran): beside the lanes that remain, not
+# after them. Its output goes to a file so the lines of two steps never mix.
+for st in $pre_after; do
+    echo "note  $st: beside the lanes, once the prebuild is done"
+    step "$st" >"$run/$st.out" 2>&1 &
+done
+wait
+for st in $pre_after; do cat "$run/$st.out" 2>/dev/null; done
 for st in $after; do
     echo "note  $st: after the lanes, alone"
     step "$st"
