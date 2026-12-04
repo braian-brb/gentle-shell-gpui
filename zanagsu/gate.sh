@@ -490,12 +490,24 @@ while :; do
     [ $i -gt 1 ] && e2e_lock=$state/e2e-$i.lock
     exec 7>"$e2e_lock"
     flock -n 7 && break
-    if [ -z "$tw" ]; then
-        tw=$(date +%s)
-        echo "note  another gate is running its e2e: waiting for it (dueño: $(cat "$state/e2e.lock.owner" 2>/dev/null || echo desconocido))"
-    fi
     i=$((i + 1))
-    [ $i -gt "$e2e_slots" ] && { i=1; sleep 0.3; }
+    if [ $i -gt "$e2e_slots" ]; then
+        i=1
+        # Only when no slot is free at all (a free second slot is no wait).
+        if [ -z "$tw" ]; then
+            tw=$(date +%s)
+            held=""
+            j=1
+            while [ $j -le "$e2e_slots" ]; do
+                js=""; [ $j -gt 1 ] && js="-$j"
+                [ -f "$state/e2e$js.lock.owner" ] &&
+                    held="$held $(cat "$state/e2e$js.lock.owner" 2>/dev/null)"
+                j=$((j + 1))
+            done
+            echo "note  another gate is running its e2e (every slot is held): waiting for it${held:+ (dueños:$held)}"
+        fi
+        sleep 0.3
+    fi
 done
 [ -n "$tw" ] && echo "note  waited $(( $(date +%s) - tw )) s"
 lock_own "$e2e_lock"
