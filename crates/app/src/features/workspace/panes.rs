@@ -926,7 +926,9 @@ impl Workspace {
             }
         }
         self.focus_active(window, cx);
-        self.start_shown(window, cx);
+        // zanagsu: start the tab's backends after the tab paints, not in the
+        // same frame that swaps it in (spawning them would delay that frame).
+        cx.defer_in(window, |this, window, cx| this.start_shown(window, cx));
         self.schedule_save(cx);
         cx.notify();
     }
