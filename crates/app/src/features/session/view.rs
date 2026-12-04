@@ -53,7 +53,7 @@ pub(super) use activity::parse_rate_limit;
 pub(super) use cards::markdown_custom;
 pub(super) use draft::DraftShare;
 use live::{ConfirmedSkill, Span, TICK, label_stamp, on_indicator_clock, ticker_needed, track};
-pub(super) use live::{Live, RateLimit};
+pub(super) use live::{Live, RateLimit, grid_wait};
 pub(super) use path_menu::PathMenu;
 pub(super) use paths::PathLookup;
 pub(super) use transcript_list::TranscriptList;
@@ -138,7 +138,16 @@ pub(super) fn sync_markdown_block(
         Some(tail) => state.push_str(tail, cx),
         None => state.set_text(shown, cx),
     });
-    (*pushed, *was_drawn) = (shown.to_string(), drawn);
+    // perf3 62: append only what grew (it was a fresh copy of the whole
+    // answer per delta); otherwise copy into the buffer already there.
+    match tail {
+        Some(tail) => pushed.push_str(tail),
+        None => {
+            pushed.clear();
+            pushed.push_str(shown);
+        }
+    }
+    *was_drawn = drawn;
 }
 
 /// What `shown` added after `pushed`, when it only grew. A text that did
@@ -166,6 +175,59 @@ pub(super) fn ensure_markdown_block(
             drawn,
         )
     });
+}
+
+/// A source text's length and hash: enough to tell whether a cached parse
+/// of it is still good without keeping a copy (perf3 68).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SourceKey(usize, u64);
+
+impl SourceKey {
+    pub(super) fn of(text: &str) -> Self {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::hash::DefaultHasher::new();
+        text.hash(&mut hasher);
+        Self(text.len(), hasher.finish())
+    }
+}
+
+/// A code segment of an answer, parsed: its block and its collapsed
+/// preview (with the line count), when it is long enough to fold.
+#[derive(Default)]
+pub(super) struct CodeCard {
+    pub(super) block: Option<gpui_kit::base::text::editor_host::CodeBlock>,
+    pub(super) preview: Option<(String, usize)>,
+}
+
+impl CodeCard {
+    pub(super) fn parse(source: &str) -> Self {
+        use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
+        let block = parse_markdown(source, Arc::default()).ok().and_then(|nodes| {
+            nodes.into_iter().find_map(|node| match node {
+                BlockNode::CodeBlock(block) => Some(block),
+                _ => None,
+            })
+        });
+        let preview = block
+            .as_ref()
+            .and_then(|block| code_preview(&block.code(), block.lang().as_deref()));
+        Self { block, preview }
+    }
+}
+
+/// Give the heap freed by a dropped conversation back to the system (as
+/// the bridge does, `claude-direct/src/follow.rs`).
+fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's own call, no arguments to get wrong.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
 }
 
 /// Whether `text` may hold a Mermaid block: most messages don't, and they
@@ -239,6 +301,7 @@ impl SessionView {
         if let Some(dirty) = dirty {
             if dirty.reset {
                 self.segment_plans.get_mut().clear();
+                self.code_cards.get_mut().clear();
                 self.markdown.clear();
                 self.expanded_code.clear();
                 self.list.forget_items();
@@ -250,9 +313,19 @@ impl SessionView {
                 self.live.rail_hover = None;
                 // Keyed by item index: a rebuilt transcript has other items.
                 self.live.skills.clear();
+                // perf3 52: another conversation's diagrams and decoded
+                // images go with it. A new `Arc`, not `clear()`: drawings in
+                // flight finish into the old one, which drops with them.
+                self.diagrams = Default::default();
+                self.bubble_images = Default::default();
+                // glibc keeps the freed heap otherwise (+83 MB after opening
+                // a 50 000-record conversation and going back to a small one).
+                // Off the UI thread: trimming a big heap takes milliseconds.
+                cx.background_executor().spawn(async { trim_heap() }).detach();
             }
             let from = dirty.from.min(self.transcript.items.len());
             self.segment_plans.get_mut().retain(|&(ix, _), _| ix < from);
+            self.code_cards.get_mut().retain(|&(ix, _, _), _| ix < from);
             self.sync_markdown(from, cx);
             self.track_live(from);
             self.list.prepare(&self.transcript.items, from);
@@ -409,6 +482,22 @@ impl SessionView {
         cx.notify();
     }
 
+    /// The parsed code card of the segment `key` holding `source`, parsed
+    /// again only when the segment changed (perf3 68: it was parsed on every
+    /// render, every code segment of the answer).
+    fn code_card(&self, key: (usize, usize, usize), source: &str) -> std::rc::Rc<CodeCard> {
+        let source_key = SourceKey::of(source);
+        let mut cards = self.code_cards.borrow_mut();
+        match cards.get(&key) {
+            Some((at, card)) if *at == source_key => card.clone(),
+            _ => {
+                let card = std::rc::Rc::new(CodeCard::parse(source));
+                cards.insert(key, (source_key, card.clone()));
+                card
+            }
+        }
+    }
+
     /// A Markdown block of the conversation: its drawn Mermaid diagrams as
     /// images, code spans naming a file as paths ([`paths`]), and under it
     /// the renderer's banner while diagrams can't be drawn (`id` names its
@@ -422,26 +511,28 @@ impl SessionView {
         cx: &Context<Self>,
     ) -> Div {
         let diagrams = self.diagrams.clone();
-        let blocks = if has_mermaid(text) {
+        let mermaid = has_mermaid(text);
+        let blocks = if mermaid {
             gentle_core::markdown::mermaid_blocks(text).len()
         } else {
             0
         };
         // Mermaid's displayed text can differ from its source. Keep the whole
         // native view in that case rather than applying source offsets to it.
-        let plan = if has_mermaid(text) {
+        let plan = if mermaid {
             gentle_core::markdown::MarkdownPlan::Native
         } else {
+            let source = SourceKey::of(text);
             let mut plans = self.segment_plans.borrow_mut();
             let entry = plans.entry(segment_key).or_insert_with(|| {
                 #[cfg(test)]
                 SEGMENT_PLANS.with(|count| count.set(count.get() + 1));
-                (text.to_owned(), gentle_core::markdown::segment_source(text))
+                (source, gentle_core::markdown::segment_source(text))
             });
-            if entry.0 != text {
+            if entry.0 != source {
                 #[cfg(test)]
                 SEGMENT_PLANS.with(|count| count.set(count.get() + 1));
-                *entry = (text.to_owned(), gentle_core::markdown::segment_source(text));
+                *entry = (source, gentle_core::markdown::segment_source(text));
             }
             entry.1.clone()
         };
@@ -455,23 +546,12 @@ impl SessionView {
                 for segment in segments {
                     let code = segment.kind == gentle_core::markdown::SegmentKind::Code;
                     let key = (segment_key.0, segment_key.1, segment.range.start);
-                    let block = if code {
-                        use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
-                        parse_markdown(&text[segment.range.clone()], Arc::default())
-                            .ok()
-                            .and_then(|nodes| {
-                                nodes.into_iter().find_map(|node| match node {
-                                    BlockNode::CodeBlock(block) => Some(block),
-                                    _ => None,
-                                })
-                            })
-                    } else {
-                        None
-                    };
+                    let card = code.then(|| self.code_card(key, &text[segment.range.clone()]));
+                    let (block, preview) = card
+                        .as_deref()
+                        .map(|card| (card.block.clone(), card.preview.clone()))
+                        .unwrap_or_default();
                     let open = self.expanded_code.contains(&key);
-                    let preview = block
-                        .as_ref()
-                        .and_then(|block| code_preview(&block.code(), block.lang().as_deref()));
                     let source = if !open {
                         preview.as_ref().map(|(source, _)| source.clone())
                     } else {
@@ -764,7 +844,8 @@ impl SessionView {
         self.live.stamp = None;
         self.live.ticker = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(TICK).await;
+                // perf3 48: on the shared frame grid, with the indicators.
+                cx.background_executor().timer(grid_wait(TICK)).await;
                 crate::shared::diagnostics::tick();
                 match this.update(cx, |this, cx| this.tick(cx)) {
                     Ok(true) => {}
@@ -1318,7 +1399,13 @@ impl SessionView {
                         Block::Text(_) if !shows_text => {}
                         Block::Text(text) => {
                             if let Some((state, ..)) = self.markdown.get(&(ix, block_ix)) {
-                                let media = file_thumbs::media_in(text, &self.cwd, false);
+                                // perf3 72: the live block changes every delta
+                                // (a scan each); its chips show once it ends.
+                                let media = if *streaming {
+                                    Vec::new()
+                                } else {
+                                    file_thumbs::media_in(text, &self.cwd, false)
+                                };
                                 let chips = (!media.is_empty()).then(|| {
                                     file_thumbs::row(
                                         &format!("answer-media-{ix}-{block_ix}"),
@@ -2953,7 +3040,12 @@ impl Render for SessionView {
             // them): it steps aside while one is expanded.
             .when_some(
                 (!surface_open)
-                    .then(|| self.render_todo_island(rem_size, cx))
+                    .then(|| {
+                        if self.todo_moving() {
+                            ui::request_animation_frame(window);
+                        }
+                        self.render_todo_island(rem_size, cx)
+                    })
                     .flatten(),
                 |this, island| this.child(island),
             )

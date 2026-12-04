@@ -43,6 +43,8 @@ const END: &str = "ctrl+e";
 /// zanagsu: the longest piece of a line typed in one paste: Claude Code folds
 /// a paste of more than ~800 characters into a `[Pasted text #N]`.
 const PASTE_PIECE: usize = 600;
+/// zanagsu #55: `zterm keys`' own pause between keys (its `--delay`).
+const KEY_DELAY: u64 = 30;
 
 pub struct ZtermHost {
     bin: String,
@@ -62,6 +64,9 @@ pub struct ZtermHost {
 struct CtlConn {
     stream: std::os::unix::net::UnixStream,
     next: u64,
+    /// Whether the last request left this process whole: past that, the
+    /// server may have acted on it even if its answer never came.
+    wrote: bool,
 }
 
 const CTL: u8 = 12;
@@ -74,42 +79,177 @@ impl CtlConn {
         let stream = std::os::unix::net::UnixStream::connect(path)?;
         stream.set_read_timeout(Some(CTL_TIMEOUT))?;
         stream.set_write_timeout(Some(CTL_TIMEOUT))?;
-        Ok(Self { stream, next: 1 })
+        Ok(Self { stream, next: 1, wrote: false })
     }
 
     /// One request and its reply: `Ok(Err(said))` is the server's own no.
     fn request(&mut self, req: &serde_json::Value) -> std::io::Result<std::result::Result<serde_json::Value, String>> {
-        use std::io::{Read, Write};
+        use std::io::Write;
         let id = self.next;
         self.next += 1;
-        let data = req.to_string();
-        let mut frame = Vec::with_capacity(13 + data.len());
-        frame.extend_from_slice(&((9 + data.len()) as u32).to_le_bytes());
-        frame.push(CTL);
-        frame.extend_from_slice(&id.to_le_bytes());
-        frame.extend_from_slice(data.as_bytes());
-        self.stream.write_all(&frame)?;
+        self.wrote = false;
+        self.stream.write_all(&ctl_frame(id, &req.to_string()))?;
+        self.wrote = true;
         loop {
-            let mut len = [0u8; 4];
-            self.stream.read_exact(&mut len)?;
-            let len = u32::from_le_bytes(len) as usize;
-            if !(9..=(64 << 20)).contains(&len) {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "zterm frame of impossible length"));
-            }
-            let mut body = vec![0u8; len];
-            self.stream.read_exact(&mut body)?;
-            let got = u64::from_le_bytes(body[1..9].try_into().unwrap_or_default());
-            if body[0] != CTL_REPLY || got != id {
+            let (kind, got, data) = read_frame(&mut self.stream)?;
+            if kind != CTL_REPLY || got != id {
                 continue;
             }
-            let reply: serde_json::Value = serde_json::from_slice(&body[9..])
+            let reply: serde_json::Value = serde_json::from_slice(&data)
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
             if reply["ok"].as_bool() == Some(true) {
                 return Ok(Ok(reply));
             }
-            return Ok(Err(reply["error"].as_str().unwrap_or("zterm said no").to_string()));
+            // zanagsu #55: said as `zterm` says it on stderr (`{"error",
+            // "code"}`): a caller tells an ask's refusal by its `"code":"ask"`.
+            let error = reply["error"].as_str().unwrap_or("zterm said no");
+            return Ok(Err(serde_json::json!({ "error": error, "code": reply["code"].as_str().unwrap_or("server") }).to_string()));
         }
     }
+}
+
+/// A `CTL` frame carrying `data` under `id`.
+fn ctl_frame(id: u64, data: &str) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(13 + data.len());
+    frame.extend_from_slice(&((9 + data.len()) as u32).to_le_bytes());
+    frame.push(CTL);
+    frame.extend_from_slice(&id.to_le_bytes());
+    frame.extend_from_slice(data.as_bytes());
+    frame
+}
+
+/// One frame off the connection: its kind, its id and its data.
+fn read_frame(reader: &mut impl std::io::Read) -> std::io::Result<(u8, u64, Vec<u8>)> {
+    let mut len = [0u8; 4];
+    reader.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if !(9..=(64 << 20)).contains(&len) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "zterm frame of impossible length"));
+    }
+    let mut body = vec![0u8; len];
+    reader.read_exact(&mut body)?;
+    let id = u64::from_le_bytes(body[1..9].try_into().unwrap_or_default());
+    let kind = body[0];
+    body.drain(..9);
+    Ok((kind, id, body))
+}
+
+/// zanagsu #4: what a frame of an events subscription is.
+#[derive(Debug, PartialEq)]
+enum EventFrame {
+    /// An event: the JSON line `zterm events` would have printed.
+    Event(String),
+    /// The server refused the subscription (`ok: false`).
+    Refused,
+    /// Not this subscription's (another kind or id).
+    Other,
+}
+
+/// The id an events subscription goes under (as `zterm events` sends it).
+const EVENTS_ID: u64 = 1;
+/// How many times a cut subscription is opened again, 200 ms apart (2 s:
+/// an in-place upgrade is back well within it).
+const RETRIES: u32 = 10;
+
+fn event_frame(kind: u8, id: u64, data: &[u8]) -> EventFrame {
+    if kind != CTL_REPLY || id != EVENTS_ID {
+        return EventFrame::Other;
+    }
+    let value: serde_json::Value = serde_json::from_slice(data).unwrap_or(serde_json::Value::Null);
+    if value["ok"].as_bool() == Some(false) {
+        return EventFrame::Refused;
+    }
+    EventFrame::Event(value.to_string())
+}
+
+/// zanagsu #4: a connection subscribed with `{"cmd":"events"}`, with no read
+/// timeout (it waits for the next event as long as it takes).
+fn subscribe(path: &std::path::Path, req: &str) -> std::io::Result<std::io::BufReader<std::os::unix::net::UnixStream>> {
+    use std::io::Write;
+    let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+    stream.set_write_timeout(Some(CTL_TIMEOUT))?;
+    stream.write_all(&ctl_frame(EVENTS_ID, req))?;
+    Ok(std::io::BufReader::new(stream))
+}
+
+/// zanagsu #4: `zterm events` without its process (~0.5 MB of Pss per
+/// bridge and one for the rail): the events come over a second connection
+/// to the server. A cut connection (the server upgraded in place: `exec`
+/// cuts them all) is opened once more; when that fails, or the server
+/// refuses the subscription, the `zterm events` process takes over.
+struct SocketEvents {
+    socket: PathBuf,
+    req: String,
+    reader: Option<std::io::BufReader<std::os::unix::net::UnixStream>>,
+    /// How many times a cut connection is tried again, 200 ms apart.
+    tries: u32,
+    /// The process to fall back on.
+    argv: Vec<String>,
+    fallback: Option<EventStream>,
+}
+
+impl SocketEvents {
+    fn next_line(&mut self) -> Option<std::io::Result<String>> {
+        loop {
+            if let Some(fallback) = &mut self.fallback {
+                return fallback.next_line();
+            }
+            let Some(reader) = &mut self.reader else {
+                if let Some(reader) = self.reconnect() {
+                    self.reader = Some(reader);
+                    // What `zterm events` prints then (no pane: not an
+                    // event); the server sends its picture of now again.
+                    return Some(Ok("{\"ev\":\"reconnect\"}".to_string()));
+                }
+                match spawn_events(&self.argv) {
+                    Ok(fallback) => self.fallback = Some(fallback),
+                    Err(error) => return Some(Err(std::io::Error::other(error.to_string()))),
+                }
+                continue;
+            };
+            match read_frame(reader) {
+                Ok((kind, id, data)) => match event_frame(kind, id, &data) {
+                    EventFrame::Event(line) => {
+                        self.tries = RETRIES;
+                        return Some(Ok(line));
+                    }
+                    EventFrame::Other => {}
+                    EventFrame::Refused => {
+                        self.reader = None;
+                        self.tries = 0;
+                    }
+                },
+                Err(_) => self.reader = None,
+            }
+        }
+    }
+
+    fn reconnect(&mut self) -> Option<std::io::BufReader<std::os::unix::net::UnixStream>> {
+        while self.tries > 0 {
+            self.tries -= 1;
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if let Ok(reader) = subscribe(&self.socket, &self.req) {
+                return Some(reader);
+            }
+        }
+        None
+    }
+}
+
+/// `zterm events` as a process, its stdout read line by line.
+fn spawn_events(argv: &[String]) -> Result<EventStream> {
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| anyhow!("cannot run {}: {error}", argv[0]))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("{} gave no events", argv[0]))?;
+    Ok(EventStream::from_parts(child, stdout))
 }
 
 impl ZtermHost {
@@ -223,7 +363,21 @@ impl ZtermHost {
             }
             match conn.as_mut()?.request(req) {
                 Ok(answer) => return Some(answer),
-                Err(_) => *conn = None,
+                Err(_) => {
+                    let wrote = conn.as_ref().is_some_and(|conn| conn.wrote);
+                    *conn = None;
+                    // A `send` or `keys` that left and got no answer may have
+                    // reached the pane: sent again (here or by the command)
+                    // it would type twice. Said as `zterm` says it, which
+                    // does not retry these two either.
+                    if wrote && matches!(req["cmd"].as_str(), Some("send" | "keys")) {
+                        let said = serde_json::json!({
+                            "error": "the zterm server went away mid-request (the text may or may not have arrived)",
+                            "code": "upgrade",
+                        });
+                        return Some(Err(said.to_string()));
+                    }
+                }
             }
         }
         None
@@ -237,6 +391,40 @@ impl ZtermHost {
         let reply = self.ctl(&serde_json::json!({ "cmd": "ls" }))?.ok()?;
         let panes = reply["panes"].as_array()?;
         Some(panes.iter().map(|pane| pane.to_string()).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// zanagsu #55: an order (`send`, `keys`, a rename, `focus`) over the
+    /// kept ctl connection: a write and its reply instead of a `zterm`
+    /// process (~45 ms from the desktop's rename to zterm). `None` when the
+    /// server cannot be reached that way; the caller runs `zterm` then.
+    fn ctl_order(&self, req: serde_json::Value) -> Option<Result<serde_json::Value>> {
+        Some(self.ctl(&req)?.map_err(|said| anyhow!("{said}")))
+    }
+
+    /// zanagsu #55: `zterm keys PANE [--delay MS] KEYS…` over the ctl
+    /// connection as the command sends it: all in one write with no pause,
+    /// else one key per request `delay` apart (30 ms is the command's own).
+    fn press(&self, pane: u64, keys: &[&str], delay: u64) -> Result<()> {
+        let batches: Vec<&[&str]> = if delay == 0 { vec![keys] } else { keys.chunks(1).collect() };
+        for (ix, batch) in batches.iter().enumerate() {
+            if ix > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            let req = serde_json::json!({ "cmd": "keys", "pane": pane, "keys": batch, "mark": ix == 0 });
+            match self.ctl_order(req) {
+                Some(answer) => answer?,
+                // No socket on the first key: the command does them all. Past
+                // it (the server went mid-way), the rest go the same way.
+                None => {
+                    let number = pane.to_string();
+                    let delay = delay.to_string();
+                    let mut args = vec!["keys", number.as_str(), "--delay", delay.as_str()];
+                    args.extend(keys[ix..].iter().copied());
+                    return self.output(&args).map(|_| ());
+                }
+            };
+        }
+        Ok(())
     }
 
     /// The session's socket, where `zterm` itself looks: `--session` when it
@@ -275,13 +463,12 @@ impl ZtermHost {
         if !box_now.as_deref().is_some_and(|now| box_holds(now, draft)) {
             return Err(anyhow!("zterm pane {pane} no longer shows the box it was asked to edit; nothing was typed"));
         }
-        let number = pane.to_string();
-        let mut args = vec!["keys", number.as_str(), "--delay", "0"];
+        let mut keys = Vec::new();
         for _ in 1..draft.split('\n').count() {
-            args.extend([END, "right"]);
+            keys.extend([END, "right"]);
         }
-        args.push(END);
-        self.output(&args).map(|_| ())
+        keys.push(END);
+        self.press(pane, &keys, 0)
     }
 
     /// zanagsu: `text` typed into the box, never submitted: each line pasted
@@ -289,10 +476,9 @@ impl ZtermHost {
     /// lines or ~800 characters into a `[Pasted text #N]`), with its own key
     /// for a new line between them.
     fn type_text(&self, pane: u64, text: &str) -> Result<()> {
-        let number = pane.to_string();
         for (ix, line) in text.split('\n').enumerate() {
             if ix > 0 {
-                self.output(&["keys", number.as_str(), "shift+enter"])?;
+                self.press(pane, &["shift+enter"], KEY_DELAY)?;
             }
             let chars: Vec<char> = line.chars().collect();
             for piece in chars.chunks(PASTE_PIECE) {
@@ -407,18 +593,25 @@ impl PaneHost for ZtermHost {
             args.push(&listed);
         }
         let argv = self.argv(&args);
-        let mut child = Command::new(&argv[0])
-            .args(&argv[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| anyhow!("cannot run {}: {error}", argv[0]))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| anyhow!("{} gave no events", argv[0]))?;
-        Ok(EventStream::from_parts(child, stdout))
+        // zanagsu #4: over the session's socket when it is there; the
+        // process when it is not (no server where this process looks, a
+        // test's fake zterm that only speaks the CLI).
+        let req = serde_json::json!({ "cmd": "events", "panes": panes, "agents": false, "text": false }).to_string();
+        let socket = self.socket();
+        match subscribe(&socket, &req) {
+            Ok(reader) => {
+                let mut events = SocketEvents {
+                    socket,
+                    req,
+                    reader: Some(reader),
+                    tries: RETRIES,
+                    argv,
+                    fallback: None,
+                };
+                Ok(EventStream::from_lines(move || events.next_line()))
+            }
+            Err(_) => spawn_events(&argv),
+        }
     }
 
     fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()> {
@@ -426,6 +619,7 @@ impl PaneHost for ZtermHost {
     }
 
     fn send_noted(&self, pane: u64, text: &str, submit: bool) -> Result<Option<&'static str>> {
+        let number = pane;
         let pane = pane.to_string();
         let mut args = vec!["send", pane.as_str()];
         if submit {
@@ -435,6 +629,18 @@ impl PaneHost for ZtermHost {
         // would take as text): a draft's tail that is `--submit` pressed
         // Enter on a half-typed box, and any other `--word` failed the push
         // for good ("opción desconocida").
+        let req = serde_json::json!({
+            "cmd": "send",
+            "pane": number,
+            "text": text,
+            "submit": submit,
+            "force": false,
+            "wait": false,
+            "timeout": 300.0,
+        });
+        if let Some(reply) = self.ctl_order(req) {
+            return reply.map(|reply| send_note(&reply.to_string()));
+        }
         let mut argv = self.argv(&args);
         argv.push("--".to_string());
         argv.push(text.to_string());
@@ -442,10 +648,7 @@ impl PaneHost for ZtermHost {
     }
 
     fn keys(&self, pane: u64, keys: &[&str]) -> Result<()> {
-        let pane = pane.to_string();
-        let mut args = vec!["keys", pane.as_str()];
-        args.extend(keys.iter().copied());
-        self.output(&args).map(|_| ())
+        self.press(pane, keys, KEY_DELAY)
     }
 
     fn answer(&self, pane: u64, choice: Option<&str>, text: Option<&str>) -> Result<()> {
@@ -498,9 +701,7 @@ impl PaneHost for ZtermHost {
             if self.screen_draft(pane)?.as_deref() == Some("") {
                 break;
             }
-            let mut args = vec!["keys", number.as_str()];
-            args.extend(std::iter::repeat_n("ctrl+u", CLEAR_PRESSES));
-            self.output(&args)?;
+            self.press(pane, &["ctrl+u"; CLEAR_PRESSES], KEY_DELAY)?;
             if self.screen_draft(pane)?.as_deref() == Some("") {
                 break;
             }
@@ -535,10 +736,8 @@ impl PaneHost for ZtermHost {
         if presses <= EDIT_BACKSPACE_MAX && !gone.contains('[') {
             self.to_end(pane, from)?;
             if presses > 0 {
-                let number = pane.to_string();
-                let mut args = vec!["keys", number.as_str(), "--delay", "0"];
-                args.extend(std::iter::repeat_n("backspace", presses));
-                self.output(&args)?;
+                let keys = vec!["backspace"; presses];
+                self.press(pane, &keys, 0)?;
             }
             if tail.is_empty() {
                 return Ok(());
@@ -586,16 +785,28 @@ impl PaneHost for ZtermHost {
 
     fn rename_space(&self, space: u64, name: &str) -> Result<()> {
         let space = space.to_string();
+        // zanagsu #55: the space as the command sends it (its number as text).
+        let req = serde_json::json!({ "cmd": "rename_space", "space": space, "name": name.trim() });
+        if let Some(reply) = self.ctl_order(req) {
+            return reply.map(|_| ());
+        }
         // zanagsu: `--` after the session, so a name like `--x` is a name.
         self.output_text(&["space", "rename", space.as_str()], name.trim()).map(|_| ())
     }
 
     fn rename_tab(&self, pane: u64, name: &str) -> Result<()> {
+        let req = serde_json::json!({ "cmd": "rename_tab", "pane": pane, "name": name.trim() });
+        if let Some(reply) = self.ctl_order(req) {
+            return reply.map(|_| ());
+        }
         let pane = pane.to_string();
         self.output_text(&["tab", "rename", pane.as_str()], name.trim()).map(|_| ())
     }
 
     fn focus(&self, pane: u64) -> Result<()> {
+        if let Some(reply) = self.ctl_order(serde_json::json!({ "cmd": "focus", "pane": pane })) {
+            return reply.map(|_| ());
+        }
         let pane = pane.to_string();
         run_timeout(self.argv(&["focus", pane.as_str()])).map(|_| ())
     }
@@ -998,6 +1209,59 @@ mod tests {
         assert_eq!(super::foreground_pids(new), Some(vec![(1, 40), (3, 77)]));
         // An older zterm: no `fg_pid` anywhere, `/proc` is swept.
         assert_eq!(super::foreground_pids("{\"pane\":1}\n{\"pane\":2}"), None);
+    }
+
+    fn frame(kind: u8, id: u64, data: &str) -> Vec<u8> {
+        let mut bytes = ctl_frame(id, data);
+        bytes[4] = kind;
+        bytes
+    }
+
+    #[test]
+    fn an_events_subscription_reads_its_own_frames() {
+        let mut bytes = frame(CTL_REPLY, 1, r#"{"ev":"open","pane":3,"initial":true}"#);
+        bytes.extend(frame(7, 1, "{}"));
+        bytes.extend(frame(CTL_REPLY, 2, r#"{"ok":true}"#));
+        bytes.extend(frame(CTL_REPLY, 1, r#"{"ok":false,"error":"no"}"#));
+        let mut reader = std::io::Cursor::new(bytes);
+        let mut next = || {
+            let (kind, id, data) = read_frame(&mut reader).unwrap();
+            event_frame(kind, id, &data)
+        };
+        let EventFrame::Event(line) = next() else { panic!("an event") };
+        assert_eq!(crate::parse_event(&line).map(|event| (event.ev, event.pane)), Some(("open".to_string(), 3)));
+        assert_eq!(next(), EventFrame::Other);
+        assert_eq!(next(), EventFrame::Other);
+        assert_eq!(next(), EventFrame::Refused);
+        assert!(read_frame(&mut reader).is_err());
+        // A length no frame has is an error, not a 4 GB read.
+        assert!(read_frame(&mut std::io::Cursor::new(vec![3, 0, 0, 0, 1, 2, 3])).is_err());
+    }
+
+    #[test]
+    fn a_cut_subscription_falls_back_on_the_process() {
+        use std::io::Write;
+        let (mut server, client) = std::os::unix::net::UnixStream::pair().unwrap();
+        server.write_all(&frame(CTL_REPLY, 1, r#"{"ev":"state","pane":4,"state":"working"}"#)).unwrap();
+        let fake = std::env::temp_dir().join(format!("pane-host-events-{}.sh", std::process::id()));
+        std::fs::write(&fake, "#!/bin/sh\necho '{\"ev\":\"close\",\"pane\":4}'\n").unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut events = SocketEvents {
+            socket: PathBuf::from("/nonexistent/zterm.sock"),
+            req: String::new(),
+            reader: Some(std::io::BufReader::new(client)),
+            tries: 0,
+            argv: vec![fake.display().to_string()],
+            fallback: None,
+        };
+        let mut stream = EventStream::from_lines(move || events.next_line());
+        let event = stream.next_event().unwrap().unwrap();
+        assert_eq!((event.ev.as_str(), event.pane), ("state", 4));
+        drop(server);
+        let event = stream.next_event().unwrap().unwrap();
+        assert_eq!((event.ev.as_str(), event.pane), ("close", 4));
+        assert!(stream.next_event().is_none());
+        std::fs::remove_file(&fake).unwrap();
     }
 
     #[test]

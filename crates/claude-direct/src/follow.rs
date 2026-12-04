@@ -56,6 +56,16 @@ const POLL_BUSY: Duration = Duration::from_millis(40);
 /// once, so a quiet bridge only looks for what no event says. At `POLL`
 /// (250 ms) each quiet bridge woke 4 times a second for nothing.
 const POLL_QUIET: Duration = Duration::from_millis(1000);
+/// zanagsu #53: with the pane quiet the subagents' folder is listed every
+/// this many rounds of `POLL_QUIET` (unless the last look found them moving),
+/// not on every one: a quiet bridge's `read_dir` and a `stat` per subagent
+/// file each second were for nothing. A wake (event or command) looks at once.
+const QUIET_LOOK: u32 = 3;
+/// zanagsu #53: how long the settings' model is taken as read before its
+/// file is `stat`ed again (it was on every round, 25 a second while busy).
+const SETTINGS_LOOK: Duration = Duration::from_secs(3);
+/// zanagsu: the levels Claude Code's `/effort` takes.
+const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// zanagsu: how long the screen shows no live item before the live block
 /// goes (see `Follow::live_gone`).
 const LIVE_GONE_AFTER: Duration = Duration::from_millis(1000);
@@ -148,6 +158,14 @@ pub struct Follow {
     /// transcript yet, with when it was asked: Claude Code may show its
     /// `Switch model?` dialog, which the tick answers.
     pending_model: Option<(String, Instant)>,
+    /// zanagsu: a model picked while the pane waited on an ask (the host
+    /// refuses to type into one, `"code":"ask"`): typed once the pane leaves
+    /// it, instead of failing or declining the ask.
+    deferred_model: Option<String>,
+    /// zanagsu: the effort the pane's last assistant record carried
+    /// (`"effort": "high"`), and the level last told to the app.
+    effort: Option<String>,
+    reported_effort: Option<String>,
     /// zanagsu: an abort in course: when the last Esc went and how many went.
     /// The turn ends on the transcript's `[Request interrupted` record, not
     /// on the Esc itself (the pane's state stays `working` a while).
@@ -202,6 +220,11 @@ pub struct Follow {
     /// Where the session's subagent transcripts live, and the reading of each
     /// of their files.
     subagents: Option<PathBuf>,
+    /// zanagsu #53: rounds of the loop since the last wake (an event, a
+    /// command or a busy pane), and whether the subagents' last look found
+    /// any of them moving (see `QUIET_LOOK`).
+    quiet_rounds: u32,
+    subagents_moved: bool,
     subagent_tails: HashMap<PathBuf, Tail>,
     /// The subagents whose metadata said they were finished, by the id Claude
     /// Code files them under; a running one is read again on every poll, so
@@ -242,6 +265,9 @@ impl Follow {
             messages: Vec::new(),
             busy: false,
             pending_model: None,
+            deferred_model: None,
+            effort: None,
+            reported_effort: None,
             stopping: None,
             turn_took: None,
             turn_seen: false,
@@ -267,6 +293,8 @@ impl Follow {
             subagent_tails: HashMap::new(),
             known_subagents: HashSet::new(),
             history: None,
+            quiet_rounds: 0,
+            subagents_moved: false,
             sender: mpsc::channel().0,
         }
     }
@@ -287,7 +315,12 @@ impl Follow {
         let mut out = stdout.lock();
         self.seed_from_list(&mut out)?;
         loop {
-            match receiver.recv_timeout(self.poll()) {
+            let got = receiver.recv_timeout(self.poll());
+            self.quiet_rounds = match got {
+                Err(mpsc::RecvTimeoutError::Timeout) if self.poll() == POLL_QUIET => self.quiet_rounds.wrapping_add(1),
+                _ => 0,
+            };
+            match got {
                 Ok(Incoming::Command(command)) => self.command(&command, &mut out)?,
                 Ok(Incoming::State(event)) => {
                     if self.pane_left(&event) {
@@ -579,7 +612,7 @@ impl Follow {
                 out,
                 id,
                 "get_available_thinking_levels",
-                json!({"levels": models::THINKING_LEVELS}),
+                json!({"levels": EFFORT_LEVELS}),
                 true,
             ),
             // zanagsu: the tokens the transcript itself reported, against the
@@ -629,14 +662,9 @@ impl Follow {
             // `/model`, and the tab keeps showing the model the transcript
             // says until it says another.
             "set_model" => self.set_model(command, id, out),
-            // Its effort is not in the transcript either: the tab offers no
-            // thinking level (the model object says `reasoning: false`).
-            "set_thinking_level" => self.fail_error(
-                out,
-                id,
-                "set_thinking_level",
-                "This tab follows a zterm pane: set Claude Code's effort in the terminal.",
-            ),
+            // zanagsu: its effort is typed there as `/effort <level>`; the
+            // tab shows the level the next record (or the settings) says.
+            "set_thinking_level" => self.set_effort(command, id, out),
             "set_session_name" | "clear_queue" => self.respond(
                 out,
                 id,
@@ -689,17 +717,71 @@ impl Follow {
                 ),
             );
         }
-        if let Err(error) = self
-            .host
-            .send(self.pane, &format!("/model {}", entry.id), true)
-        {
-            return self.fail_error(out, id, "set_model", &format!("{error:#}"));
+        match self.type_model(&entry.id) {
+            Ok(()) => self.deferred_model = None,
+            // zanagsu: the pane waits on an ask: the model goes when it
+            // leaves it (`on_event`); the chip moves on its record as always.
+            Err(error) if is_ask_refusal(&error) => self.deferred_model = Some(entry.id.clone()),
+            Err(error) => return self.fail_error(out, id, "set_model", &format!("{error:#}")),
         }
-        // zanagsu: a session with history answers `/model` with its `Switch
-        // model?` dialog (even mid-turn); left open it eats the next Esc. The
-        // tick says yes to it, and the chip moves on the `Set model to` record.
-        self.pending_model = Some((entry.id.clone(), Instant::now()));
         self.respond(out, id, "set_model", self.model_object(), true)
+    }
+
+    /// `/model <id>` typed in the pane. zanagsu: a session with history
+    /// answers it with its `Switch model?` dialog (even mid-turn); left open
+    /// it eats the next Esc. The tick says yes to it, and the chip moves on
+    /// the `Set model to` record.
+    fn type_model(&mut self, model: &str) -> Result<()> {
+        self.host.send(self.pane, &format!("/model {model}"), true)?;
+        self.pending_model = Some((model.to_string(), Instant::now()));
+        Ok(())
+    }
+
+    /// zanagsu: `/effort <level>` typed in the pane.
+    fn set_effort(&mut self, command: &Value, id: Value, out: &mut impl Write) -> Result<()> {
+        let level = command["level"].as_str().unwrap_or_default();
+        if !EFFORT_LEVELS.contains(&level) {
+            return self.fail_error(
+                out,
+                id,
+                "set_thinking_level",
+                &format!("Claude Code has no effort level {level:?}"),
+            );
+        }
+        if let Err(error) = self.host.send(self.pane, &format!("/effort {level}"), true) {
+            return self.fail_error(out, id, "set_thinking_level", &format!("{error:#}"));
+        }
+        self.effort = Some(level.to_string());
+        self.respond(out, id, "set_thinking_level", Value::Null, true)
+    }
+
+    /// zanagsu: the pane's effort: its last assistant record's, else the one
+    /// Claude Code's settings keep (`effortLevel`), else its default.
+    fn thinking_level(&self) -> String {
+        self.effort
+            .clone()
+            .or_else(settings_effort)
+            .unwrap_or_else(|| "high".to_string())
+    }
+
+    /// zanagsu: an assistant record's `effort`, and the app told when the
+    /// level it shows moved (`thinking_level_changed`).
+    fn note_effort(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        if record["type"] == "assistant"
+            && let Some(effort) = record["effort"].as_str()
+        {
+            self.effort = Some(effort.to_string());
+        }
+        self.report_effort(out)
+    }
+
+    fn report_effort(&mut self, out: &mut impl Write) -> Result<()> {
+        let level = self.thinking_level();
+        if self.reported_effort.as_deref() == Some(level.as_str()) {
+            return Ok(());
+        }
+        self.reported_effort = Some(level.clone());
+        self.write(out, &json!({"type": "thinking_level_changed", "level": level}))
     }
 
     /// The pane's model as the app's picker knows it. `reasoning: false`:
@@ -708,7 +790,7 @@ impl Follow {
     /// this tab reports the model's (`[1m]` or a use above it: 1M).
     fn model_object(&self) -> Value {
         let mut object = models::model_object(&self.model);
-        object["reasoning"] = json!(false);
+        object["reasoning"] = json!(true);
         object["contextWindow"] = json!(self.context_window());
         object
     }
@@ -973,6 +1055,8 @@ impl Follow {
     /// switch dialog to confirm, and an abort whose interrupt record has not
     /// come.
     fn tick(&mut self, out: &mut impl Write) -> Result<()> {
+        // zanagsu: an `effortLevel` changed in the settings moves the chip.
+        self.report_effort(out)?;
         // zanagsu: the record replaced the live block, or it is late: the
         // turn the pane ended ends here.
         if let Some(since) = self.closing
@@ -1056,6 +1140,14 @@ impl Follow {
         // zanagsu: the pane left its ask without the app answering it (it was
         // answered in the terminal): the app's dialog goes too.
         if matches!(event.state(), Some("working" | "done" | "idle")) {
+            // zanagsu: the model picked during the ask goes now; refused
+            // again (another ask came first), it waits for the next one.
+            if let Some(model) = self.deferred_model.clone() {
+                match self.type_model(&model) {
+                    Err(error) if is_ask_refusal(&error) => {}
+                    _ => self.deferred_model = None,
+                }
+            }
             withdraw_ask(&mut self.ask, out)?;
             self.last_ask = None;
             self.question = None;
@@ -1223,15 +1315,18 @@ impl Follow {
             self.tail_subagents(out)?;
             for record in &history {
                 self.note_model(record, out)?;
+                self.note_effort(record, out)?;
                 self.observe(record);
             }
             drop(history);
             trim_heap();
             self.publish_lists(out)?;
         }
+        let mut grew = false;
         if let Some(path) = self.transcript.clone() {
             // Unreadable is no growth, as it was: the pane may be rewriting it.
             let records = self.transcript_tail.read(&path).unwrap_or_default();
+            grew = !records.is_empty();
             for record in &records {
                 // zanagsu: the conversation grows with the transcript, so
                 // `get_messages` and the counts are today's and not the
@@ -1246,6 +1341,11 @@ impl Follow {
             if records.iter().any(carries_item) {
                 self.settle();
             }
+        }
+        // zanagsu #53: a quiet pane's subagents every `QUIET_LOOK` rounds; at
+        // once when the session's transcript or a subagent's just moved.
+        if !grew && !self.subagents_moved && self.quiet_rounds % QUIET_LOOK != 0 {
+            return Ok(());
         }
         self.tail_subagents(out)
     }
@@ -1339,6 +1439,7 @@ impl Follow {
     fn record(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
         self.tower.observe(record);
         self.note_model(record, out)?;
+        self.note_effort(record, out)?;
         // zanagsu: Claude Code's own record of an Esc is the turn's end.
         if is_interrupt(record) {
             let events = self.stream.feed(record);
@@ -1562,8 +1663,8 @@ impl Follow {
                 }
                 if let Some(call) = part["id"].as_str() {
                     let name = part["name"].as_str().unwrap_or_default().to_string();
-                    self.calls
-                        .insert(call.to_string(), (name, part["input"].clone()));
+                    let input = kept_input(&name, &part["input"]);
+                    self.calls.insert(call.to_string(), (name, input));
                 }
             }
         }
@@ -1724,6 +1825,7 @@ impl Follow {
             }
         }
         let mut changed = false;
+        let mut grew = false;
         for meta in metas {
             let Some(agent) = agent_id(&meta) else {
                 continue;
@@ -1744,10 +1846,12 @@ impl Follow {
                 .or_default()
                 .read(&file)
                 .unwrap_or_default();
+            grew |= !records.is_empty();
             for record in &records {
                 changed |= self.desktop.observe(&with_agent_id(record));
             }
         }
+        self.subagents_moved = grew || changed;
         if changed {
             return self.publish_lists(out);
         }
@@ -2033,7 +2137,7 @@ impl Follow {
     fn state_object(&self) -> Value {
         json!({
             "model": self.model_object(),
-            "thinkingLevel": "off",
+            "thinkingLevel": self.thinking_level(),
             "isStreaming": self.busy,
             "isCompacting": false,
             "steeringMode": "all",
@@ -2132,30 +2236,50 @@ fn pane_model(record: &Value, current: Option<&str>) -> Option<String> {
 /// zanagsu: whether the model Claude Code's settings name has `[1m]` — the
 /// suffix the transcript never carries (the records name the base id).
 fn settings_model_1m() -> bool {
+    settings_facts().0
+}
+
+/// zanagsu: the `effortLevel` Claude Code's settings keep.
+fn settings_effort() -> Option<String> {
+    settings_facts().1
+}
+
+/// zanagsu: what the settings say of the `[1m]` model and the effort.
+fn settings_facts() -> (bool, Option<String>) {
     // zanagsu #2: asked on every tick (`sync_tower`, each 250 ms, also with
     // the tab hidden): the file is read and parsed again only when its
-    // modification time or size changed.
+    // modification time or size changed. #53: and it is `stat`ed at most
+    // every `SETTINGS_LOOK`.
     type Stamp = Option<(PathBuf, std::time::SystemTime, u64)>;
-    static SEEN: std::sync::Mutex<Option<(Stamp, bool)>> = std::sync::Mutex::new(None);
+    static SEEN: std::sync::Mutex<Option<(Stamp, (bool, Option<String>), Instant)>> = std::sync::Mutex::new(None);
+    let Ok(mut seen) = SEEN.lock() else {
+        return (false, None);
+    };
+    if let Some((_, answer, looked)) = seen.as_ref()
+        && looked.elapsed() < SETTINGS_LOOK
+    {
+        return answer.clone();
+    }
     let stamp: Stamp = settings_path().and_then(|path| {
         let meta = std::fs::metadata(&path).ok()?;
         Some((path, meta.modified().ok()?, meta.len()))
     });
-    let Ok(mut seen) = SEEN.lock() else {
-        return false;
-    };
-    if let Some((was, answer)) = seen.as_ref()
+    if let Some((was, answer, _)) = seen.as_ref()
         && *was == stamp
         && stamp.is_some()
     {
-        return *answer;
+        let answer = answer.clone();
+        *seen = Some((stamp, answer.clone(), Instant::now()));
+        return answer;
     }
-    let answer = settings_file().is_some_and(|settings| {
+    let settings = settings_file().unwrap_or_default();
+    let answer = (
         settings["model"]
             .as_str()
-            .is_some_and(|model| model.ends_with("[1m]"))
-    });
-    *seen = Some((stamp, answer));
+            .is_some_and(|model| model.ends_with("[1m]")),
+        settings["effortLevel"].as_str().map(str::to_string),
+    );
+    *seen = Some((stamp, answer.clone(), Instant::now()));
     answer
 }
 
@@ -2472,6 +2596,24 @@ fn quoted(summary: &str) -> Option<String> {
         .nth(1)
         .filter(|text| !text.is_empty())
         .map(str::to_string)
+}
+
+/// zanagsu #75: the part of a tool call's arguments its result is read
+/// against later (`desktop_records`): a stop's task, a backgrounded command's
+/// description; nothing for the rest. `calls` lives as long as the
+/// transcript, and it kept every call's whole `input` (a `Write`'s file, an
+/// `Edit`'s text).
+fn kept_input(name: &str, input: &Value) -> Value {
+    let keys: &[&str] = match name {
+        "TaskStop" | "KillShell" | "KillBash" => &["task_id", "shell_id"],
+        "Bash" if input["run_in_background"] == true => &["run_in_background", "description", "command"],
+        _ => return Value::Null,
+    };
+    Value::Object(
+        keys.iter()
+            .filter_map(|key| Some((key.to_string(), input.get(*key)?.clone())))
+            .collect(),
+    )
 }
 
 /// The job a backgrounded `Bash` result started: Claude Code answers it with
@@ -3611,8 +3753,13 @@ mod tests {
 
     /// A copy of the fixture in the test's own file, for a test that appends.
     fn copy(name: &str) -> PathBuf {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        // Its own folder per call: three tests copy the same name at once,
+        // and one removing its copy failed another's read (a flaky
+        // `another_transcript_replaces_the_chat`).
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir()
+            .join(format!("claude-direct-copies-{}-{n}", std::process::id()))
             .join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::copy(fixture(), &path).unwrap();
@@ -3939,7 +4086,8 @@ mod tests {
             events_from(&out)
                 .iter()
                 // zanagsu: and the model the history names (note_model).
-                .all(|event| event["method"] == "setWidget" || event["type"] == "model_changed"),
+                .all(|event| event["method"] == "setWidget" || event["type"] == "model_changed"
+                    || event["type"] == "thinking_level_changed"),
             "the seed is history, not events"
         );
         (follow, calls)
@@ -4887,6 +5035,34 @@ mod tests {
         assert!(String::from_utf8_lossy(&out).contains("\"success\":true"));
     }
 
+    /// zanagsu: a model picked in the chat while the pane waited on an ask
+    /// (a question of Claude's) failed with the host's `"code":"ask"` and
+    /// never reached the pane: it goes once the pane leaves the ask.
+    #[test]
+    fn a_model_picked_during_an_ask_goes_when_the_ask_ends() {
+        let host = FakeHost::default();
+        *host.refuse_submits.lock().unwrap() = 1;
+        let (mut follow, calls) = follow(host);
+        let mut out = Vec::new();
+        follow
+            .command(
+                &json!({"id": "1", "type": "set_model", "provider": "anthropic", "modelId": "claude-sonnet-5-5"}),
+                &mut out,
+            )
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out).contains("\"success\":true"), "{}", String::from_utf8_lossy(&out));
+        let typed = |calls: &Arc<Mutex<Vec<String>>>| {
+            calls.lock().unwrap().iter().filter(|call| call.contains("/model")).cloned().collect::<Vec<_>>()
+        };
+        assert!(typed(&calls).is_empty(), "{:?}", calls.lock().unwrap());
+        let working = pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"working"}"#).unwrap();
+        follow.on_event(&working, &mut out).unwrap();
+        assert_eq!(typed(&calls), ["send 7 /model claude-sonnet-5-5 true"]);
+        // Sent once: the next state change types nothing more.
+        follow.on_event(&working, &mut out).unwrap();
+        assert_eq!(typed(&calls).len(), 1);
+    }
+
     #[test]
     fn a_queued_prompt_is_the_apps_count_and_never_a_bubble() {
         let (mut follow, calls) = follow(FakeHost::default());
@@ -5356,6 +5532,19 @@ mod tests {
     }
 
     #[test]
+    fn a_call_keeps_only_the_arguments_its_result_is_read_against() {
+        let write = json!({"file_path": "/x", "content": "a lot"});
+        assert_eq!(super::kept_input("Write", &write), Value::Null);
+        assert_eq!(super::kept_input("Bash", &json!({"command": "ls"})), Value::Null);
+        let bash = json!({"command": "make", "description": "build", "run_in_background": true, "timeout": 9});
+        assert_eq!(
+            super::kept_input("Bash", &bash),
+            json!({"command": "make", "description": "build", "run_in_background": true})
+        );
+        assert_eq!(super::kept_input("TaskStop", &json!({"task_id": "j1"})), json!({"task_id": "j1"}));
+    }
+
+    #[test]
     fn a_followed_session_serves_its_subagents_and_background_jobs() {
         let (mut follow, _, events) = followed_desktop();
         // The subagent's own file and its metadata are beside the transcript.
@@ -5753,6 +5942,39 @@ mod tests {
         assert_eq!(agents, vec!["toolu_agent1:\"done\"".to_string()]);
         assert!(list_events(&out).contains(&"agents_update".to_string()));
     }
+    #[test]
+    fn the_pane_effort_reaches_the_tab_and_its_level_is_typed_as_effort() {
+        let (mut follow, calls) = follow(FakeHost::default());
+        let mut out = Vec::new();
+        // Pane to tab: an assistant record carries Claude Code's effort.
+        follow
+            .record(
+                &json!({"type": "assistant", "effort": "xhigh", "message": {"id": "e1", "role": "assistant", "content": []}}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(follow.state_object()["thinkingLevel"], "xhigh");
+        assert_eq!(follow.model_object()["reasoning"], true);
+        let events = events_from(&out);
+        let changed = of_type(&events, "thinking_level_changed");
+        assert_eq!(changed.last().unwrap()["level"], "xhigh", "{events:?}");
+
+        // Tab to pane: the level is typed as `/effort`.
+        calls.lock().unwrap().clear();
+        let mut out = Vec::new();
+        follow
+            .command(&json!({"id": "2", "type": "set_thinking_level", "level": "low"}), &mut out)
+            .unwrap();
+        assert_eq!(calls.lock().unwrap().clone(), vec!["send 7 /effort low true"]);
+        assert_eq!(follow.state_object()["thinkingLevel"], "low");
+        let mut out = Vec::new();
+        follow
+            .command(&json!({"id": "3", "type": "get_available_thinking_levels"}), &mut out)
+            .unwrap();
+        let answer = events_from(&out);
+        assert_eq!(answer[0]["data"]["levels"], json!(["low", "medium", "high", "xhigh", "max"]));
+    }
+
 }
 
 #[cfg(test)]

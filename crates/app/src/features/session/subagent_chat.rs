@@ -44,7 +44,10 @@ impl SubagentChatView {
         });
         let poll = cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(CHAT_TAB_POLL).await;
+                // perf3 48: on the shared frame grid, with the indicators.
+                cx.background_executor()
+                    .timer(super::view::grid_wait(CHAT_TAB_POLL))
+                    .await;
                 crate::shared::diagnostics::tick();
                 let shown = this
                     .update(cx, |this, cx| {
