@@ -471,13 +471,34 @@ fi
 # running 15 lanes each (both measured a free machine at the start, ran 30
 # lanes and retried 4-6 red ones alone: 250-280 s each).
 mkdir -p "$state/lanes"
-# The e2e of two gates never run at once (fd 7): the builds do, each in its
-# checkout, and then one gate's lanes and retries go after the other's. Side
-# by side, even sharing the slots, each gate had 3-8 steps red (keys lost,
-# 250 ms limits) and retried them: 215-309 s each, against 45 s + 45 s in a row.
-exec 7>"$state/e2e.lock"
-flock -n 7 || { echo "note  another gate is running its e2e: waiting for it (dueño: $(cat "$state/e2e.lock.owner" 2>/dev/null || echo desconocido))"; tw=$(date +%s); flock 7; echo "note  waited $(( $(date +%s) - tw )) s"; }
-lock_own "$state/e2e.lock"
+# The e2e of two gates share two slots on the machine (fd 7, like the lanes
+# below: e2e.lock and e2e-2.lock, the first free one wins). On the real GPU
+# only one: side by side, even sharing the lane slots, each gate had 3-8 steps
+# red (keys lost, 250 ms limits) and retried them: 215-309 s each, against
+# 45 s + 45 s in a row. On software Vulkan/pixman the e2e are not on the
+# desktop's GPU any more, so two gates' lanes can overlap: what one e2e shares
+# with another is already per-e2e (its own headless sway and XDG_RUNTIME_DIR,
+# its own zterm, its own mktemp data dirs); only the CPU, the lane slots (fd 8)
+# and the hot prebuild (its own lock) are shared, and `par` already drops the
+# lanes when the machine is busy.
+e2e_slots=1
+if [ "${GATE_GPU-}" != 1 ] && { [ -n "${VK_ICD_FILENAMES-}" ] || [ "${WLR_RENDERER-}" = pixman ]; }; then e2e_slots=2; fi
+tw=""
+i=1
+while :; do
+    e2e_lock=$state/e2e.lock
+    [ $i -gt 1 ] && e2e_lock=$state/e2e-$i.lock
+    exec 7>"$e2e_lock"
+    flock -n 7 && break
+    if [ -z "$tw" ]; then
+        tw=$(date +%s)
+        echo "note  another gate is running its e2e: waiting for it (dueño: $(cat "$state/e2e.lock.owner" 2>/dev/null || echo desconocido))"
+    fi
+    i=$((i + 1))
+    [ $i -gt "$e2e_slots" ] && { i=1; sleep 0.3; }
+done
+[ -n "$tw" ] && echo "note  waited $(( $(date +%s) - tw )) s"
+lock_own "$e2e_lock"
 for lane in $lanes; do
     (
         # Its own owners list: this subshell removes only the lane lock's .owner.
