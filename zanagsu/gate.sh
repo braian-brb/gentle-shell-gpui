@@ -214,8 +214,10 @@ export BRIDGE_BIN BR
 export GSG_HOT=0
 
 # A red e2e keeps its tmp dir (290-420 MB each, on tmpfs): 75 of them filled
-# /tmp and the hot e2e then failed for lack of space. Drop those over 2 h old.
-find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -mmin +120 \( -name 'gs-hotf.*' -o -name 'gs-draft.*' \
+# /tmp and the hot e2e then failed for lack of space, and tmpfs is RAM (4 GB
+# of them with the machine already swapping made every e2e lose keys). Drop
+# those over 30 min old; a step green in the end drops its own (below).
+find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -mmin +30 \( -name 'gs-hotf.*' -o -name 'gs-e2e*' -o -name 'gs-draft.*' \
     -o -name 'gs-live.*' -o -name 'gs-chat.*' -o -name 'hot-daily-e2e.*' -o -name 'gate.??????' \) \
     -exec rm -rf {} + 2>/dev/null
 run=$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX")
@@ -387,6 +389,12 @@ for st in $order; do
     # rustc's panic hint (a CLI's broken pipe in hot-daily prints one).
     grep -a '^note:' "$run/$st.log" 2>/dev/null | grep -v 'RUST_BACKTRACE' | sed 's/^/               /'
     cols="$cols $st=$r:$s"
+    # The tmp dir a red first run kept, once its retry is green.
+    case $r in ok | retry)
+        for k in $(sed -n 's/^kept: //p' "$run/$st.first.log" "$run/$st.log" 2>/dev/null); do
+            case $k in "${TMPDIR:-/tmp}"/gs-*.* | "${TMPDIR:-/tmp}"/hot-daily-e2e.*) rm -rf "$k" ;; esac
+        done ;;
+    esac
 done
 result=green
 [ -n "$red" ] && result=red
