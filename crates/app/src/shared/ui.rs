@@ -1322,6 +1322,16 @@ fn request_frame_from(
     if cx.reduce_motion() {
         return;
     }
+    // Fluidez 60: anything that moves on screen (spinners, pulses, shimmer,
+    // orbits, the composer's kisses, the backdrop scene, GIFs) redraws on
+    // every vsync while it moves. Timers of 33-120 ms off the display's
+    // clock stepped visibly and unevenly (1 to 4 refreshes between frames);
+    // only slow clocks (a second, a timer's digits) stay on the grid.
+    if delay < VSYNC_BELOW {
+        crate::shared::diagnostics::frame_at(at);
+        window.request_animation_frame();
+        return;
+    }
     let key = (window.current_view(), delay);
     let now = std::time::Instant::now();
     if PENDING.with(|pending| pending.borrow_mut().insert(key, now).is_some()) {
@@ -1356,6 +1366,10 @@ fn request_frame_from(
 /// visibly (vsync asks, like the composer's
 /// kisses and the answers' fade, don't go through it).
 const FRAME_GRID: Duration = Duration::from_millis(33);
+
+/// Frames asked sooner than this are motion and draw on the next vsync
+/// instead of a timer (see [`request_frame_from`]).
+const VSYNC_BELOW: Duration = Duration::from_millis(200);
 
 /// When a frame asked at `asked` for `delay` later draws: the [`FRAME_GRID`]
 /// point nearest `asked + delay`, never at or before `asked`'s own point, so

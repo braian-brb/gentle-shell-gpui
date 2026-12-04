@@ -21,14 +21,14 @@ pub const STRIDE: usize = 10;
 const FRAME_BUDGET: Duration = Duration::from_millis(250);
 /// Memory for the whole JS runtime.
 const MEMORY_LIMIT: usize = 64 << 20;
-/// The fastest a scene is computed while it moves: 24 fps, smooth for
-/// ambient motion at a fifth less work than 30.
-const FASTEST: Duration = Duration::from_millis(42);
+/// The fastest a scene is computed while it moves: one frame per refresh
+/// of a 75 Hz display (fluidez 60: 24 fps stepped visibly).
+const FASTEST: Duration = Duration::from_millis(13);
 /// The slowest a heavy scene drops to: 8 fps.
 const SLOWEST: Duration = Duration::from_millis(125);
 /// The share of one core a scene's script may take; a heavier scene is
 /// computed less often instead of costing more.
-const CPU_SHARE: f64 = 0.08;
+const CPU_SHARE: f64 = 0.5;
 /// Failed frames in a row before the scene is given up.
 const MAX_FAILURES: u32 = 3;
 
