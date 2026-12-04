@@ -138,7 +138,16 @@ pub(super) fn sync_markdown_block(
         Some(tail) => state.push_str(tail, cx),
         None => state.set_text(shown, cx),
     });
-    (*pushed, *was_drawn) = (shown.to_string(), drawn);
+    // perf3 62: append only what grew (it was a fresh copy of the whole
+    // answer per delta); otherwise copy into the buffer already there.
+    match tail {
+        Some(tail) => pushed.push_str(tail),
+        None => {
+            pushed.clear();
+            pushed.push_str(shown);
+        }
+    }
+    *was_drawn = drawn;
 }
 
 /// What `shown` added after `pushed`, when it only grew. A text that did
@@ -168,8 +177,6 @@ pub(super) fn ensure_markdown_block(
     });
 }
 
-/// Whether `text` may hold a Mermaid block: most messages don't, and they
-/// skip [`shown_markdown`]'s copy.
 /// A source text's length and hash: enough to tell whether a cached parse
 /// of it is still good without keeping a copy (perf3 68).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +230,8 @@ fn trim_heap() {
     }
 }
 
+/// Whether `text` may hold a Mermaid block: most messages don't, and they
+/// skip [`shown_markdown`]'s copy.
 fn has_mermaid(text: &str) -> bool {
     text.contains("```mermaid") || text.contains("~~~mermaid")
 }
