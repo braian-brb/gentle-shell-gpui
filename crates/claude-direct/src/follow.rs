@@ -186,6 +186,9 @@ pub struct Follow {
     /// repeating the ask until the pane moves on).
     question: Option<Asking>,
     answered_question: Option<String>,
+    /// zanagsu: Claude Code`s permission mode, from the last user record
+    /// (`permissionMode`); `None` until one names it.
+    permission_mode: Option<String>,
     last_text: String,
     /// zanagsu: the token use the last assistant message reported (Pi's
     /// shape), for the context ring: what the conversation costs the window.
@@ -266,6 +269,7 @@ impl Follow {
             ask_seq: 0,
             question: None,
             answered_question: None,
+            permission_mode: None,
             last_text: String::new(),
             usage_last: Value::Null,
             sums: (0, 0, 0, 0),
@@ -798,6 +802,29 @@ impl Follow {
             window = 1_000_000;
         }
         window
+    }
+
+    /// zanagsu: a user record naming another permission mode tells the app
+    /// (`permission_mode_changed` on the widget).
+    fn note_permission_mode(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
+        let Some(mode) = record["permissionMode"].as_str().filter(|_| record["type"] == "user") else {
+            return Ok(());
+        };
+        if self.permission_mode.as_deref() == Some(mode) {
+            return Ok(());
+        }
+        self.permission_mode = Some(mode.to_string());
+        let event = json!({"schema": desktop::SCHEMA, "kind": "event", "event": "permission_mode_changed", "data": self.permission_mode_object()});
+        self.write_widget(out, &event)
+    }
+
+    /// The mode as the Desktop wire names it, with settings.json`s default.
+    fn permission_mode_object(&self) -> Value {
+        let default = settings_file()
+            .and_then(|s| s["permissions"]["defaultMode"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "default".to_string());
+        let mode = self.permission_mode.clone().unwrap_or_else(|| default.clone());
+        json!({"mode": crate::permissions::wire_mode(&mode), "default_mode": crate::permissions::wire_mode(&default), "claude_mode": mode})
     }
 
     /// A record that names the pane's model (a reply, or `/model`'s own
@@ -1366,6 +1393,7 @@ impl Follow {
     fn record(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
         self.tower.observe(record);
         self.note_model(record, out)?;
+        self.note_permission_mode(record, out)?;
         // zanagsu: Claude Code's own record of an Esc is the turn's end.
         if is_interrupt(record) {
             let events = self.stream.feed(record);
@@ -1831,6 +1859,8 @@ impl Follow {
                 let request_id = request["requestId"].as_str().map(str::to_string);
                 let answer = if request["method"] == "capabilities" {
                     Ok(desktop::follow_capabilities())
+                } else if request["method"] == "get_permission_mode" {
+                    Ok(self.permission_mode_object())
                 } else {
                     self.desktop.answer(&request)
                 };

@@ -872,9 +872,13 @@ pub fn follow_capabilities() -> Value {
         methods.retain(|method| {
             !matches!(
                 method.as_str(),
-                Some("get_permission_mode" | "set_permission_mode")
+                Some("set_permission_mode")
             )
         });
+    }
+    if let Some(events) = capabilities["events"].as_array_mut() {
+        events.push(json!("permission_mode_changed"));
+    }
     }
     capabilities
 }
