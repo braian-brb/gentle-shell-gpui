@@ -67,6 +67,11 @@
       "file": "crates/app/src/features/settings/upgrade.rs",
       "literal": "gentle-shell update",
       "reason": "a CLI command shown as a tooltip"
+    },
+    {
+      "file": "crates/app/src/features/workspace/zterm_link.rs",
+      "literal": "Tower",
+      "reason": "the Gentle Tower tab name, a product name like the Tower settings section"
     }
   ],
   "known_untranslated": [
@@ -229,62 +234,6 @@
     {
       "file": "crates/app/src/features/usage/view/subscription.rs",
       "literal": "in use"
-    },
-    {
-      "file": "crates/app/src/features/session/agents.rs",
-      "literal": "Open in tab"
-    },
-    {
-      "file": "crates/app/src/features/session/agents.rs",
-      "literal": "Show this helper as its own tab: its zterm pane when it runs in one, else a read-only chat tab"
-    },
-    {
-      "file": "crates/app/src/features/session/view/activity.rs",
-      "literal": "{left}% until auto-compact"
-    },
-    {
-      "file": "crates/app/src/features/session/view/activity.rs",
-      "literal": "{} running"
-    },
-    {
-      "file": "crates/app/src/features/session/view.rs",
-      "literal": "file not found"
-    },
-    {
-      "file": "crates/app/src/features/session/view.rs",
-      "literal": "▶ video"
-    },
-    {
-      "file": "crates/app/src/features/session/view.rs",
-      "literal": "Draw diagram"
-    },
-    {
-      "file": "crates/app/src/features/settings/helper_open.rs",
-      "literal": "Click opens in"
-    },
-    {
-      "file": "crates/app/src/features/settings/helper_open.rs",
-      "literal": "Saved in the app's settings.json (helperOpen)."
-    },
-    {
-      "file": "crates/app/src/features/workspace/app_profile.rs",
-      "literal": "Switch to {name}"
-    },
-    {
-      "file": "crates/app/src/features/workspace/zterm_link.rs",
-      "literal": "Tower"
-    },
-    {
-      "file": "crates/app/src/features/workspace/zterm_link.rs",
-      "literal": "tab {tab}"
-    },
-    {
-      "file": "crates/app/src/features/workspace/zterm_link.rs",
-      "literal": "{} panes"
-    },
-    {
-      "file": "crates/app/src/features/workspace/zterm_link.rs",
-      "literal": "New space in zterm"
     }
   ]
 }

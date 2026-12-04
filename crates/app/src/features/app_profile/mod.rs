@@ -57,10 +57,8 @@ const SET_ENV: &str = "GSG_PROFILE_SET";
 /// `zanagsu/update.sh`.
 pub const PATCHED_BUILD: bool = true;
 
-pub fn update_hint(version: &impl std::fmt::Display) -> String {
-    format!(
-        "Gentle Shell {version} is out. This is the zanagsu build: update it with zanagsu/update.sh."
-    )
+pub fn update_hint(version: &impl std::fmt::Display, cx: &gpui_kit::App) -> String {
+    crate::shared::language::text(cx, "app_profile.update_hint").replace("{}", &version.to_string())
 }
 
 /// The tab a new workspace (or one whose last tab closed) starts with.

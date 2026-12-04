@@ -8,13 +8,13 @@ use gpui_kit::*;
 use super::SettingsView;
 use super::layout::section;
 use crate::features::session::helper_open::{self, HelperOpen};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 impl SettingsView {
     pub(super) fn helper_open_section(&self, cx: &mut Context<Self>) -> Div {
         let current = helper_open::choice(cx);
         let labels = HelperOpen::ALL.map(HelperOpen::label);
-        section(IconName::Bot, "Helpers")
+        section(IconName::Bot, language::text(cx, "session.activity.helpers"))
             .child(
                 h_flex()
                     .pt_2()
@@ -26,7 +26,7 @@ impl SettingsView {
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(ui::muted())
-                            .child("Click opens in"),
+                            .child(language::text(cx, "settings.helper_open.click_opens_in")),
                     )
                     .child(ui::segmented(
                         "helper-open",
@@ -40,12 +40,12 @@ impl SettingsView {
             )
             .child(div().pt_2().text_xs().text_color(ui::faint()).child(
                 match current {
-                    HelperOpen::Tab => "A click on a helper (the rows over the composer, an Agent step in the chat) opens it as its own tab: its zterm pane when it runs in one, else a read-only chat tab.",
-                    HelperOpen::Modal => "A click on a helper opens the Agents window on its Chat; \"Open in tab\" there still makes a tab.",
+                    HelperOpen::Tab => language::text(cx, "settings.helper_open.tab_detail"),
+                    HelperOpen::Modal => language::text(cx, "settings.helper_open.modal_detail"),
                 },
             ))
             .child(div().text_xs().text_color(ui::faint()).child(
-                "Saved in the app's settings.json (helperOpen).",
+                language::text(cx, "settings.helper_open.saved_in"),
             ))
     }
 }

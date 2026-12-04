@@ -1482,7 +1482,7 @@ impl SessionView {
             .border_1()
             .border_color(ui::border())
             .child(tab_button("agents-tab", tab_agents, AgentsTab::Agents))
-            .child(tab_button("chat-tab", "Chat".to_string(), AgentsTab::Chat))
+            .child(tab_button("chat-tab", language::text(cx, "session.agents.tab.chat"), AgentsTab::Chat))
             .child(tab_button(
                 "activity-tab",
                 tab_activity,
@@ -1666,10 +1666,8 @@ impl SessionView {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::ExternalLink))
-                        .label("Open in tab")
-                        .tooltip(
-                            "Show this helper as its own tab: its zterm pane when it runs in one, else a read-only chat tab",
-                        )
+                        .label(language::text(cx, "session.agents.open_in_tab"))
+                        .tooltip(language::text(cx, "session.agents.open_in_tab_tooltip"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(id) =
                                 this.selected_helper().map(|helper| helper.id().to_string())

@@ -51,7 +51,7 @@ impl SessionView {
         });
         let name = move |mode: PermissionMode, cx: &App| -> String {
             if claude {
-                mode.claude_label().to_string()
+                language::text(cx, mode.claude_label_key())
             } else {
                 language::text(cx, mode.label_key())
             }
@@ -169,7 +169,7 @@ impl SessionView {
                                             .text_size(rems(12. / 16.))
                                             .text_color(ui::muted())
                                             .child(if claude {
-                                                mode.claude_description().to_string()
+                                                language::text(cx, mode.claude_description_key())
                                             } else {
                                                 language::text(cx, mode.description_key())
                                             }),

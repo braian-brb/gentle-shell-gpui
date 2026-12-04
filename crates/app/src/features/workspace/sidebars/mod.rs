@@ -167,7 +167,7 @@ pub(super) fn pane_kind_name(kind: PaneKind, cx: &App) -> String {
         PaneKind::History => "workspace.pane_kind.git",
         PaneKind::Canvas => "workspace.pane_kind.canvas",
         PaneKind::Tower => "workspace.pane_kind.tower",
-        PaneKind::SubagentChat => return "Subagent".to_string(), // zanagsu
+        PaneKind::SubagentChat => "workspace.pane_kind.subagent", // zanagsu
     };
     language::text(cx, key)
 }

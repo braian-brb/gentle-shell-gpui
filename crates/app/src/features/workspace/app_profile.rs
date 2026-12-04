@@ -83,9 +83,9 @@ impl Workspace {
                     cx.quit();
                 } else {
                     window.push_notification(
-                        Notification::error(format!(
-                            "The app didn't start in the {name} profile; staying here."
-                        )),
+                        Notification::error(
+                            crate::shared::language::text(cx, "app_profile.switch_failed").replace("{}", &name),
+                        ),
                         cx,
                     );
                 }
@@ -108,7 +108,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(ui::popover_bg().opacity(0.8)))
             .when(!self.popups_open(), |chip| {
-                chip.tooltip(|window, cx| Tooltip::new("App profile · switch").build(window, cx))
+                chip.tooltip(|window, cx| Tooltip::new(crate::shared::language::text(cx, "app_profile.chip_tooltip")).build(window, cx))
             })
             .occlude()
             .on_mouse_down(
@@ -136,11 +136,11 @@ impl Workspace {
         self.open_owned_menu(
             "app-profile-menu",
             position,
-            move |mut menu, _, _cx| {
+            move |mut menu, _, cx| {
                 for name in others {
                     let weak = weak.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(format!("Switch to {name}"))
+                        PopupMenuItem::new(crate::shared::language::text(cx, "app_profile.switch_to").replace("{}", &name))
                             .icon(Icon::new(IconName::RefreshCw))
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |this, cx| {
@@ -164,11 +164,11 @@ pub(super) fn claude_menu_item(weak: WeakEntity<Workspace>) -> PopupMenuItem {
     } else {
         "Ctrl+Alt+C"
     };
-    PopupMenuItem::element(move |_, _| {
+    PopupMenuItem::element(move |_, cx| {
         super::view::menu_row(
             IconName::SquareTerminal,
-            "Claude Code tab".to_string(),
-            "claude in this folder".to_string(),
+            crate::shared::language::text(cx, "app_profile.claude_tab"),
+            crate::shared::language::text(cx, "app_profile.claude_tab_detail"),
             Some(keys.into()),
         )
     })

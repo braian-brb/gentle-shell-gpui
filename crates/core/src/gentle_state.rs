@@ -38,8 +38,8 @@ impl PermissionMode {
             Self::Auto => "session.permissions.mode_auto",
             Self::Yolo => "session.permissions.mode_yolo",
             Self::SuperYolo => "session.permissions.mode_super_yolo",
-            // zanagsu: only on a Claude Code tab, which shows `claude_label`.
-            Self::Plan => "Plan",
+            // zanagsu: only on a Claude Code tab, which shows `claude_label_key`.
+            Self::Plan => "session.permissions.mode_plan",
             Self::ClaudeAuto => "session.permissions.mode_auto",
         }
     }
@@ -51,33 +51,33 @@ impl PermissionMode {
             Self::Auto => "session.permissions.mode_auto_description",
             Self::Yolo => "session.permissions.mode_yolo_description",
             Self::SuperYolo => "session.permissions.mode_super_yolo_description",
-            // zanagsu: only on a Claude Code tab, which shows `claude_description`.
-            Self::Plan => "Reads and plans; changes nothing",
-            Self::ClaudeAuto => "A classifier decides what runs",
+            // zanagsu: only on a Claude Code tab, which shows `claude_description_key`.
+            Self::Plan => "session.permissions.mode_plan_description",
+            Self::ClaudeAuto => "session.permissions.mode_claude_auto_description",
         }
     }
 
     /// zanagsu: the name in a followed Claude Code pane, Claude Code's own.
-    pub fn claude_label(self) -> &'static str {
+    pub fn claude_label_key(self) -> &'static str {
         match self {
-            Self::Normal => "Default",
-            Self::Auto => "Accept edits",
-            Self::Plan => "Plan",
-            Self::ClaudeAuto => "Auto",
-            Self::Yolo => "Bypass permissions",
-            Self::SuperYolo => "Super YOLO",
+            Self::Normal => "session.permissions.claude.default",
+            Self::Auto => "session.permissions.claude.accept_edits",
+            Self::Plan => "session.permissions.mode_plan",
+            Self::ClaudeAuto => "session.permissions.mode_auto",
+            Self::Yolo => "session.permissions.claude.bypass",
+            Self::SuperYolo => "session.permissions.mode_super_yolo",
         }
     }
 
     /// zanagsu: [`Self::claude_label`]'s line.
-    pub fn claude_description(self) -> &'static str {
+    pub fn claude_description_key(self) -> &'static str {
         match self {
-            Self::Normal => "Asks before edits and commands",
-            Self::Auto => "Edits run freely; commands still ask",
-            Self::Plan => "Reads and plans; changes nothing",
-            Self::ClaudeAuto => "A classifier decides what runs",
-            Self::Yolo => "No permission prompts",
-            Self::SuperYolo => "No permission prompts; private paths stay blocked",
+            Self::Normal => "session.permissions.claude.default_description",
+            Self::Auto => "session.permissions.claude.accept_edits_description",
+            Self::Plan => "session.permissions.mode_plan_description",
+            Self::ClaudeAuto => "session.permissions.mode_claude_auto_description",
+            Self::Yolo => "session.permissions.claude.bypass_description",
+            Self::SuperYolo => "session.permissions.mode_super_yolo_description",
         }
     }
 
