@@ -44,6 +44,13 @@ pub fn row_key(row: &PaneInfo) -> String {
         .unwrap_or_else(|| row.cwd.clone())
 }
 
+/// zanagsu (#44): what tells a pane apart for the follow tabs: its session or
+/// its transcript, never its folder (a shell beside the Claude Code, or a
+/// Claude Code that has no session yet, shares it). None: nothing to tell.
+pub fn identity_key(row: &PaneInfo) -> Option<String> {
+    row.session_id.clone().or_else(|| row.transcript.clone())
+}
+
 /// zanagsu (#44): the follow tabs' numbers whose pane is now another one:
 /// the key the number had (`followed`) is listed under another number, so
 /// the pane moved there (a zterm restart renumbered the panes; two Claude
@@ -1187,6 +1194,13 @@ mod tests {
         assert!(super::moved_follows(&cwd, &map(&[(1, "/w"), (2, "/w")])).is_empty());
         // Unchanged.
         assert!(super::moved_follows(&followed, &followed).is_empty());
+        // The revisor's case: a Claude Code just opened (no session yet, so
+        // no key) gets its session while a shell sits in the same folder.
+        // Folders never enter the maps, so nothing moved.
+        let fresh: HashMap<u64, String> = HashMap::new();
+        assert!(super::moved_follows(&fresh, &map(&[(1, "sess-a")])).is_empty());
+        // Two in one folder, the first gets its session: the second has no key.
+        assert!(super::moved_follows(&map(&[(1, "sess-a")]), &map(&[(1, "sess-a")])).is_empty());
     }
 
     use super::*;
