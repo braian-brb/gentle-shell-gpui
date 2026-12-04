@@ -59,12 +59,18 @@ impl SessionView {
     fn animate_banner(&mut self, cx: &mut Context<Self>) {
         self.banner_reveal = 0.0;
         self._banner_anim = cx.spawn(async move |this, cx| {
-            const FRAME: Duration = Duration::from_millis(16);
-            let frames = (crate::shared::banner::WRITE.as_millis() / FRAME.as_millis()) as u32;
-            for frame in 1..=frames {
-                cx.background_executor().timer(FRAME).await;
+            // Pace by elapsed time, not by counted frames: under load the
+            // timer lags, and a fixed frame count would stretch the
+            // animation. The timer only wakes; vsync draws the frame.
+            let started = std::time::Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
                 crate::shared::diagnostics::tick();
-                let t = frame as f32 / frames as f32;
+                let t = (started.elapsed().as_secs_f32()
+                    / crate::shared::banner::WRITE.as_secs_f32())
+                    .min(1.0);
                 if this
                     .update(cx, |this, cx| {
                         this.banner_reveal = t;
@@ -75,6 +81,9 @@ impl SessionView {
                     })
                     .is_err()
                 {
+                    return;
+                }
+                if t >= 1.0 {
                     return;
                 }
             }
