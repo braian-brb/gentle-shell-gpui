@@ -220,6 +220,8 @@ export GSG_HOT=0
 find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -mmin +30 \( -name 'gs-hotf.*' -o -name 'gs-e2e*' -o -name 'gs-draft.*' \
     -o -name 'gs-live.*' -o -name 'gs-chat.*' -o -name 'hot-daily-e2e.*' -o -name 'gate.??????' \) \
     -exec rm -rf {} + 2>/dev/null
+# The hot e2e's repo copies (e2e-repo.*, beside the prebuilds) a red run kept.
+find "$dir/hot" -maxdepth 1 -type d -mmin +30 -name 'e2e-repo.*' -exec rm -rf {} + 2>/dev/null
 run=$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX")
 ln -sfn "$run" "${TMPDIR:-/tmp}/gate-last"
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
@@ -392,7 +394,7 @@ for st in $order; do
     # The tmp dir a red first run kept, once its retry is green.
     case $r in ok | retry)
         for k in $(sed -n 's/^kept: //p' "$run/$st.first.log" "$run/$st.log" 2>/dev/null); do
-            case $k in "${TMPDIR:-/tmp}"/gs-*.* | "${TMPDIR:-/tmp}"/hot-daily-e2e.*) rm -rf "$k" ;; esac
+            case $k in "${TMPDIR:-/tmp}"/gs-*.* | "${TMPDIR:-/tmp}"/hot-daily-e2e.* | "$dir"/hot/e2e-repo.*) rm -rf "$k" ;; esac
         done ;;
     esac
 done

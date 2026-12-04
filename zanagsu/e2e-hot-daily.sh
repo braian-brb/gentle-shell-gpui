@@ -27,6 +27,7 @@ pids=""
 cleanup() {
     for p in $pids; do kill "$p" 2>/dev/null || true; done
     if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
+    case ${repo:-} in "$tmp"/* | "") ;; *) if [ "${KEEP:-}" ]; then echo "kept: $repo"; else rm -rf "$repo"; fi ;; esac
 }
 trap cleanup EXIT
 fail() {
@@ -36,7 +37,16 @@ fail() {
     exit 1
 }
 export HOT_PROFILE=hot HOT_LINKER=lld HOT_CRATE_TYPE=cdylib
-repo=$tmp/repo
+# The throwaway repo copy (the 160 MB launcher, the hot base and its libs:
+# ~400 MB, ~650 MB while an install copies live) goes beside the gate's
+# prebuilds (btrfs: cp reflinks, page cache the kernel can drop) instead of
+# $tmp: /tmp is tmpfs, RAM that can only go to swap, and three hot lanes
+# held ~1.2 GB of it on a machine already swapping (lost keys everywhere).
+if [ -n "${HOT_A:-}" ] && [ -d "$(dirname "$HOT_A")" ]; then
+    repo=$(mktemp -d "$(dirname "$(dirname "$HOT_A")")/e2e-repo.XXXXXX")
+else
+    repo=$tmp/repo
+fi
 live=$repo/target/hot-daily/live
 # Two app builds (A launches, B is the reload) and a salted base (the
 # relaunch). One build serves every mark: the app reads its title from

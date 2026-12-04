@@ -70,6 +70,7 @@ cleanup() {
     for p in $base $pids; do kill "$p" 2>/dev/null || true; done
     rm -rf "$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
     if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
+    case ${repo:-} in "$tmp"/* | "") ;; *) if [ "${KEEP:-}" ]; then echo "kept: $repo"; else rm -rf "$repo"; fi ;; esac
 }
 trap cleanup EXIT
 trap 'echo "GOT TERM $(date +%T.%N)"; ps -eo pid,ppid,pgid,etimes,args --sort=-start_time | head -70 | cut -c1-220; exit 143' TERM
@@ -107,7 +108,16 @@ turn_over() { z read "$pane" --visible | grep -q 'waiting for input' && is_box "
 since() { sed -n "$1,\$p" "$tmp/trace.log" 2>/dev/null; }
 lines() { wc -l <"$tmp/trace.log" 2>/dev/null || echo 0; }
 
-repo=$tmp/repo
+# The throwaway repo copy (the 160 MB launcher, the hot base and its libs:
+# ~400 MB, ~650 MB while an install copies live) goes beside the gate's
+# prebuilds (btrfs: cp reflinks, page cache the kernel can drop) instead of
+# $tmp: /tmp is tmpfs, RAM that can only go to swap, and three hot lanes
+# held ~1.2 GB of it on a machine already swapping (lost keys everywhere).
+if [ -n "${HOT_A:-}" ] && [ -d "$(dirname "$HOT_A")" ]; then
+    repo=$(mktemp -d "$(dirname "$(dirname "$HOT_A")")/e2e-repo.XXXXXX")
+else
+    repo=$tmp/repo
+fi
 live=$repo/target/hot-daily/live
 group=${HOT_FOLLOW_GROUP:-ab}
 # One build serves every mark: the app reads its title from
