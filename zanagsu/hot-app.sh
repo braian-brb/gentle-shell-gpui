@@ -40,8 +40,14 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 # LINKER rebuilds the deps once (their own dir per profile).
 # HOT_CRATE_TYPE=dylib|cdylib: cdylib skips the crate metadata nobody reads
 # (the base dlopens it): about half the reload time.
+# HOT_DAILY=1 links with lld unless told otherwise, as update.sh does: the
+# linker goes in RUSTFLAGS, and a daily build with the other one (a bare
+# `HOT_DAILY=1 sh zanagsu/hot-app.sh app`) compiled a second copy of every
+# dep in target/hot-daily (344 s) for an app the lld-built base runs.
 crate_type=${HOT_CRATE_TYPE:-dylib}
-profile=${HOT_PROFILE:-dev} metadata=${HOT_METADATA:-new} linker=${HOT_LINKER:-cc}
+linker=${HOT_LINKER:-cc}
+[ "${HOT_DAILY:-}" = 1 ] && linker=${HOT_LINKER:-lld}
+profile=${HOT_PROFILE:-dev} metadata=${HOT_METADATA:-new}
 flags="-C prefer-dynamic"
 [ "$linker" = lld ] && flags="$flags -C link-arg=-fuse-ld=lld"
 # The target dir reaches cargo as --target-dir and the flags as RUSTFLAGS on

@@ -53,3 +53,7 @@ Details, "clean machine" variants and screenshots: [`docs/development.md`](docs/
 ## Releasing
 
 `[workspace.package] version` in `Cargo.toml` → commit `release: X.Y.Z` → `main` CI green → tag `vX.Y.Z` → the `release.yml` workflow builds and publishes. Full steps in [`docs/development.md`](docs/development.md).
+
+## Worktrees (zanagsu)
+
+Create one with `sh zanagsu/wt.sh NAME [BRANCH]` (outside the sandbox), not a bare `git worktree add`: it reflinks a warm `target/` so the first build takes under a second, not ~4 min. Details in [`ZANAGSU.md`](ZANAGSU.md#worktrees).
