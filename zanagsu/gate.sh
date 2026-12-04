@@ -196,7 +196,7 @@ lock_own() {
     printf '{"sha":"%s","rama":"%s","sid":"%s","pid":%s,"ts":%s}\n' \
         "$short" "$rama" "$sid" "$$" "$(date +%s)" >"$o.tmp.$$" && mv -f "$o.tmp.$$" "$o"
 }
-release_owners() { for o in $owners; do rm -f "$o"; done; owners=""; }
+release_owners() { for o in $owners; do rm -f "$o"; done; owners=""; command -v zclaim >/dev/null 2>&1 && zclaim release gate:gentle-shell-gpui >/dev/null 2>&1 || :; }
 trap 'stop_prebuild; release_owners' EXIT
 trap 'stop_prebuild; release_owners; exit 130' INT
 trap 'stop_prebuild; release_owners; exit 143' TERM
