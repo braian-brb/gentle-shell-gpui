@@ -248,9 +248,15 @@ key -M ctrl v -m ctrl
 wait_for 6 pane_log_has "ATTACH: .*png" || true; sleep 0.5; shot 5-png-chip
 # Not covered: mp4 / pdf chips. They attach by drop or drag from the Files
 # sidebar (a drag, not covered: vptr only clicks), so only the png path is driven.
-wtype -s 300 "mirá esto"; sleep 0.5
-key -k Return
-wait_for 10 pane_log_has "SUBMIT" || fail "nothing was submitted to the pane"
+# A desktop under the gate's load drops the keys typed right after it comes
+# up (draft:a/d and hot-follow:b went red the same way, 04/12): the text and
+# the Return vanish and the pane gets nothing. Type, submit and, if the pane
+# got nothing, try again; three tries (one warm-up miss costs nothing).
+t=0
+until wtype -s 300 "mirá esto" && key -k Return && wait_for 4 pane_log_has SUBMIT; do
+    t=$((t + 1)); [ $t -ge 3 ] && fail "nothing was submitted to the pane"
+done
+[ $t = 0 ] || echo "note: the submit took try $((t + 1))"
 sleep 1; shot 7-sent
 echo "--- pane.log"; cat "$tmp/pane.log"
 pane_log_has "ATTACH: .*png" || fail "the png did not reach the pane as an image path"
