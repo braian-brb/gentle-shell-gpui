@@ -104,6 +104,28 @@ pub(in crate::features::session) struct Live {
 /// How often live timers are re-checked.
 pub(super) const TICK: Duration = Duration::from_millis(200);
 
+/// The step of the window's shared frame grid (`ui::FRAME_GRID`): slow
+/// clocks wake on its points so their redraws share frames.
+const FRAME_GRID: Duration = Duration::from_millis(100);
+
+/// perf3 48: how long a timer that redraws `delay` from now waits to land on
+/// the shared frame grid, as `ui::request_frame_in` does for views: the grid
+/// point nearest now + `delay`, never the current one. Points count from the
+/// origin of `ui::live_clock`, read once (exact while the clock is young).
+pub(in crate::features::session) fn grid_wait(delay: Duration) -> Duration {
+    static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let now = Instant::now();
+    let origin = *ORIGIN.get_or_init(|| {
+        let since = Duration::from_secs_f64(f64::from(crate::shared::ui::live_clock()));
+        now.checked_sub(since).unwrap_or(now)
+    });
+    let grid = FRAME_GRID.as_nanos();
+    let at = now.saturating_duration_since(origin).as_nanos();
+    let nearest = (at + delay.as_nanos() + grid / 2) / grid;
+    let point = nearest.max(at / grid + 1) * grid;
+    Duration::from_nanos((point - at) as u64)
+}
+
 /// What the live timer labels read: a repaint is due only when it changes.
 /// `fine` is set while a tenths-of-a-second label (running tool or
 /// thinking block) shows, and changes every tick.

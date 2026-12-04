@@ -227,7 +227,10 @@ impl SessionView {
         }
         self.strip_ticker = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+                // perf3 48: on the shared frame grid, with the indicators.
+                cx.background_executor()
+                    .timer(super::live::grid_wait(Duration::from_secs(1)))
+                    .await;
                 let keep = this
                     .update(cx, |this, cx| {
                         let keep = !this.strip_view_rows(cx).is_empty();

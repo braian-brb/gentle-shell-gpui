@@ -952,7 +952,10 @@ impl SessionView {
     fn run_agents_ticker(&mut self, cx: &mut Context<Self>) {
         self._agents_ticker = cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+                // perf3 48: on the shared frame grid, with the indicators.
+                cx.background_executor()
+                    .timer(super::view::grid_wait(Duration::from_secs(1)))
+                    .await;
                 crate::shared::diagnostics::tick();
                 let keep = this
                     .update(cx, |this, cx| {
@@ -1913,6 +1916,9 @@ impl SessionView {
         self.segment_plans
             .borrow_mut()
             .retain(|&(_, block), _| block != THREAD_BLOCK);
+        self.code_cards
+            .borrow_mut()
+            .retain(|&(_, block, _), _| block != THREAD_BLOCK);
     }
 
     /// The answer text at thread position `ix`, read like the transcript's
