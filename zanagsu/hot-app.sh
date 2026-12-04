@@ -44,17 +44,25 @@ crate_type=${HOT_CRATE_TYPE:-dylib}
 profile=${HOT_PROFILE:-dev} metadata=${HOT_METADATA:-new} linker=${HOT_LINKER:-cc}
 flags="-C prefer-dynamic"
 [ "$linker" = lld ] && flags="$flags -C link-arg=-fuse-ld=lld"
+# The target dir reaches cargo as --target-dir and the flags as RUSTFLAGS on
+# each cargo call, never exported: CARGO_TARGET_DIR in rustc's environment
+# enters sccache's key (0 hits between target dirs, 47 of 63 without it),
+# and `run` handed both to the daily desktop and all it spawns (bridges, its
+# zterm, a shell there: 18 zterm and 17 bridges had them): a cargo build
+# there would land in target/hot-daily with -C prefer-dynamic, and rebuild
+# the next normal target dir it touched.
+unset CARGO_TARGET_DIR RUSTFLAGS
 if [ "${HOT_DAILY:-}" = 1 ]; then
     profile=hot crate_type=cdylib
-    export CARGO_TARGET_DIR="$here/target/hot-daily" RUSTFLAGS="$flags"
+    tdir="$here/target/hot-daily"
 else
-    export CARGO_TARGET_DIR="${HOT_TARGET_DIR:-$here/target/hot}" RUSTFLAGS="$flags"
+    tdir="${HOT_TARGET_DIR:-$here/target/hot}"
 fi
 case "${1:-}" in
 app | "")
     if [ -z "${HOT_APP_LOCKED:-}" ]; then
-        mkdir -p "$CARGO_TARGET_DIR"
-        HOT_APP_LOCKED=1 exec flock "$CARGO_TARGET_DIR/.hot-app.lock" sh "$0" "$@"
+        mkdir -p "$tdir"
+        HOT_APP_LOCKED=1 exec flock "$tdir/.hot-app.lock" sh "$0" "$@"
     fi
     ;;
 esac
@@ -71,27 +79,27 @@ if [ "$metadata" = const ]; then
     basecfg="$basecfg --cfg gentle_hot_gen"
 fi
 cargo_hot() {
-    if [ -z "$patch" ]; then sub=$1; shift; (cd "$here" && cargo "$sub" --locked "$@"); return; fi
-    lock=$CARGO_TARGET_DIR/Cargo.lock
-    mkdir -p "$CARGO_TARGET_DIR"
+    if [ -z "$patch" ]; then sub=$1; shift; (cd "$here" && RUSTFLAGS="$flags" cargo "$sub" --locked --target-dir "$tdir" "$@"); return; fi
+    lock=$tdir/Cargo.lock
+    mkdir -p "$tdir"
     # A run killed mid-build left the hot lock in place: put the root one back.
-    [ -f "$lock.swapped" ] && cp "$CARGO_TARGET_DIR/Cargo.lock.root" "$here/Cargo.lock"
-    cp "$here/Cargo.lock" "$CARGO_TARGET_DIR/Cargo.lock.root"
+    [ -f "$lock.swapped" ] && cp "$tdir/Cargo.lock.root" "$here/Cargo.lock"
+    cp "$here/Cargo.lock" "$tdir/Cargo.lock.root"
     touch "$lock.swapped"
     [ -f "$lock" ] && cp "$lock" "$here/Cargo.lock"
-    trap 'cp "$CARGO_TARGET_DIR/Cargo.lock.root" "$here/Cargo.lock"' EXIT INT TERM
+    trap 'cp "$tdir/Cargo.lock.root" "$here/Cargo.lock"' EXIT INT TERM
     st=0
-    sub=$1; shift; (cd "$here" && cargo "$sub" --config "$patch" "$@") || st=$?
+    sub=$1; shift; (cd "$here" && RUSTFLAGS="$flags" cargo "$sub" --config "$patch" --target-dir "$tdir" "$@") || st=$?
     cp "$here/Cargo.lock" "$lock"
-    cp "$CARGO_TARGET_DIR/Cargo.lock.root" "$here/Cargo.lock"
+    cp "$tdir/Cargo.lock.root" "$here/Cargo.lock"
     trap - EXIT INT TERM
     rm -f "$lock.swapped"
     return $st
 }
-if [ "$profile" = dev ]; then out=$CARGO_TARGET_DIR/debug; else out=$CARGO_TARGET_DIR/$profile; fi
+if [ "$profile" = dev ]; then out=$tdir/debug; else out=$tdir/$profile; fi
 # What runs: the build dir, or the daily install.
 live=$out
-[ "${HOT_DAILY:-}" = 1 ] && live=$CARGO_TARGET_DIR/live
+[ "${HOT_DAILY:-}" = 1 ] && live=$tdir/live
 # metadata=new: the app's incremental cache is never reused under a fresh
 # metadata (and leaves ~600 MB per build): off for this package only, base
 # included (same profile, so the base build doesn't rebuild it back). Not
@@ -132,10 +140,10 @@ prebuild)
     # The salted base rebuilds hot-deps under another hash: in a dir of its
     # own, seeded from target/hot by reflink (no copy on btrfs) so only what
     # the salt touches builds.
-    salt=$CARGO_TARGET_DIR/salt
+    salt=$tdir/salt
     rm -rf "$salt"
     mkdir -p "$salt/${out##*/}"
-    [ -d "$out/deps" ] && flock "$CARGO_TARGET_DIR/.hot-app.lock" \
+    [ -d "$out/deps" ] && flock "$tdir/.hot-app.lock" \
         cp -r --reflink=auto --preserve=timestamps "$out/deps" "$out/build" "$out/.fingerprint" "$salt/${out##*/}/"
     built() { if "$@"; then touch "$HOT_COPY_TO/.ready"; else touch "$HOT_COPY_TO/.failed"; return 1; fi; }
     run_id="$$-$(date +%s)"
