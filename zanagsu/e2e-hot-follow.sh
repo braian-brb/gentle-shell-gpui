@@ -188,8 +188,9 @@ z keys "$pane" Enter >/dev/null
 wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
 wait_for 15 bridge_pid || fail "the desktop never followed pane $pane"
 old_bridge=$(bridge_pid)
-sleep 3
-is_box "" || fail "the box is not empty at the start: '$(box)'"
+# Waited for, not slept through: under load the composer takes longer to
+# come up empty and a fixed 3 s failed the run for it.
+wait_for 10 is_box "" || fail "the box is not empty at the start: '$(box)'"
 # Under load (the gate's lanes, with the hot builds made ahead this case
 # starts with the rest) a desktop that just came up dropped its first keys
 # (e2e-draft.sh's warm_up): a probe char, again every 4 s until the box shows
@@ -248,12 +249,13 @@ wait_for 10 sh -c "! kill -0 $old_bridge" || fail "the old build's bridge (pid $
 wait_for 15 bridge_pid || fail "no bridge follows pane $pane after the reload"
 new_bridge=$(bridge_pid)
 [ "$new_bridge" != "$old_bridge" ] || fail "the follow tab kept the old build's bridge"
-sleep 2
 # #90: the reload keeps the tab in front: the chat, not the shell tab beside
 # it (the follow tab is not in the saved layout, so it came back on the
 # shell). No Alt+1 here: what is typed must land in the chat's composer.
-one_attach || fail "2: after the reload the shell pane $shell has $(attaches) pane-attach (wanted the parked one)"
-is_box "hola hot" || fail "2: the reload changed the box to '$(box)'"
+# Waited for, not slept through: the adopted terminal and the mirror come a
+# moment after the reload, longer with the gate's lanes on the machine.
+wait_for 10 one_attach || fail "2: after the reload the shell pane $shell has $(attaches) pane-attach (wanted the parked one)"
+wait_for 10 is_box "hola hot" || fail "2: the reload changed the box to '$(box)'"
 wtype -s 300 " x"
 box_settles "hola hot x" "2 typed after the reload, no Alt+1 (#90: the chat tab must still be in front, not the shell's)"
 n_bs=10; bs
@@ -262,8 +264,8 @@ shot 2-reloaded
 # #77: the shell's terminal, parked in a tab not shown, is adopted again:
 # showing it attaches nothing new.
 one_attach || fail "2: after the reload the shell pane $shell has $(attaches) pane-attach (wanted the parked one)"
-wtype -s 300 -M alt 2 -m alt; sleep 1.5
-one_attach || fail "2: showing the shell's tab after the reload left $(attaches) pane-attach for $shell (a second attach: the parked terminal was not adopted)"
+wtype -s 300 -M alt 2 -m alt
+wait_for 8 one_attach || fail "2: showing the shell's tab after the reload left $(attaches) pane-attach for $shell (a second attach: the parked terminal was not adopted)"
 wtype -s 300 -M alt 1 -m alt; sleep 1
 echo "PASS: reload kept window and draft, composer mirrors, bridge $old_bridge -> $new_bridge"
 

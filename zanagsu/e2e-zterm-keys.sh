@@ -85,9 +85,16 @@ shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" 
 key() { wtype -s 100 "$@"; sleep 0.1; } # the pause lets the new virtual keyboard settle; checks wait with until_is
 # Type a marker in whatever has focus and say which zterm pane got it.
 typed_in() {
-    wtype -s 300 "echo $1" -k Return; sleep 0.8
-    for p in $(z ls | jq -r .pane); do
-        z read "$p" 2>/dev/null | grep -q "^$1\$" && { echo "$p"; return; }
+    # A lost wtype under load (each call is a new virtual keyboard and the app
+    # drops its first event) is what makes this say "none": type the marker
+    # again, up to three tries, before calling it lost.
+    t=0
+    while [ $t -lt 3 ]; do
+        t=$((t + 1))
+        wtype -s 300 "echo $1" -k Return; sleep 0.8
+        for p in $(z ls | jq -r .pane); do
+            z read "$p" 2>/dev/null | grep -q "^$1\$" && { echo "$p"; return; }
+        done
     done
     echo none
 }
@@ -119,7 +126,15 @@ while [ "$(windows)" = 0 ]; do
     n=$((n + 1)); [ $n -gt 300 ] && fail "the desktop opened no window in 30 s"
     sleep 0.1
 done
-sleep 3 # first read of the session, the rail drawn
+# The desktop reads the session and draws the rail: wait for its first
+# pane-attach instead of a fixed 3 s (under load it takes longer, and the
+# keys pressed before then are dropped).
+n=0
+until pgrep -f "pane-attach [0-9]+ --session $S( |\$)" >/dev/null; do
+    n=$((n + 1)); [ $n -gt 150 ] && break
+    sleep 0.1
+done
+sleep 1
 # A first launch opens the folder picker: closed, it would take the keys.
 key -k Escape
 # HOLD=N: keep it all up N seconds to drive by hand (source $tmp/env).
@@ -168,7 +183,9 @@ shot 1b-readline
 
 echo "== 2. Alt+Shift+X closes zterm's space 1, space 2 ($p2) shows and has focus"
 key -M alt -M shift x -m shift -m alt
-until_is 2 spaces || fail "Alt+Shift+X: zterm still has $(spaces) spaces"
+# A key that can be lost is pressed once more when zterm did nothing: that
+# is what tells a dropped key from a bug.
+until_is 2 spaces || { key -M alt -M shift x -m shift -m alt; until_is 2 spaces || fail "Alt+Shift+X: zterm still has $(spaces) spaces (key pressed twice)"; }
 alive "$p1" && fail "Alt+Shift+X left pane $p1 open"
 alive "$p2" && alive "$p3" || fail "Alt+Shift+X closed another space"
 got=$(typed_in E2E-DOS)
@@ -181,12 +198,16 @@ s2=$(space_of "$p2")
 z tab new --space "$s2" --cwd "$tmp/w2" >/dev/null
 until_is 2 tabs_of "$s2" || fail "zterm did not add a tab"
 p2b=$(z ls | jq -r --argjson s "$s2" --argjson p "$p2" 'select(.space == $s and .pane != $p) | .pane' | head -n1)
-sleep 3.5
+sleep 1
 key -M alt 2 -m alt
 got=$(typed_in E2E-TAB)
+if [ "$got" != "$p2b" ]; then # the Alt+2 itself may have been dropped
+    key -M alt 2 -m alt
+    got=$(typed_in E2E-TAB2)
+fi
 [ "$got" = "$p2b" ] || fail "Alt+2 typed in pane $got, wanted tab 2's pane $p2b (shown space drifted?)"
 key -M alt -M shift w -m shift -m alt
-until_is 1 tabs_of "$s2" || fail "Alt+Shift+W: space 2 still has $(tabs_of "$s2") tabs"
+until_is 1 tabs_of "$s2" || { key -M alt -M shift w -m shift -m alt; until_is 1 tabs_of "$s2" || fail "Alt+Shift+W: space 2 still has $(tabs_of "$s2") tabs (key pressed twice)"; }
 alive "$p2b" && fail "Alt+Shift+W left pane $p2b open"
 [ "$(spaces)" = 2 ] || fail "Alt+Shift+W closed a space"
 got=$(typed_in E2E-TRAS)
@@ -195,7 +216,7 @@ shot 3-alt-shift-w
 
 echo "== 4. Alt+Q closes space 2 too, space 3 ($p3) shows and has focus"
 key -M alt q -m alt
-until_is 1 spaces || fail "Alt+Q: zterm still has $(spaces) spaces"
+until_is 1 spaces || { key -M alt q -m alt; until_is 1 spaces || fail "Alt+Q: zterm still has $(spaces) spaces (key pressed twice)"; }
 alive "$p2" && fail "Alt+Q left pane $p2 open"
 got=$(typed_in E2E-TRES)
 [ "$got" = "$p3" ] || fail "after Alt+Q typed in pane $got, wanted space 3's pane $p3"
@@ -204,7 +225,7 @@ shot 4-alt-q
 echo "== 5. Alt+A from space 3's shell opens the agent in zterm, in that space and folder"
 s3=$(space_of "$p3")
 key -M alt a -m alt
-until_is 2 tabs_of "$s3" || fail "Alt+A: zterm space $s3 still has $(tabs_of "$s3") tab(s), no agent pane"
+until_is 2 tabs_of "$s3" || { key -M alt a -m alt; until_is 2 tabs_of "$s3" || fail "Alt+A: zterm space $s3 still has $(tabs_of "$s3") tab(s), no agent pane (key pressed twice)"; }
 pa=$(z ls | jq -r --argjson s "$s3" --argjson p "$p3" 'select(.space == $s and .pane != $p) | .pane' | head -n1)
 n=0
 until z read "$pa" 2>/dev/null | grep -q "FAKE-CLAUDE --model claude-opus-5-5 --effort medium"; do
@@ -217,12 +238,12 @@ shot 5-alt-a
 
 echo "== 6. Alt+C makes a new space in the same folder; Alt+A there opens its own agent, not space 3's"
 key -M alt c -m alt
-until_is 2 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 2"
+until_is 2 spaces || { key -M alt c -m alt; until_is 2 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 2 (key pressed twice)"; }
 pn=$(z ls | jq -r --argjson p "$p3" --argjson a "$pa" 'select(.pane != $p and .pane != $a) | .pane' | head -n1)
 sn=$(space_of "$pn")
 sleep 1.5 # the desktop reads the new space and opens its shell
 key -M alt a -m alt
-until_is 2 tabs_of "$sn" || fail "Alt+A in the new space $sn: $(tabs_of "$sn") tab(s), no agent of its own"
+until_is 2 tabs_of "$sn" || { key -M alt a -m alt; until_is 2 tabs_of "$sn" || fail "Alt+A in the new space $sn: $(tabs_of "$sn") tab(s), no agent of its own (key pressed twice)"; }
 [ "$(tabs_of "$(space_of "$p3")")" = 2 ] || fail "Alt+A in the new space changed space 3's tabs"
 sleep 1.5
 shot 6-alt-a-new-space
@@ -230,7 +251,7 @@ shot 6-alt-a-new-space
 echo "== 7. claude typed in a shell tab: the tab turns into its chat before any prompt"
 known=$(z ls | jq -r .pane)
 key -M alt c -m alt
-until_is 3 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 3"
+until_is 3 spaces || { key -M alt c -m alt; until_is 3 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 3 (key pressed twice)"; }
 pc=$(z ls | jq -r .pane | grep -vxF "$known" | head -n1)
 attached() { pgrep -f "pane-attach $1 --session $S( |\$)" >/dev/null && echo yes || echo no; }
 agent_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .agent // "none"'; }
@@ -246,7 +267,7 @@ shot 7-claude-in-shell
 echo "== 8. the same before Claude Code's hook has said anything: its process is enough"
 known=$(z ls | jq -r .pane)
 key -M alt c -m alt
-until_is 4 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 4"
+until_is 4 spaces || { key -M alt c -m alt; until_is 4 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 4 (key pressed twice)"; }
 pq=$(z ls | jq -r .pane | grep -vxF "$known" | head -n1)
 until_is yes attached "$pq" || fail "the new space's shell (pane $pq) is not shown as a terminal"
 sleep 1.5
