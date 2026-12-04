@@ -1193,7 +1193,7 @@ pub fn appear_after(
 /// Screens, dialogs and menus open with the same soft spring: they rise a
 /// little, settle with a gentle overshoot, and fade in without a hard pop.
 pub fn pop_in(id: impl Into<ElementId>, element: Div) -> AnimationElement<Div> {
-    element.with_animation(id, Animation::new(Duration::from_millis(340)), |el, t| {
+    element.with_animation(id, Animation::new(Duration::from_millis(280)), |el, t| {
         // The spring runs in the animator: GPUI's easing must stay in 0..=1.
         let s = spring(t);
         // `top` on a relative element slides visually without nudging the
@@ -1205,7 +1205,7 @@ pub fn pop_in(id: impl Into<ElementId>, element: Div) -> AnimationElement<Div> {
 /// Fade a popover's content in just behind its surface, without changing the
 /// surface's measured size (so the positioner never jumps).
 pub fn popover_in(id: impl Into<ElementId>, element: Div) -> AnimationElement<Div> {
-    element.with_animation(id, Animation::new(Duration::from_millis(300)), |el, t| {
+    element.with_animation(id, Animation::new(Duration::from_millis(240)), |el, t| {
         el.opacity(spring(t).min(1.))
     })
 }
