@@ -139,14 +139,18 @@ box_settles() {
     is_box "$1" || fail "$2: the box went back to '$(box)' after holding '$1'"
 }
 bs() { i=0; set --; while [ $i -lt "$n_bs" ]; do set -- "$@" -k BackSpace; i=$((i + 1)); done; wtype -s 30 "$@"; }
-# The box's backspaces are dropped under load (04/12, software render: the box
-# kept the draft's tail with no push after them: 'es', 'esc', 'alta', 'co'),
-# so an erase retries, like warm_up's. Its own counter: bs() uses i.
+# The box's backspaces are dropped under load (04/12: the box kept the draft's
+# tail with no push after them: 'es', 'esc', 'alta', 'co'), so an erase goes in
+# chunks of 8 with a wait for the box between them, never in one burst.
 erase() {
-    n_bs=$1
+    left=$1
     e=0
-    until bs && wait_for 4 is_box ""; do
-        e=$((e + 1)); [ $e -ge 3 ] && break
+    until is_box ""; do
+        [ "$left" -gt 8 ] && n_bs=8 || n_bs=$left
+        bs
+        left=$((left - n_bs)); [ "$left" -lt 4 ] && left=4
+        wait_for 3 is_box "" && break
+        e=$((e + 1)); [ $e -ge 10 ] && break
     done
     box_settles "" "$2"
 }
@@ -489,7 +493,7 @@ box_settles "${long% alta} muy alta" "19 fixed mid-draft"
 z read "$pane" --visible | grep -q 'to paste deleted text' &&
     fail "19: the box was emptied with a kill key (Claude Code shows its ctrl+y hint)"
 pre="${long% alta} muy "
-n_bs=${#pre}; bs
+erase ${#pre} "19 erased (backspaces)"
 wtype -s 30 -k Delete -k Delete -k Delete -k Delete
 box_settles "" "19 erased"
 
