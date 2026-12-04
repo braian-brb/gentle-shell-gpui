@@ -186,7 +186,13 @@ warm_up() {
         i=$((i + 1)); [ $i -ge 6 ] && fail "$1: 6 probe chars never reached the box"
     done
     [ $i = 0 ] || echo "note: $1: the box took the probe char at try $((i + 1))"
-    n_bs=8; bs
+    # The erase too: under load its backspaces were dropped (the box kept 'x'
+    # with no draft-trace push after them; draft:b/d red, 04/12), so up to
+    # three tries, like e2e-hot-follow.sh. Its own counter: bs() uses i.
+    e=0
+    until n_bs=8 && bs && wait_for 4 is_box ""; do
+        e=$((e + 1)); [ $e -ge 3 ] && break
+    done
     box_settles "" "$1: probe erased"
 }
 case $G in b | c | d) warm_up "warm-up" ;; esac
