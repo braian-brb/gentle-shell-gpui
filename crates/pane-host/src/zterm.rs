@@ -188,6 +188,15 @@ impl ZtermHost {
             "exact": exact,
             "ansi": false,
         });
+        Some(match self.ctl(&req)? {
+            Ok(reply) => Ok(reply["text"].as_str().unwrap_or_default().trim().to_string()),
+            Err(said) => Err(anyhow!("{said}")),
+        })
+    }
+
+    /// zanagsu #1: one request over the kept ctl connection. `None` when the
+    /// server cannot be reached that way; `Some(Err(said))` is its own no.
+    fn ctl(&self, req: &serde_json::Value) -> Option<std::result::Result<serde_json::Value, String>> {
         let mut conn = self.ctl.lock().ok()?;
         // A kept connection that broke (the server upgraded in place: `exec`
         // cuts every connection) is opened once more, like zterm's own retry.
@@ -195,16 +204,22 @@ impl ZtermHost {
             if conn.is_none() {
                 *conn = Some(CtlConn::open(&self.socket()).ok()?);
             }
-            match conn.as_mut()?.request(&req) {
-                Ok(Ok(reply)) => {
-                    let text = reply["text"].as_str().unwrap_or_default();
-                    return Some(Ok(text.trim().to_string()));
-                }
-                Ok(Err(said)) => return Some(Err(anyhow!("{said}"))),
+            match conn.as_mut()?.request(req) {
+                Ok(answer) => return Some(answer),
                 Err(_) => *conn = None,
             }
         }
         None
+    }
+
+    /// zanagsu #58: what `zterm ls` prints (one pane's JSON per line), from
+    /// a `{"cmd":"ls"}` over the kept ctl connection: no process. `None`
+    /// when there is no socket to reach or the server said no; the caller
+    /// runs `zterm ls` then.
+    fn ctl_ls(&self) -> Option<String> {
+        let reply = self.ctl(&serde_json::json!({ "cmd": "ls" }))?.ok()?;
+        let panes = reply["panes"].as_array()?;
+        Some(panes.iter().map(|pane| pane.to_string()).collect::<Vec<_>>().join("\n"))
     }
 
     /// The session's socket, where `zterm` itself looks: `--session` when it
@@ -283,20 +298,25 @@ impl PaneHost for ZtermHost {
     fn list(&self) -> Result<Vec<PaneInfo>> {
         // Every pane, shells too: the rail mirrors all of zterm's spaces
         // (`--agents` keeps only the panes an agent runs in).
-        let argv = self.argv(&["ls"]);
-        let output = Command::new(&argv[0])
-            .args(&argv[1..])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|error| anyhow!("cannot run {}: {error}", argv[0]))?;
-        // zanagsu: a session with no panes (zterm just up, or every pane
-        // closed) is an empty list, not a missing session: only a failed
-        // `zterm ls` (no session, no server) is.
-        if !output.status.success() {
-            return Err(anyhow!("no {KIND} session {}", self.session));
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = match self.ctl_ls() {
+            Some(stdout) => stdout,
+            None => {
+                let argv = self.argv(&["ls"]);
+                let output = Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .map_err(|error| anyhow!("cannot run {}: {error}", argv[0]))?;
+                // zanagsu: a session with no panes (zterm just up, or every
+                // pane closed) is an empty list, not a missing session: only
+                // a failed `zterm ls` (no session, no server) is.
+                if !output.status.success() {
+                    return Err(anyhow!("no {KIND} session {}", self.session));
+                }
+                String::from_utf8_lossy(&output.stdout).into_owned()
+            }
+        };
         let mut panes = parse_panes(&stdout);
         // zanagsu: Claude Code says it is there (its SessionStart hook) seconds
         // after it is on screen: until then its process in the pane says it,
