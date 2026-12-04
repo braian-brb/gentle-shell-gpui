@@ -50,13 +50,13 @@ set -u
 lanes=${GATE_LANES:-"hot-daily hot-follow:a hot-follow:b zterm-keys sync live:1 live:2 live:3 chat-media draft:a draft:b draft:c draft:d chat latency"}
 # Steps (by name) that run under nice -n 10.
 niced=""
-# Steps that run after the lanes, one by one and with nothing else: sync
-# (e2e-sync, 250 ms limits) failed EVERY parallel run (1-10 s late: the
-# follow tab, a rename) and passed alone each time. It is not CPU: it passed
-# beside the five lanes that spend no account plus 12 busy loops (load 16-23);
-# what delays it are the lanes running a real Claude Code (live, draft,
-# hot-follow). Run after them by design instead of failing and retrying.
-alone=${GATE_ALONE-sync}
+# Steps that run after the lanes, one by one and with nothing else
+# (GATE_ALONE="sync ..."): none. sync (e2e-sync, 250 ms limits) was here: it
+# failed every parallel run beside the lanes with a real Claude Code (1-10 s
+# late) until the rail went event-driven (zterm's events wake the Workspace,
+# 100ed465); since then it passes in its lane (3 of 3 full runs, 03/12) and
+# a red one is retried alone like any other step.
+alone=${GATE_ALONE-}
 # chat (e2e-chat.sh) and latency (e2e-latency.sh) came with their branches: a
 # tree without them skips them, and says so.
 optional="chat latency"
@@ -269,7 +269,11 @@ step() {
 # fight a loaded machine: draft, hot-follow, live). GATE_PAR=<n> fixes it.
 n_lanes=$(echo $lanes | wc -w)
 cpus=$(nproc)
-load=$(cut -d. -f1 /proc/loadavg 2>/dev/null || echo 0)
+# CPUs busy right now, from /proc/stat over half a second (the load average
+# still counts the gate that ended a minute ago and held the next one to 4).
+busy() { awk '/^cpu /{print $2+$3+$4+$7+$8, $5+$6}' /proc/stat; }
+b0=$(busy); sleep 0.5; b1=$(busy)
+load=$(echo "$b0 $b1" | awk -v c="$cpus" '{w=$3-$1; i=$4-$2; t=w+i; print (t > 0) ? int(c*w/t + 0.5) : 0}')
 par=${GATE_PAR:-}
 if [ -z "$par" ]; then
     par=$n_lanes
@@ -280,7 +284,7 @@ if [ -z "$par" ]; then
 fi
 [ "$par" -gt "$n_lanes" ] && par=$n_lanes
 [ "$par" -lt 1 ] && par=1
-[ "$par" -lt "$n_lanes" ] && echo "note  load $load on $cpus CPUs: $par of $n_lanes lanes at once"
+[ "$par" -lt "$n_lanes" ] && echo "note  $load of $cpus CPUs busy: $par of $n_lanes lanes at once"
 # A token per slot in a fifo (fd 8): a lane takes one to start and gives it back.
 mkfifo "$run/slots"
 exec 8<>"$run/slots"
