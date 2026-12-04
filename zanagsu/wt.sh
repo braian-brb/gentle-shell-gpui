@@ -48,7 +48,10 @@ seed() {
     if [ -z "$src" ]; then echo "wt: no warm target/$first to copy"; return; fi
     src=$(cd "$src" && pwd)
     t0=$(date +%s)
-    mkdir -p "$dst/target"
+    # Its own btrfs subvolume: snapper snapshots /home every hour and a
+    # snapshot stops there, so a deleted target is freed at once (not a week
+    # later, when the last snapshot holding it expires).
+    if [ ! -e "$dst/target" ]; then btrfs subvolume create "$dst/target" >/dev/null 2>&1 || mkdir -p "$dst/target"; fi
     for p in $profiles; do
         if [ -e "$dst/target/$p" ]; then echo "wt: target/$p already there, kept"; continue; fi
         # A profile the source lacks comes from where it was built last (its
