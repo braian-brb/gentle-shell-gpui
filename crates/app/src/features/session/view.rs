@@ -1399,7 +1399,13 @@ impl SessionView {
                         Block::Text(_) if !shows_text => {}
                         Block::Text(text) => {
                             if let Some((state, ..)) = self.markdown.get(&(ix, block_ix)) {
-                                let media = file_thumbs::media_in(text, &self.cwd, false);
+                                // perf3 72: the live block changes every delta
+                                // (a scan each); its chips show once it ends.
+                                let media = if *streaming {
+                                    Vec::new()
+                                } else {
+                                    file_thumbs::media_in(text, &self.cwd, false)
+                                };
                                 let chips = (!media.is_empty()).then(|| {
                                     file_thumbs::row(
                                         &format!("answer-media-{ix}-{block_ix}"),
