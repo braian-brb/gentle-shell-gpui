@@ -65,10 +65,11 @@
 set -u
 
 # zanagsu: software Vulkan and pixman unless GATE_GPU=1, so the e2e never take the GPU from the live desktop.
-# The e2e that type into a window and read it back (draft, sync, zterm-keys, chat) keep the real
-# GPU: with pixman the frame is slow enough that the desktop's own mirror race loses characters
-# and the lane goes red for a reason that has nothing to do with the change (gate 40312863).
-gpu_e2e="draft sync zterm-keys chat"
+# The e2e that type into a window and read it back (draft, sync, zterm-keys, chat, hot-follow)
+# keep the real GPU: with pixman the frame is slow enough that the desktop's own mirror race loses
+# characters and the lane goes red for a reason that has nothing to do with the change
+# (gates 40312863 and 6a29533d: hot-follow "erased: the box holds 'x'").
+gpu_e2e="draft sync zterm-keys chat hot-follow"
 if [ "${GATE_GPU-}" != 1 ] && [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
     export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
     export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
