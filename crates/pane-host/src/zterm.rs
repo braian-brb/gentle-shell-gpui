@@ -64,6 +64,9 @@ pub struct ZtermHost {
 struct CtlConn {
     stream: std::os::unix::net::UnixStream,
     next: u64,
+    /// Whether the last request left this process whole: past that, the
+    /// server may have acted on it even if its answer never came.
+    wrote: bool,
 }
 
 const CTL: u8 = 12;
@@ -76,7 +79,7 @@ impl CtlConn {
         let stream = std::os::unix::net::UnixStream::connect(path)?;
         stream.set_read_timeout(Some(CTL_TIMEOUT))?;
         stream.set_write_timeout(Some(CTL_TIMEOUT))?;
-        Ok(Self { stream, next: 1 })
+        Ok(Self { stream, next: 1, wrote: false })
     }
 
     /// One request and its reply: `Ok(Err(said))` is the server's own no.
@@ -84,7 +87,9 @@ impl CtlConn {
         use std::io::Write;
         let id = self.next;
         self.next += 1;
+        self.wrote = false;
         self.stream.write_all(&ctl_frame(id, &req.to_string()))?;
+        self.wrote = true;
         loop {
             let (kind, got, data) = read_frame(&mut self.stream)?;
             if kind != CTL_REPLY || got != id {
@@ -98,7 +103,7 @@ impl CtlConn {
             // zanagsu #55: said as `zterm` says it on stderr (`{"error",
             // "code"}`): a caller tells an ask's refusal by its `"code":"ask"`.
             let error = reply["error"].as_str().unwrap_or("zterm said no");
-            return Ok(Err(serde_json::json!({ "error": error, "code": reply["code"] }).to_string()));
+            return Ok(Err(serde_json::json!({ "error": error, "code": reply["code"].as_str().unwrap_or("server") }).to_string()));
         }
     }
 }
@@ -358,7 +363,21 @@ impl ZtermHost {
             }
             match conn.as_mut()?.request(req) {
                 Ok(answer) => return Some(answer),
-                Err(_) => *conn = None,
+                Err(_) => {
+                    let wrote = conn.as_ref().is_some_and(|conn| conn.wrote);
+                    *conn = None;
+                    // A `send` or `keys` that left and got no answer may have
+                    // reached the pane: sent again (here or by the command)
+                    // it would type twice. Said as `zterm` says it, which
+                    // does not retry these two either.
+                    if wrote && matches!(req["cmd"].as_str(), Some("send" | "keys")) {
+                        let said = serde_json::json!({
+                            "error": "the zterm server went away mid-request (the text may or may not have arrived)",
+                            "code": "upgrade",
+                        });
+                        return Some(Err(said.to_string()));
+                    }
+                }
             }
         }
         None
