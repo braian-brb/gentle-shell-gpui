@@ -47,7 +47,7 @@ EOF
 chmod +x "$tmp/bin/claude"
 export PATH="$tmp/bin:$PATH"
 # Past the welcome screen, straight to the workspace.
-echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
+echo '{ "onboarding": { "done": true }, "themeDecorations": "hidden" }' >"$tmp/data/settings.json"
 cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOF
 { "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" } } } }
 EOF

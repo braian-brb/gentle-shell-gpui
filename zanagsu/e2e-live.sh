@@ -57,7 +57,7 @@ chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
 # first turn starts before any (2 and 3, started on a free machine) read no
 # file and died at `wc -l` in 5 s.
 : >>"$tmp/trace.log"
-echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
+echo '{ "onboarding": { "done": true }, "themeDecorations": "hidden" }' >"$tmp/data/settings.json"
 cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOT
 { "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" } } } }
 EOT

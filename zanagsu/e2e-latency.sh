@@ -347,7 +347,7 @@ else
     # The desktop of e2e-sync.sh: its own config and data, profile zanagsu on
     # this zterm session, the bridge beside it (PATH first), no hot base.
     mkdir -p "$tmp/config/gentle-shell-gpui" "$tmp/data"
-    echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
+    echo '{ "onboarding": { "done": true }, "themeDecorations": "hidden" }' >"$tmp/data/settings.json"
     printf '{ "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "%s" } } } }\n' "$S" \
         >"$tmp/config/gentle-shell-gpui/app-profiles.json"
     printf 'output HEADLESS-1 resolution 1400x900\ndefault_border none\n' >"$tmp/sway.conf"
