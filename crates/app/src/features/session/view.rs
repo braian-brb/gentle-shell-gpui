@@ -170,6 +170,21 @@ pub(super) fn ensure_markdown_block(
 
 /// Whether `text` may hold a Mermaid block: most messages don't, and they
 /// skip [`shown_markdown`]'s copy.
+/// Give the heap freed by a dropped conversation back to the system (as
+/// the bridge does, `claude-direct/src/follow.rs`).
+fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's own call, no arguments to get wrong.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
 fn has_mermaid(text: &str) -> bool {
     text.contains("```mermaid") || text.contains("~~~mermaid")
 }
@@ -250,6 +265,15 @@ impl SessionView {
                 self.live.rail_hover = None;
                 // Keyed by item index: a rebuilt transcript has other items.
                 self.live.skills.clear();
+                // perf3 52: another conversation's diagrams and decoded
+                // images go with it. A new `Arc`, not `clear()`: drawings in
+                // flight finish into the old one, which drops with them.
+                self.diagrams = Default::default();
+                self.bubble_images = Default::default();
+                // glibc keeps the freed heap otherwise (+83 MB after opening
+                // a 50 000-record conversation and going back to a small one).
+                // Off the UI thread: trimming a big heap takes milliseconds.
+                cx.background_executor().spawn(async { trim_heap() }).detach();
             }
             let from = dirty.from.min(self.transcript.items.len());
             self.segment_plans.get_mut().retain(|&(ix, _), _| ix < from);
