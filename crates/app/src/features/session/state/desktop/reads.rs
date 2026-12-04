@@ -5,31 +5,41 @@
 //! orchestrator and the model pickers' default model
 //! (`list_agent_definitions`), Gentle Shell's own status (`get_status`),
 //! background-subagents policy (`get_background_subagents`,
-//! `set_background_subagents`) and sign-ins (`get_auth_status`), and the
-//! tab's own credentials reload (`reload_credentials`). Each method is used
+//! `set_background_subagents`), sign-ins (`get_auth_status`) and the
+//! anonymous-usage-telemetry consent (`get_telemetry`, `set_telemetry`), and
+//! the tab's own credentials reload (`reload_credentials`). Each method is used
 //! only when `capabilities` advertises it; otherwise the caller keeps its own
 //! path (session files, the stats file scan, the npm registry, the agent
 //! files and Pi's `settings.json`, no status, the policy files and
-//! `/gentle:background-subagents`, `auth.json`, a tab restart; the model
-//! pickers omit the default) and nothing is sent.
+//! `/gentle:background-subagents`, `auth.json`, a tab restart, the update
+//! notice on the telemetry row; the model pickers omit the default) and nothing
+//! is sent.
 //!
 //! Requests wait for the shared slot in a queue, like the config stores; each
 //! is answered once, as an outcome for its ticket that the screen takes.
 //! A `session_switching` answer means a switch was in flight: nothing was
 //! done, so screen requests are queued again (a few times) instead of failing.
-//! The default-model read never retries. These methods emit no event of their own.
+//! The default-model read never retries. Of these methods only
+//! `telemetry_changed` is pushed by the server, and it is kept here for the
+//! screen to re-render from.
 
 use std::collections::VecDeque;
 
+use gpui_kit::App;
 use pi_rpc::desktop_rpc::{
     AgentDefinitions, AuthStatus, BackgroundPolicy, BackgroundSubagents, Capabilities,
-    DesktopErrorCode, DesktopMethod, DesktopRecord, DesktopResponse, DesktopRpcError,
+    DesktopErrorCode, DesktopEvent, DesktopMethod, DesktopRecord, DesktopResponse, DesktopRpcError,
     DesktopSession, ListSessionsQuery, ReloadCredentials, SessionList, SessionsScope,
     SetBackgroundSubagentsResult, ShellStatus, StatsRange, StatsScope, SwitchSessionResult,
-    UpdateStatus, UsageStats,
+    Telemetry, UpdateStatus, UsageStats,
 };
 
 use super::Send;
+use crate::shared::language;
+
+/// The one event these methods have: the telemetry policy changed outside
+/// this channel, with exactly the `get_telemetry` payload.
+const TELEMETRY_CHANGED: &str = "telemetry_changed";
 
 /// Identifies one queued read; never rewound, so a ticket from before a reset
 /// never matches.
@@ -89,6 +99,12 @@ pub(crate) enum ReadRequest {
     AuthStatus,
     /// Make this session pick up credentials added or removed elsewhere.
     ReloadCredentials,
+    /// The telemetry consent as gentle-ai derives it.
+    Telemetry,
+    /// Write the telemetry consent; the answer is the re-read policy.
+    SetTelemetry {
+        enabled: bool,
+    },
 }
 
 impl ReadRequest {
@@ -105,6 +121,8 @@ impl ReadRequest {
             Self::SetBackgroundSubagents { .. } => DesktopMethod::SetBackgroundSubagents,
             Self::AuthStatus => DesktopMethod::GetAuthStatus,
             Self::ReloadCredentials => DesktopMethod::ReloadCredentials,
+            Self::Telemetry => DesktopMethod::GetTelemetry,
+            Self::SetTelemetry { .. } => DesktopMethod::SetTelemetry,
         }
     }
 
@@ -131,6 +149,8 @@ impl ReadRequest {
             } => session.issue_set_background_subagents(*policy, confirmation_token.as_deref()),
             Self::AuthStatus => session.issue(DesktopMethod::GetAuthStatus),
             Self::ReloadCredentials => session.issue(DesktopMethod::ReloadCredentials),
+            Self::Telemetry => session.issue(DesktopMethod::GetTelemetry),
+            Self::SetTelemetry { enabled } => session.issue_set_telemetry(*enabled),
         }
     }
 }
@@ -157,17 +177,42 @@ pub(crate) enum ReadFailure {
     Failure(String),
 }
 
+/// The text a read's failure is said in: the interface language is read where
+/// there is an `&App`, so [`ReadFailure`] stays pure data.
+pub(crate) struct Words {
+    not_offered: String,
+    timeout: String,
+    dropped: String,
+    failed_prefix: String,
+}
+
+impl Words {
+    pub(crate) fn read(cx: &App) -> Self {
+        Self {
+            not_offered: language::text(cx, "session.state.reads.not_offered"),
+            timeout: language::text(cx, "session.state.reads.timeout"),
+            dropped: language::text(cx, "session.state.reads.dropped"),
+            failed_prefix: language::text(cx, "session.state.reads.failed_prefix"),
+        }
+    }
+}
+
 impl ReadFailure {
+    /// The words a failure's message is made of. A screen outside this feature
+    /// holds a [`ReadFailure`] but cannot name this type, so it asks for the
+    /// words here.
+    pub(crate) fn words(cx: &App) -> Words {
+        Words::read(cx)
+    }
+
     /// What a screen says about it.
-    pub(crate) fn message(&self) -> String {
+    pub(crate) fn message(&self, words: &Words) -> String {
         match self {
-            Self::NotOffered | Self::Unsupported => {
-                "This Gentle Shell does not offer that over Desktop.".to_string()
-            }
+            Self::NotOffered | Self::Unsupported => words.not_offered.clone(),
             Self::Refused { message, .. } => message.clone(),
-            Self::Timeout => "Gentle Shell did not answer in time.".to_string(),
-            Self::Dropped => "Gentle Shell restarted before it answered.".to_string(),
-            Self::Failure(error) => format!("The request failed ({error})."),
+            Self::Timeout => words.timeout.clone(),
+            Self::Dropped => words.dropped.clone(),
+            Self::Failure(error) => format!("{} ({error}).", words.failed_prefix),
         }
     }
 
@@ -194,6 +239,9 @@ pub(crate) enum ReadOutcome {
     BackgroundSubagentsSet(SetBackgroundSubagentsResult),
     AuthStatus(AuthStatus),
     CredentialsReloaded(ReloadCredentials),
+    /// The telemetry consent, as `get_telemetry` read it or `set_telemetry`
+    /// answered it: the answer's state is the one to show.
+    Telemetry(Telemetry),
     Failed(ReadFailure),
 }
 
@@ -226,6 +274,8 @@ pub(in crate::features::session) struct Reads {
     /// Bumped per request, so an old timer cannot drop a newer one.
     generation: u64,
     outcomes: Vec<(ReadTicket, ReadOutcome)>,
+    /// The last `telemetry_changed` payload nobody took.
+    telemetry: Option<Telemetry>,
     /// A request was queued again behind a switch: nothing is sent until the
     /// wiring's short delay releases the queue.
     held: bool,
@@ -349,6 +399,7 @@ impl Reads {
     /// answered `Dropped`. Outcomes already answered stay for their screen.
     pub(in crate::features::session) fn reset(&mut self) {
         self.capabilities = None;
+        self.telemetry = None;
         if let Some(queued) = self.in_flight.take() {
             self.answer(queued.ticket, ReadOutcome::Failed(ReadFailure::Dropped));
         }
@@ -369,6 +420,22 @@ impl Reads {
     pub(in crate::features::session) fn take(&mut self, ticket: ReadTicket) -> Option<ReadOutcome> {
         let index = self.outcomes.iter().position(|(t, _)| *t == ticket)?;
         Some(self.outcomes.remove(index).1)
+    }
+
+    /// A pushed record: `telemetry_changed` carries exactly the
+    /// `get_telemetry` payload, so the screen re-renders from it. Every other
+    /// event is not this slice's.
+    pub(in crate::features::session) fn apply_event(&mut self, event: &DesktopEvent) {
+        if event.event == TELEMETRY_CHANGED
+            && let Ok(state) = event.telemetry_changed()
+        {
+            self.telemetry = Some(state);
+        }
+    }
+
+    /// The last pushed telemetry policy, once, if one arrived.
+    pub(in crate::features::session) fn take_telemetry_event(&mut self) -> Option<Telemetry> {
+        self.telemetry.take()
     }
 
     fn answer(&mut self, ticket: ReadTicket, outcome: ReadOutcome) {
@@ -423,6 +490,10 @@ impl Reads {
             ReadRequest::ReloadCredentials => response
                 .reload_credentials()
                 .map(ReadOutcome::CredentialsReloaded),
+            ReadRequest::Telemetry => response.telemetry().map(ReadOutcome::Telemetry),
+            ReadRequest::SetTelemetry { .. } => {
+                response.set_telemetry().map(ReadOutcome::Telemetry)
+            }
         };
         let outcome = match decoded {
             Ok(outcome) => outcome,
@@ -483,6 +554,8 @@ pub(in crate::features::session) fn is_read(method: DesktopMethod) -> bool {
             | DesktopMethod::SetBackgroundSubagents
             | DesktopMethod::GetAuthStatus
             | DesktopMethod::ReloadCredentials
+            | DesktopMethod::GetTelemetry
+            | DesktopMethod::SetTelemetry
     )
 }
 
@@ -499,7 +572,8 @@ mod live;
 mod tests {
     use pi_rpc::desktop_rpc::{
         BackgroundPolicy, DesktopErrorCode, DesktopMethod, ListSessionsQuery, PROMPT_COMMAND,
-        SCHEMA, SessionsScope, SetBackgroundSubagentsOutcome, StatsRange, StatsScope, WIDGET_KEY,
+        SCHEMA, SessionsScope, SetBackgroundSubagentsOutcome, StatsRange, StatsScope,
+        TelemetryToggle, WIDGET_KEY,
     };
     use pi_rpc::{UiMethod, UiRequest};
     use serde_json::{Value, json};
@@ -1029,6 +1103,128 @@ mod tests {
             applied.outcome,
             SetBackgroundSubagentsOutcome::Applied { changed: true }
         );
+    }
+
+    /// Gentle Shell 5.1.0 advertises the telemetry pair and its watcher's
+    /// event; 4.8.0 offers neither, so nothing is ever sent to it.
+    #[test]
+    fn telemetry_is_asked_only_of_a_shell_that_advertises_it() {
+        let mut old = main_shell();
+        for method in [DesktopMethod::GetTelemetry, DesktopMethod::SetTelemetry] {
+            assert_eq!(old.reads_support(method), ReadSupport::Legacy);
+        }
+        assert_eq!(
+            old.reads_enqueue(ReadRequest::Telemetry),
+            Err(ReadFailure::NotOffered)
+        );
+        assert_eq!(
+            old.reads_enqueue(ReadRequest::SetTelemetry { enabled: true }),
+            Err(ReadFailure::NotOffered)
+        );
+        assert!(old.session().pending().is_none(), "nothing was sent");
+
+        let mut methods = RELEASE_METHODS.to_vec();
+        methods.extend(["get_telemetry", "set_telemetry"]);
+        let mut desktop = probed(&methods);
+        let read = desktop.reads_enqueue(ReadRequest::Telemetry).unwrap();
+        let (id, payload) = sent(&desktop.reads_pump().sends);
+        assert_eq!(
+            (payload["method"].as_str(), &payload["params"]),
+            (Some("get_telemetry"), &json!({}))
+        );
+        let _ = desktop.reads_apply(&ok(&id, telemetry_data()));
+        let Some(ReadOutcome::Telemetry(state)) = desktop.reads_take(read) else {
+            panic!("the policy");
+        };
+        assert_eq!(state.toggle, TelemetryToggle::On);
+
+        // The write sends exactly `{ enabled }`, and the row follows the
+        // answer it returns, never the option that was clicked.
+        let write = desktop
+            .reads_enqueue(ReadRequest::SetTelemetry { enabled: true })
+            .unwrap();
+        let (id, payload) = sent(&desktop.reads_pump().sends);
+        assert_eq!(
+            (payload["method"].as_str(), &payload["params"]),
+            (Some("set_telemetry"), &json!({"enabled": true}))
+        );
+        let mut answered = telemetry_data();
+        answered["enabled"] = json!(false);
+        answered["reason"] = json!("disabled");
+        answered["toggle"] = json!("off");
+        let _ = desktop.reads_apply(&ok(&id, answered));
+        let Some(ReadOutcome::Telemetry(state)) = desktop.reads_take(write) else {
+            panic!("the re-read policy");
+        };
+        assert_eq!(
+            state.toggle,
+            TelemetryToggle::Off,
+            "the answer's state, not the requested one"
+        );
+    }
+
+    /// Every documented `telemetry_*` refusal reaches the screen as itself, so
+    /// each one can be said in its own words and no state is invented.
+    #[test]
+    fn telemetry_refusals_keep_their_codes() {
+        let mut methods = RELEASE_METHODS.to_vec();
+        methods.extend(["get_telemetry", "set_telemetry"]);
+        let mut desktop = probed(&methods);
+        for code in [
+            "telemetry_binary_missing",
+            "telemetry_timeout",
+            "telemetry_command_failed",
+            "telemetry_output_invalid",
+            "telemetry_policy_unsupported",
+        ] {
+            let ticket = desktop.reads_enqueue(ReadRequest::Telemetry).unwrap();
+            let (id, _) = sent(&desktop.reads_pump().sends);
+            let _ = desktop.reads_apply(&error(&id, code));
+            let Some(ReadOutcome::Failed(failure)) = desktop.reads_take(ticket) else {
+                panic!("{code} is a failure");
+            };
+            assert_eq!(
+                failure.code().map(DesktopErrorCode::as_str),
+                Some(code),
+                "{code}"
+            );
+        }
+    }
+
+    /// `telemetry_changed` is the channel's record (not a read's answer) and
+    /// carries exactly the `get_telemetry` payload: it is taken once and
+    /// re-renders the row.
+    #[test]
+    fn a_pushed_telemetry_change_is_taken_once() {
+        let mut methods = RELEASE_METHODS.to_vec();
+        methods.extend(["get_telemetry", "set_telemetry"]);
+        let mut desktop = probed(&methods);
+        assert_eq!(desktop.take_telemetry_event(), None, "nothing pushed yet");
+
+        let _ = desktop.ui(&widget(json!({
+            "schema": SCHEMA, "kind": "event", "seq": 1, "event": "telemetry_changed",
+            "data": telemetry_data(),
+        })));
+        let Some(state) = desktop.take_telemetry_event() else {
+            panic!("the pushed policy");
+        };
+        assert_eq!(state.toggle, TelemetryToggle::On);
+        assert_eq!(desktop.take_telemetry_event(), None, "taken once");
+
+        // Any other event is not this slice's.
+        let _ = desktop.ui(&widget(json!({
+            "schema": SCHEMA, "kind": "event", "seq": 2, "event": "config_changed",
+            "data": {"store": "persona", "scope": "global", "revision": "sha256:r1", "status": "ok"},
+        })));
+        assert_eq!(desktop.take_telemetry_event(), None);
+    }
+
+    /// Decode through the adapter's own parser, on the real wire shape.
+    fn telemetry_data() -> serde_json::Value {
+        json!({
+            "enabled": false, "source": "default", "reason": "enrollment_pending",
+            "toggle": "on", "locked": false,
+        })
     }
 
     #[test]

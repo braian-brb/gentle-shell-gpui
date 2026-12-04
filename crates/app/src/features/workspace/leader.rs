@@ -93,6 +93,11 @@ impl LeaderSelection {
         }
         Choice::Keep
     }
+
+    /// The which-key panel for the keys pressed so far.
+    pub(super) fn hint(&self, map: &Keymap) -> Option<which_key::WhichKey> {
+        which_key::sequence_hint(&self.input, &self.context, map)
+    }
 }
 
 impl Workspace {

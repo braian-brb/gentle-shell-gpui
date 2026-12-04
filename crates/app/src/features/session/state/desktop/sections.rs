@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use gentle_core::commands::SlashCommand;
 use gentle_core::tools::TodoTask;
 use pi_rpc::desktop_rpc::{
-    Capabilities, CommandSource, DesktopEvent, SessionContext, SessionPendingQuestion,
-    SessionSection, SessionSections,
+    Capabilities, CommandSource, DesktopEvent, PendingQuestionKind, SessionContext,
+    SessionPendingQuestion, SessionSection, SessionSections,
 };
 
 /// The event that carries the sections that changed.
@@ -23,9 +23,11 @@ pub(in crate::features::session) const SESSION_SNAPSHOT: &str = "session_snapsho
 
 /// The sections the tab reads. The others have their own sources here (the
 /// supervision lists, the Profiles screen, git, `get_session_stats` for the
-/// cost), so they are not asked.
-pub(in crate::features::session) const SECTIONS: [SessionSection; 5] = [
+/// cost), so they are not asked. `profiles` is read only for the routes of
+/// the session's profile, which scope the plan-limits chip.
+pub(in crate::features::session) const SECTIONS: [SessionSection; 6] = [
     SessionSection::Context,
+    SessionSection::Profiles,
     SessionSection::Todo,
     SessionSection::Activity,
     SessionSection::PendingQuestion,
@@ -133,6 +135,27 @@ impl Sections {
             .as_deref()
     }
 
+    /// The models the session's profile routes to, as the feed lists them:
+    /// its orchestrator, then each agent role (`provider/id`, a bare id or
+    /// `inherit`). Empty without a profile, when the profile is past the
+    /// feed's cap, or before the feed reports one.
+    pub(in crate::features::session) fn profile_routes(&self) -> impl Iterator<Item = &str> {
+        let profiles = self
+            .current
+            .as_ref()
+            .and_then(|sections| sections.profiles.as_ref()?.as_ref());
+        let item = profiles.and_then(|profiles| {
+            let active = profiles.active.as_deref()?;
+            profiles.items.iter().find(|item| item.name == active)
+        });
+        item.into_iter().flat_map(|item| {
+            item.orchestrator
+                .iter()
+                .map(|route| route.model.as_str())
+                .chain(item.roles.iter().map(|route| route.model.as_str()))
+        })
+    }
+
     /// The question the session waits on, once it has waited
     /// [`QUESTION_GRACE`] at `now`.
     pub(in crate::features::session) fn pending_question(
@@ -142,6 +165,17 @@ impl Sections {
         let question = self.current.as_ref()?.pending_question.as_ref()?.as_ref()?;
         let (_, seen) = self.question_seen.as_ref()?;
         (now.saturating_duration_since(*seen) >= QUESTION_GRACE).then_some(question)
+    }
+
+    /// The `ask_user_question` questionnaire the session waits on, right
+    /// away: its dialogs are already open, so no grace applies.
+    pub(in crate::features::session) fn questionnaire(&self) -> Option<&SessionPendingQuestion> {
+        self.current
+            .as_ref()?
+            .pending_question
+            .as_ref()?
+            .as_ref()
+            .filter(|question| question.kind == PendingQuestionKind::Questionnaire)
     }
 
     /// Whether a question waits that is not shown yet.
@@ -165,6 +199,7 @@ impl Sections {
                         description: command.description.clone().unwrap_or_default(),
                         terminal: command.terminal,
                         pending: command.rpc == Some(false),
+                        source: None,
                     })
                     .collect()
             })
@@ -189,6 +224,7 @@ impl Sections {
                             &command.name,
                             command.rpc,
                         ),
+                        source: None,
                     })
                     .collect()
             })
@@ -370,7 +406,7 @@ mod tests {
         let (mut desktop, send) = probe(MAIN);
         assert_eq!(
             params(&send),
-            json!({"sections": ["context", "todo", "activity", "pendingQuestion", "commands"]})
+            json!({"sections": ["context", "profiles", "todo", "activity", "pendingQuestion", "commands"]})
         );
         desktop.ui(&snapshot(send.request.request_id(), 3, Some(session())));
         assert!(desktop.take_sections_changed());
@@ -426,7 +462,7 @@ mod tests {
         assert_eq!(sends.len(), 1, "a gap asks again");
         assert_eq!(
             params(&sends[0])["sections"].as_array().map(Vec::len),
-            Some(5)
+            Some(6)
         );
         let mut fresh = session();
         fresh["activity"]["phaseLabel"] = json!("verifying…");
@@ -454,6 +490,39 @@ mod tests {
         // A later gap reads the legacy way too.
         let sends = desktop.ui(&event(5, json!({}))).sends;
         assert_eq!(params(&sends[0]), json!({}));
+    }
+
+    #[test]
+    fn profile_routes_are_the_session_profile_s() {
+        let (mut desktop, send) = probe(MAIN);
+        desktop.ui(&snapshot(send.request.request_id(), 1, Some(session())));
+        assert_eq!(desktop.sections().profile_routes().count(), 0);
+        let item = |name: &str, orchestrator: &str, worker: &str| {
+            json!({
+                "name": name, "tier": null, "mode": "organic",
+                "orchestrator": {"model": orchestrator, "thinking": "medium", "tier": null},
+                "roles": [{"agent": "gentle-ai-worker", "model": worker, "thinking": "inherit"}],
+                "truncated": false,
+            })
+        };
+        let profiles = |active: Value| {
+            json!({"profiles": {
+                "active": active, "default": "claude", "truncated": false,
+                "items": [
+                    item("claude", "claude-bridge/claude-opus", "claude-bridge/claude-sonnet"),
+                    item("mixed", "claude-bridge/claude-opus", "opencode-go/glm-5"),
+                ],
+            }})
+        };
+        desktop.ui(&event(2, profiles(json!("mixed"))));
+        assert_eq!(
+            desktop.sections().profile_routes().collect::<Vec<_>>(),
+            ["claude-bridge/claude-opus", "opencode-go/glm-5"],
+            "the session's profile, not the store's default"
+        );
+        // No profile routes this session: nothing beyond its own model.
+        desktop.ui(&event(3, profiles(Value::Null)));
+        assert_eq!(desktop.sections().profile_routes().count(), 0);
     }
 
     #[test]

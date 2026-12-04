@@ -27,7 +27,7 @@ impl PaletteView {
     fn run_selected(&mut self, cx: &mut Context<Self>) {
         let last = self.rows.len().saturating_sub(1);
         if let Some(row) = self.rows.get(self.selected.min(last)) {
-            Self::run(&row.action, row.meta == "SOON", cx);
+            Self::run(&row.action, row.pending, cx);
         }
     }
 
@@ -35,14 +35,14 @@ impl PaletteView {
         let len = CATEGORIES.len();
         let index = CATEGORIES
             .iter()
-            .position(|(c, _)| *c == self.category)
+            .position(|c| *c == self.category)
             .unwrap_or(0);
         let next = if forward {
             (index + 1) % len
         } else {
             (index + len - 1) % len
         };
-        self.set_category(CATEGORIES[next].0, window, cx);
+        self.set_category(CATEGORIES[next], window, cx);
     }
 
     pub(super) fn start_rename(

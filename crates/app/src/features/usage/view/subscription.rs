@@ -11,7 +11,7 @@ use pi_rpc::desktop_rpc::UsageRefresh;
 use super::status_line;
 use crate::features::usage::credentials::{CardState, ProviderCard};
 use crate::features::usage::{UsageState, UsageView, now_ms};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// Meter fill by how much of the window is spent. The 80/95 thresholds are
 /// gentle-core's `limit_tone`, shared with the plan-limits chip and the
@@ -27,10 +27,16 @@ fn bar_color(percent: f64) -> Hsla {
     }
 }
 
+/// The minutes a fetch is old, for the card's freshness line.
+fn updated_minutes(fetched_at: i64, now: i64) -> i64 {
+    (now - fetched_at) / 60_000
+}
+
 /// The Usage screen's "updated Nm ago" line, shared with the session's
-/// plan-limits chip.
+/// plan-limits chip. English, because that chip composes it with no `&App`
+/// (`session/view/plan_limits.rs`); the card draws [`updated_line`].
 pub(crate) fn updated_ago(fetched_at: i64, now: i64) -> String {
-    let minutes = (now - fetched_at) / 60_000;
+    let minutes = updated_minutes(fetched_at, now);
     if minutes < 1 {
         "updated just now".into()
     } else {
@@ -38,8 +44,22 @@ pub(crate) fn updated_ago(fetched_at: i64, now: i64) -> String {
     }
 }
 
+/// The same line in the interface language.
+fn updated_line(fetched_at: i64, now: i64, cx: &App) -> String {
+    let minutes = updated_minutes(fetched_at, now);
+    if minutes < 1 {
+        language::text(cx, "usage.card.updated_now")
+    } else {
+        format!(
+            "{} {minutes}{}",
+            language::text(cx, "usage.card.updated_prefix"),
+            language::text(cx, "usage.card.updated_suffix")
+        )
+    }
+}
+
 impl UsageView {
-    pub(super) fn render_usage(&self) -> AnyElement {
+    pub(super) fn render_usage(&self, cx: &App) -> AnyElement {
         let (cards, others, empty) = match &self.usage {
             UsageState::Loading => {
                 return h_flex()
@@ -47,7 +67,7 @@ impl UsageView {
                     .text_sm()
                     .text_color(ui::muted())
                     .child(Spinner::new().small().color(ui::muted()))
-                    .child("Reading subscription usage…")
+                    .child(language::text(cx, "usage.loading.subscription"))
                     .into_any_element();
             }
             UsageState::Failed(error) => {
@@ -63,7 +83,7 @@ impl UsageView {
                                     .small()
                                     .text_color(ui::danger()),
                             )
-                            .child(ui::section_label("Could not read subscription usage")),
+                            .child(ui::section_label(language::text(cx, "usage.error.read"))),
                     )
                     .child(
                         div()
@@ -82,35 +102,36 @@ impl UsageView {
         let now = now_ms();
         v_flex()
             .gap_3()
-            .child(ui::section_label("Subscriptions"))
+            .child(ui::section_label(language::text(
+                cx,
+                "usage.section.subscriptions",
+            )))
             .when(cards.is_empty(), |d| {
                 d.child(
                     ui::card().p_4().child(
                         div()
                             .text_sm()
                             .text_color(ui::muted())
-                            .child(empty.message()),
+                            .child(language::text(cx, empty.key())),
                     ),
                 )
             })
             .children(
-                cards
-                    .iter()
-                    .enumerate()
-                    .map(|(i, card)| ui::appear(("usage-card", i), Self::render_card(card, now))),
+                cards.iter().enumerate().map(|(i, card)| {
+                    ui::appear(("usage-card", i), Self::render_card(card, now, cx))
+                }),
             )
             .when(!others.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(ui::faint())
-                        .child(format!("No subscription usage for: {}", others.join(", "))),
-                )
+                d.child(div().text_xs().text_color(ui::faint()).child(format!(
+                    "{} {}",
+                    language::text(cx, "usage.others.prefix"),
+                    others.join(", ")
+                )))
             })
             .into_any_element()
     }
 
-    fn render_card(card: &ProviderCard, now: i64) -> Div {
+    fn render_card(card: &ProviderCard, now: i64, cx: &App) -> Div {
         let (plan, fetched_at) = match &card.state {
             CardState::Ready(usage) => (usage.plan.clone(), Some(usage.fetched_at)),
             CardState::Pending(Some(usage)) | CardState::Stale(Some(usage)) => {
@@ -119,12 +140,30 @@ impl UsageView {
             _ => (None, None),
         };
         let status = match &card.state {
-            CardState::Loading => Some(ui::chip("fetching", ui::info())),
-            CardState::SignIn(_) => Some(ui::chip("signed out", ui::warning())),
-            CardState::Failed(_) => Some(ui::chip("error", ui::danger())),
-            CardState::Pending(_) => Some(ui::chip("pending", ui::info())),
-            CardState::Stale(_) => Some(ui::chip("stale", ui::warning())),
-            CardState::Unavailable => Some(ui::chip("unavailable", ui::muted())),
+            CardState::Loading => Some(ui::chip(
+                language::text(cx, "usage.card.status.fetching"),
+                ui::info(),
+            )),
+            CardState::SignIn(_) => Some(ui::chip(
+                language::text(cx, "usage.card.status.signed_out"),
+                ui::warning(),
+            )),
+            CardState::Failed(_) => Some(ui::chip(
+                language::text(cx, "usage.card.status.error"),
+                ui::danger(),
+            )),
+            CardState::Pending(_) => Some(ui::chip(
+                language::text(cx, "usage.card.status.pending"),
+                ui::info(),
+            )),
+            CardState::Stale(_) => Some(ui::chip(
+                language::text(cx, "usage.card.status.stale"),
+                ui::warning(),
+            )),
+            CardState::Unavailable => Some(ui::chip(
+                language::text(cx, "usage.card.status.unavailable"),
+                ui::muted(),
+            )),
             CardState::Note(_) | CardState::Ready(_) => None,
         };
         let body: AnyElement = match &card.state {
@@ -133,28 +172,33 @@ impl UsageView {
                 .text_xs()
                 .text_color(ui::muted())
                 .child(Spinner::new().xsmall().color(ui::muted()))
-                .child("Fetching usage…")
+                .child(language::text(cx, "usage.card.fetching"))
                 .into_any_element(),
-            CardState::Note(note) => {
-                status_line(ui::muted(), None, note.clone()).into_any_element()
+            CardState::Note(key) => {
+                status_line(ui::muted(), None, language::text(cx, key)).into_any_element()
             }
-            CardState::SignIn(note) => {
-                status_line(ui::warning(), Some(IconName::LogIn), note.clone()).into_any_element()
-            }
+            CardState::SignIn(key) => status_line(
+                ui::warning(),
+                Some(IconName::LogIn),
+                language::text(cx, key),
+            )
+            .into_any_element(),
             CardState::Failed(error) => {
-                status_line(ui::danger(), Some(IconName::CircleAlert), error.clone())
+                status_line(ui::danger(), Some(IconName::CircleAlert), error.text(cx))
                     .into_any_element()
             }
             CardState::Unavailable => status_line(
                 ui::muted(),
                 None,
-                "No subscription usage is available for this provider.",
+                language::text(cx, "usage.card.unavailable"),
             )
             .into_any_element(),
-            CardState::Stale(None) => {
-                status_line(ui::muted(), None, "No subscription usage reported yet.")
-                    .into_any_element()
-            }
+            CardState::Stale(None) => status_line(
+                ui::muted(),
+                None,
+                language::text(cx, "usage.card.nothing_reported"),
+            )
+            .into_any_element(),
             CardState::Ready(usage)
             | CardState::Pending(Some(usage))
             | CardState::Stale(Some(usage)) => v_flex()
@@ -163,7 +207,7 @@ impl UsageView {
                     usage
                         .limits
                         .iter()
-                        .map(|limit| Self::render_limit(limit, now)),
+                        .map(|limit| Self::render_limit(limit, now, cx)),
                 )
                 .into_any_element(),
         };
@@ -182,12 +226,17 @@ impl UsageView {
                             .text_color(ui::champagne())
                             .child(card.title.clone()),
                     )
+                    // The agent tab's session spends from it (its model or a
+                    // route of its profile), as the terminal panel marks it.
+                    .when(card.in_use, |d| {
+                        d.child(ui::chip("in use", ui::success()).flex_shrink_0())
+                    })
                     .when_some(plan, |d, plan| {
                         d.child(ui::chip(plan, ui::accent()).flex_shrink_0())
                     })
                     .children(status)
                     .when_some(card.refresh, |d, refresh| {
-                        d.child(Self::refresh_chip(refresh).flex_shrink_0())
+                        d.child(Self::refresh_chip(refresh, cx).flex_shrink_0())
                     })
                     .child(div().flex_1())
                     .when_some(fetched_at, |d, at| {
@@ -197,7 +246,7 @@ impl UsageView {
                                 .truncate()
                                 .text_xs()
                                 .text_color(ui::faint())
-                                .child(updated_ago(at, now)),
+                                .child(updated_line(at, now, cx)),
                         )
                     }),
             )
@@ -205,14 +254,20 @@ impl UsageView {
     }
 
     /// Whether the server can refresh this provider's usage on request.
-    fn refresh_chip(refresh: UsageRefresh) -> Div {
+    fn refresh_chip(refresh: UsageRefresh, cx: &App) -> Div {
         match refresh {
-            UsageRefresh::Unsupported => ui::chip("refresh unsupported", ui::muted()),
-            UsageRefresh::OutOfScope => ui::chip("refresh out of scope", ui::muted()),
+            UsageRefresh::Unsupported => ui::chip(
+                language::text(cx, "usage.card.refresh_unsupported"),
+                ui::muted(),
+            ),
+            UsageRefresh::OutOfScope => ui::chip(
+                language::text(cx, "usage.card.refresh_out_of_scope"),
+                ui::muted(),
+            ),
         }
     }
 
-    fn render_limit(limit: &UsageLimit, now: i64) -> AnyElement {
+    fn render_limit(limit: &UsageLimit, now: i64, cx: &App) -> AnyElement {
         v_flex()
             .gap_2()
             .child(
@@ -229,14 +284,17 @@ impl UsageView {
                             .child(limit.name.clone()),
                     )
                     .when(limit.limit_reached, |d| {
-                        d.child(ui::chip("limit reached", ui::danger()).flex_shrink_0())
+                        d.child(
+                            ui::chip(language::text(cx, "usage.card.limit_reached"), ui::danger())
+                                .flex_shrink_0(),
+                        )
                     }),
             )
             .children(limit.windows.iter().map(|window| {
                 let percent = window.used_percent.max(0.0);
                 let color = bar_color(percent);
                 let label = if window.label.is_empty() {
-                    "period".to_string()
+                    language::text(cx, "usage.card.period")
                 } else {
                     window.label.clone()
                 };

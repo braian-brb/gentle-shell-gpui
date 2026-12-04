@@ -31,6 +31,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::shared::floating::{self, CardState, DragKind, Mode};
+use crate::shared::language;
 use crate::shared::ui;
 
 pub mod automation;
@@ -310,7 +311,7 @@ const PUMP_EVERY: Duration = Duration::from_millis(16);
 const PUMP_IDLE: Duration = Duration::from_millis(100);
 
 /// `bounds` (window coordinates) as `wry` takes them.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn logical_rect(bounds: Bounds<Pixels>) -> wry::Rect {
     wry::Rect {
         position: wry::dpi::LogicalPosition::new(
@@ -795,7 +796,10 @@ impl BrowserPanel {
     }
 
     fn start_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Profile name"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "browser.profiles.name_placeholder"))
+        });
         input.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe_in(&input, window, |this, input, event, _, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -933,7 +937,10 @@ impl BrowserPanel {
         let maximized = self.card.maximized();
         let docked = self.mode() == Mode::Docked;
         let preferred_docked = self.mode == Mode::Docked;
-        let profile_label = self.profile(cx).label();
+        let profile = self.profile(cx);
+        let profile_label = profile
+            .name_part()
+            .unwrap_or_else(|| language::text(cx, profile.label_key()));
         h_flex()
             .id("browser-header")
             .h(rems(floating::HEADER / 16.))
@@ -987,8 +994,8 @@ impl BrowserPanel {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Bot).text_color(ui::accent()))
-                                .label("Take over")
-                                .tooltip("An agent is driving this page · take it back")
+                                .label(language::text(cx, "browser.take_over"))
+                                .tooltip(language::text(cx, "browser.take_over_tip"))
                                 .on_click(cx.listener(|this, _, _, cx| this.set_driven(false, cx))),
                         )
                     })
@@ -997,8 +1004,8 @@ impl BrowserPanel {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::User))
-                            .label(profile_label.0)
-                            .tooltip("Where this page keeps its cookies and sign-ins")
+                            .label(profile_label)
+                            .tooltip(language::text(cx, "browser.profile_tip"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let next = if this.choosing.is_some() {
                                     None
@@ -1013,7 +1020,7 @@ impl BrowserPanel {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::RotateCw))
-                            .tooltip("Reload")
+                            .tooltip(language::text(cx, "browser.reload"))
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     )
                     .child(
@@ -1021,7 +1028,7 @@ impl BrowserPanel {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::ArrowUpRight))
-                            .tooltip("Open in your browser")
+                            .tooltip(language::text(cx, "browser.open_external"))
                             .on_click(move |_, _, cx| external::open(&url, cx)),
                     )
                     .child(
@@ -1034,9 +1041,13 @@ impl BrowserPanel {
                                 IconName::PanelRight
                             }))
                             .tooltip(if preferred_docked {
-                                if docked { "Float" } else { "Keep floating" }
+                                if docked {
+                                    language::text(cx, "browser.mode.float")
+                                } else {
+                                    language::text(cx, "browser.mode.keep_floating")
+                                }
                             } else {
-                                "Dock to the right"
+                                language::text(cx, "browser.mode.dock")
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_mode(
@@ -1058,14 +1069,14 @@ impl BrowserPanel {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Minimize2))
-                                    .label("Restore")
-                                    .tooltip("Restore · Esc")
+                                    .label(language::text(cx, "browser.restore"))
+                                    .tooltip(language::text(cx, "browser.restore_tip"))
                             } else {
                                 Button::new("browser-maximize")
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Maximize2))
-                                    .tooltip("Maximize")
+                                    .tooltip(language::text(cx, "browser.maximize"))
                             }
                             .on_click(
                                 cx.listener(|this, _, window, cx| {
@@ -1079,7 +1090,7 @@ impl BrowserPanel {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Minus))
-                            .tooltip("Hide · it stays in the top bar")
+                            .tooltip(language::text(cx, "browser.hide_tip"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(BrowserEvent::Hide))),
                     )
                     .child(
@@ -1087,7 +1098,7 @@ impl BrowserPanel {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Close")
+                            .tooltip(language::text(cx, "browser.close"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(BrowserEvent::Close))),
                     ),
             )
@@ -1111,7 +1122,7 @@ impl BrowserPanel {
     /// The profile chooser, drawn in place of the page (its native view
     /// would cover a menu).
     fn chooser(&self, choosing: &Choosing, cx: &mut Context<Self>) -> AnyElement {
-        let note = |text: &'static str| {
+        let note = |text: String| {
             div()
                 .text_size(ui::code_rems(11.))
                 .text_color(ui::faint())
@@ -1126,7 +1137,10 @@ impl BrowserPanel {
                     .into_iter()
                     .enumerate()
                     .map(|(ix, profile)| {
-                        let (name, kind) = profile.label();
+                        let kind = language::text(cx, profile.label_key());
+                        let label = profile
+                            .name_part()
+                            .map_or_else(|| kind.clone(), |name| format!("{name} · {kind}"));
                         let selected = profile == current;
                         Button::new(("browser-profile-pick", ix))
                             .ghost()
@@ -1136,48 +1150,44 @@ impl BrowserPanel {
                             } else {
                                 IconName::User
                             }))
-                            .label(if kind.is_empty() {
-                                name
-                            } else {
-                                format!("{name} · {kind}")
-                            })
+                            .label(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pick_profile(profile.clone(), cx)
                             }))
                     });
-                pane.child(note(
-                    "Pages with the same profile share cookies and sign-ins. Agents open theirs in Agent.",
-                ))
-                .children(rows)
-                .child(
-                    Button::new("browser-profile-new")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Plus))
-                        .label("New profile…")
-                        .on_click(cx.listener(|this, _, window, cx| this.start_naming(window, cx))),
-                )
-                .child(
-                    Button::new("browser-profile-clear")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Trash))
-                        .label("Clear website data…")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.choose(Some(Choosing::Clearing), cx)
-                        })),
-                )
-                .into_any_element()
+                pane.child(note(language::text(cx, "browser.profiles.note")))
+                    .children(rows)
+                    .child(
+                        Button::new("browser-profile-new")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Plus))
+                            .label(language::text(cx, "browser.profiles.new"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.start_naming(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("browser-profile-clear")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Trash))
+                            .label(language::text(cx, "browser.profiles.clear"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.choose(Some(Choosing::Clearing), cx)
+                            })),
+                    )
+                    .into_any_element()
             }
             Choosing::Naming { input, .. } => pane
-                .child(note("Name the new profile; press Return to use it."))
+                .child(note(language::text(cx, "browser.profiles.naming_note")))
                 .child(Input::new(input).small())
                 .child(
                     h_flex().pt_1().child(
                         Button::new("browser-profile-cancel")
                             .ghost()
                             .small()
-                            .label("Cancel")
+                            .label(language::text(cx, "browser.cancel"))
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.choose(Some(Choosing::List), cx)),
                             ),
@@ -1185,16 +1195,16 @@ impl BrowserPanel {
                 )
                 .into_any_element(),
             Choosing::Clearing => {
-                let (name, _) = self.profile(cx).label();
-                pane.child(
-                    div()
-                        .text_sm()
-                        .text_color(ui::fg())
-                        .child(format!("Clear website data in {name}?")),
-                )
-                .child(note(
-                    "Sites using it sign you out and forget their settings. Pages using it reload.",
-                ))
+                let profile = self.profile(cx);
+                let name = profile
+                    .name_part()
+                    .unwrap_or_else(|| language::text(cx, profile.label_key()));
+                pane.child(div().text_sm().text_color(ui::fg()).child(format!(
+                    "{} {name}{}",
+                    language::text(cx, "browser.profiles.clear_prefix"),
+                    language::text(cx, "browser.profiles.clear_suffix")
+                )))
+                .child(note(language::text(cx, "browser.profiles.clear_note")))
                 .child(
                     h_flex()
                         .pt_1()
@@ -1203,14 +1213,14 @@ impl BrowserPanel {
                             Button::new("browser-clear-ok")
                                 .danger()
                                 .small()
-                                .label("Clear")
+                                .label(language::text(cx, "browser.profiles.clear_ok"))
                                 .on_click(cx.listener(|this, _, _, cx| this.clear_data(cx))),
                         )
                         .child(
                             Button::new("browser-clear-cancel")
                                 .ghost()
                                 .small()
-                                .label("Cancel")
+                                .label(language::text(cx, "browser.cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.choose(Some(Choosing::List), cx)
                                 })),

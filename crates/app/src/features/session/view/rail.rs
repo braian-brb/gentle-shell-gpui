@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::scroll;
 
@@ -42,6 +43,8 @@ const THUMB_LINGER: Duration = Duration::from_millis(1200);
 /// How far above or below a mark's bar the mouse still points at it: the
 /// bar centered in a 9 px tall target.
 const MARK_REACH: f32 = 4.5;
+/// Spacing of the rail's ruler ticks.
+const RULER_STEP: f32 = 6.;
 
 /// A thumb drag: where the mouse and the thumb were when it began.
 #[derive(Clone, Copy)]
@@ -262,17 +265,24 @@ impl SessionView {
             return None;
         }
         let dragging = self.live.rail_drag.is_some();
-        let thumb = div()
+        // With the task panel chosen, the rail is a ruler on the left edge,
+        // clear of the panel's cards; otherwise it keeps the right edge.
+        let left = self.todo_rail_left(cx);
+        let side = move |d: Div| if left { d.left_0() } else { d.right(px(2.)) };
+        let thumb = side(div())
             .id("rail-thumb")
             .absolute()
-            .right(px(2.))
-            .w(px(10.))
+            .w(px(ui::SCROLL_THUMB_WIDTH))
             .top(px(thumb_top))
             .h(px(thumb_size))
             .rounded_full()
             .cursor_grab()
-            .bg(ui::fg().opacity(if dragging { 0.2 } else { 0.08 }))
-            .hover(|s| s.bg(ui::fg().opacity(0.16)))
+            .bg(ui::fg().opacity(if dragging {
+                ui::SCROLL_THUMB_HELD
+            } else {
+                ui::SCROLL_THUMB_REST
+            }))
+            .hover(|s| s.bg(ui::fg().opacity(ui::SCROLL_THUMB_HOVER)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -327,10 +337,21 @@ impl SessionView {
         let hover_now = self.live.rail_hover;
         let entity = cx.entity();
         let (accent, faint) = (ui::accent(), ui::faint());
+        let ruler = ui::faint().opacity(0.35);
         let painted_marks = rail_marks.clone();
         let painted = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
+                // A ruler of fine ticks the rail's length; messages are the
+                // longer, brighter marks over it.
+                let mut y = px(0.);
+                while left && y < bounds.size.height {
+                    window.paint_quad(fill(
+                        Bounds::new(point(bounds.left(), bounds.top() + y), size(px(6.), px(1.))),
+                        ruler,
+                    ));
+                    y += px(RULER_STEP);
+                }
                 for (at, mark) in painted_marks.iter().enumerate() {
                     // The element over it draws the one under the mouse.
                     if Some(at) == hovered {
@@ -338,7 +359,12 @@ impl SessionView {
                     }
                     let is_active = Some(at) == active;
                     let width = px(if is_active { 12. } else { 9. });
-                    let origin = point(bounds.right() - width, bounds.top() + px(mark.y - 1.));
+                    let x = if left {
+                        bounds.left()
+                    } else {
+                        bounds.right() - width
+                    };
+                    let origin = point(x, bounds.top() + px(mark.y - 1.));
                     let color = if is_active { accent } else { faint };
                     window.paint_quad(
                         fill(Bounds::new(origin, size(width, px(3.))), color).corner_radii(px(1.5)),
@@ -369,24 +395,29 @@ impl SessionView {
         .absolute()
         .top_0()
         .bottom_0()
-        .right(px(2.))
+        .map(|d| if left { d.left_0() } else { d.right(px(2.)) })
         .w(px(16.));
         let pointed = hovered.and_then(|at| {
             let mark = rail_marks[at];
             let (ix, text) = marks.get(mark.last)?.clone();
             let is_active = Some(at) == active;
             Some(
-                div()
+                side(div())
                     .id(("rail-mark", ix))
                     .absolute()
                     .top(px(mark.y))
-                    .right(px(2.))
                     .w(px(16.))
                     .h(px(9.))
                     .mt(px(-4.))
                     .flex()
                     .items_center()
-                    .justify_end()
+                    .map(|d| {
+                        if left {
+                            d.justify_start()
+                        } else {
+                            d.justify_end()
+                        }
+                    })
                     .cursor_pointer()
                     .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.glide_to_item(ix, cx)))
@@ -405,7 +436,13 @@ impl SessionView {
                 .absolute()
                 .top(px(10.))
                 .bottom(px(16.))
-                .right(px(2.))
+                .map(|d| {
+                    if left {
+                        d.left(px(2.))
+                    } else {
+                        d.right(px(2.))
+                    }
+                })
                 .w(px(16.))
                 .child(thumb)
                 .children(follow)
@@ -442,7 +479,10 @@ impl SessionView {
                         .text_color(ui::muted())
                         .cursor_pointer()
                         .hover(|s| s.text_color(ui::fg()).bg(ui::surface_hover()))
-                        .tooltip(|window, cx| Tooltip::new("Latest output").build(window, cx))
+                        .tooltip(|window, cx| {
+                            Tooltip::new(language::text(cx, "session.rail.latest_output"))
+                                .build(window, cx)
+                        })
                         .on_click(cx.listener(|this, _, _, cx| this.start_glide(Target::End, cx)))
                         .child(Icon::new(IconName::ArrowDown).small()),
                 )

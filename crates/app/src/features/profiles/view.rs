@@ -9,7 +9,9 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 use super::{Leave, ProfilesView};
 
@@ -53,7 +55,7 @@ impl Render for ProfilesView {
                 .text_sm()
                 .text_color(ui::muted())
                 .child(Spinner::new().small().color(ui::muted()))
-                .child("Loading profiles…")
+                .child(language::text(cx, "profiles.loading"))
                 .into_any_element()
         } else if let Some(error) = &self.error {
             v_flex()
@@ -70,7 +72,7 @@ impl Render for ProfilesView {
                         .small()
                         .ghost()
                         .icon(Icon::new(IconName::RefreshCw))
-                        .label("Retry")
+                        .label(language::text(cx, "profiles.retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                 )
                 .into_any_element()
@@ -86,7 +88,7 @@ impl Render for ProfilesView {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .p_4()
                         .child(if self.selected.is_some() {
                             self.render_table(cx).into_any_element()
@@ -100,7 +102,7 @@ impl Render for ProfilesView {
                                     div()
                                         .text_sm()
                                         .text_color(ui::muted())
-                                        .child("No profiles left. Create one with New."),
+                                        .child(language::text(cx, "profiles.empty.none")),
                                 )
                                 .into_any_element()
                         }),
@@ -128,7 +130,7 @@ impl Render for ProfilesView {
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::fg())
-                                .child("Profiles"),
+                                .child(language::text(cx, "profiles.title")),
                         )
                         .child(
                             div()
@@ -137,7 +139,7 @@ impl Render for ProfilesView {
                                 .truncate()
                                 .text_xs()
                                 .text_color(ui::muted())
-                                .child("Agent-model routing snapshots, like /gentle:profiles."),
+                                .child(language::text(cx, "profiles.header.hint")),
                         )
                         .when(self.busy, |d| {
                             d.child(Spinner::new().small().color(ui::muted()))
@@ -147,7 +149,7 @@ impl Render for ProfilesView {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::RefreshCw))
-                                .tooltip("Re-read profiles, agents and pins")
+                                .tooltip(language::text(cx, "profiles.refresh"))
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                         )

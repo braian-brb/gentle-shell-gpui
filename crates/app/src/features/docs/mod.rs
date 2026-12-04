@@ -16,6 +16,8 @@ use gentle_core::docs::{Report, Standing, title};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
+use crate::shared::language;
+
 /// The skill, and where Gentle Shell installs it from.
 pub const SKILL: &str = "architecture-docs";
 pub(super) const SKILL_SOURCE: &str = "git:github.com/ismaelosuna7824/gentle-architecture-docs";
@@ -74,6 +76,27 @@ enum SkillState {
     JustInstalled,
     Ready(PathBuf),
     Failed(String),
+}
+
+/// The text a look at `docs/` builds its messages from: it runs on the
+/// background executor, where there is no `&App` to read the interface
+/// language from, so the screen resolves these before handing the job over.
+struct Words {
+    install_skill: String,
+    no_node: String,
+    couldnt_run: String,
+    no_report: String,
+}
+
+impl Words {
+    fn read(cx: &App) -> Self {
+        Self {
+            install_skill: language::text(cx, "docs.note.install_skill"),
+            no_node: language::text(cx, "docs.error.no_node"),
+            couldnt_run: language::text(cx, "docs.error.couldnt_run_prefix"),
+            no_report: language::text(cx, "docs.error.no_report_prefix"),
+        }
+    }
 }
 
 pub struct DocsView {
@@ -148,10 +171,12 @@ impl DocsView {
             SkillState::Ready(dir) => Some(dir.join("scripts").join("docs-check.mjs")),
             _ => None,
         };
+        // The look runs off the UI thread: its messages carry these words.
+        let words = Words::read(cx);
         self._load = cx.spawn(async move |this, cx| {
             let (docs, report, note) = cx
                 .background_executor()
-                .spawn(async move { load(&root, script.as_deref()) })
+                .spawn(async move { load(&root, script.as_deref(), &words) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.head = report.as_ref().and_then(|r| r.head.clone());
@@ -175,15 +200,16 @@ impl DocsView {
             let _ = this.update(cx, |this, cx| {
                 this.skill = match result {
                     Ok(_) => SkillState::JustInstalled,
-                    Err(output) => SkillState::Failed(
-                        output
+                    Err(output) => {
+                        let line = output
                             .lines()
                             .rev()
                             .find(|l| !l.trim().is_empty())
-                            .unwrap_or("gentle-shell install failed")
-                            .trim()
-                            .to_string(),
-                    ),
+                            .map(str::trim)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| language::text(cx, "docs.error.install_fallback"));
+                        SkillState::Failed(line)
+                    }
                 };
                 cx.notify();
             });
@@ -198,8 +224,8 @@ impl DocsView {
             return;
         }
         let placeholder = match ask {
-            Ask::Feature => "Feature name, e.g. payments",
-            _ => "The decision, e.g. Keep balances in minor units",
+            Ask::Feature => language::text(cx, "docs.placeholder.feature"),
+            _ => language::text(cx, "docs.placeholder.decision"),
         };
         self.asking = Some(ask);
         self.name.update(cx, |state, cx| {
@@ -230,18 +256,19 @@ impl DocsView {
 
 /// Blocking: the documents under `<root>/docs` with their standing from
 /// `script` (the skill's `docs-check.mjs`), and why there is none.
-fn load(root: &Path, script: Option<&Path>) -> (Vec<Doc>, Option<Report>, Option<String>) {
+fn load(
+    root: &Path,
+    script: Option<&Path>,
+    words: &Words,
+) -> (Vec<Doc>, Option<Report>, Option<String>) {
     let dir = root.join("docs");
     let mut paths = Vec::new();
     markdown_files(&dir, &mut paths);
     paths.sort();
     let (report, note) = match script {
-        None => (
-            None,
-            Some("Install the docs skill to see which documents are current.".to_string()),
-        ),
+        None => (None, Some(words.install_skill.clone())),
         Some(_) if paths.is_empty() => (None, None),
-        Some(script) => match check(root, script) {
+        Some(script) => match check(root, script, words) {
             Ok(report) => (Some(report), None),
             Err(error) => (None, Some(error)),
         },
@@ -298,19 +325,20 @@ fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Blocking: `node <script> --json` in `root`.
-fn check(root: &Path, script: &Path) -> Result<Report, String> {
-    let node = pi_rpc::find_program("node").ok_or("Node.js wasn't found to run the docs check.")?;
+fn check(root: &Path, script: &Path, words: &Words) -> Result<Report, String> {
+    let node = pi_rpc::find_program("node").ok_or_else(|| words.no_node.clone())?;
     let out = pi_rpc::command(&node)
         .arg(script)
         .arg("--json")
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("Couldn't run the docs check: {e}"))?;
+        .map_err(|e| format!("{} {e}", words.couldnt_run))?;
     Report::parse(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
         let error = String::from_utf8_lossy(&out.stderr);
         format!(
-            "The docs check gave no report{}",
+            "{}{}",
+            words.no_report,
             error
                 .lines()
                 .next()

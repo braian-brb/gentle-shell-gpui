@@ -7,7 +7,7 @@
 use serde_json::{Map, Value, json};
 
 use super::diagram::{Errors, MAX_TEXT, array, id_of, text, truncate};
-use super::edits::{Editable, list_names, plural};
+use super::edits::{Editable, Words, counted, list_names};
 
 pub const MAX_FILES: usize = 50;
 pub const MAX_HUNKS: usize = 300;
@@ -16,6 +16,25 @@ pub const MAX_LINES: usize = 6000;
 pub const MAX_LINE: usize = 1000;
 pub const MAX_PATH: usize = 300;
 pub const MAX_HEADER: usize = 120;
+
+const FILES: Words = Words {
+    one: "genui.review.counts.files.one",
+    other: "genui.review.counts.files.other",
+};
+
+const HUNKS: Words = Words {
+    one: "genui.review.counts.hunks.one",
+    other: "genui.review.counts.hunks.other",
+};
+
+/// The word for how many hunks are decided, agreeing with `HUNKS`.
+const DECIDED: Words = Words {
+    one: "genui.review.counts.decided.one",
+    other: "genui.review.counts.decided.other",
+};
+
+/// What joins the decided hunks to all of them.
+const OF: &str = "genui.review.counts.of";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -618,17 +637,21 @@ impl Review {
             .unwrap_or_else(|| format!("hunk \"{id}\""))
     }
 
-    /// "5 of 9 hunks decided".
-    pub fn progress(&self) -> String {
+    /// "5 of 9 hunks decided", in the interface language.
+    pub fn progress(&self, text: &dyn Fn(&'static str) -> String) -> String {
+        let hunks = self.hunk_count();
         format!(
-            "{} of {} decided",
+            "{} {} {} {}",
             self.decided(),
-            plural(self.hunk_count(), "hunk")
+            text(OF),
+            counted(hunks, HUNKS, text),
+            // The word agrees with the hunks' one.
+            DECIDED.text(hunks, text)
         )
     }
 
     /// The header's counts: files, lines added and removed, progress.
-    pub fn stats(&self) -> String {
+    pub fn stats(&self, text: &dyn Fn(&'static str) -> String) -> String {
         let (add, del): (usize, usize) = self
             .files
             .iter()
@@ -636,8 +659,8 @@ impl Review {
             .fold((0, 0), |(a, d), (fa, fd)| (a + fa, d + fd));
         format!(
             "{} · +{add} −{del} · {}",
-            plural(self.files.len(), "file"),
-            self.progress()
+            counted(self.files.len(), FILES, text),
+            self.progress(text)
         )
     }
 
@@ -820,6 +843,13 @@ mod tests {
     use super::*;
     use crate::genui::edits::Edits;
 
+    /// The text each key is drawn with in English: the header's words when the
+    /// interface language is the default one.
+    fn english() -> impl Fn(&'static str) -> String {
+        let catalog = crate::locale::Catalog::builtin();
+        move |key| catalog.text("en", key).to_string()
+    }
+
     fn sample() -> Review {
         Review::parse(&json!({
             "summary": "Rename the login handler",
@@ -857,7 +887,10 @@ mod tests {
         assert_eq!(docs.path, "docs/auth.md");
         assert_eq!((docs.hunks[0].old_start, docs.hunks[0].new_start), (0, 1));
         assert_eq!(review.hunk_ids(), vec!["sig", "h2", "h3"]);
-        assert_eq!(review.stats(), "2 files · +4 −2 · 0 of 3 hunks decided");
+        assert_eq!(
+            review.stats(&english()),
+            "2 files · +4 −2 · 0 of 3 hunks decided"
+        );
         assert_eq!(Review::parse(&review.to_value()).unwrap(), review);
     }
 
@@ -955,7 +988,7 @@ mod tests {
                 comment: Some("why a new doc?".into()),
             })
             .unwrap();
-        assert_eq!(edits.working().progress(), "2 of 3 hunks decided");
+        assert_eq!(edits.working().progress(&english()), "2 of 3 hunks decided");
         let (values, lines) = edits.summarize();
         assert_eq!(
             values,

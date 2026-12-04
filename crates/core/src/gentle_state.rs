@@ -31,23 +31,27 @@ impl PermissionMode {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    /// The mode's name, in the interface language (`language::text`).
+    pub fn label_key(self) -> &'static str {
         match self {
-            Self::Normal => "Normal",
-            Self::Auto => "Auto",
-            Self::Yolo => "YOLO",
-            Self::SuperYolo => "Super YOLO",
+            Self::Normal => "session.permissions.mode_normal",
+            Self::Auto => "session.permissions.mode_auto",
+            Self::Yolo => "session.permissions.mode_yolo",
+            Self::SuperYolo => "session.permissions.mode_super_yolo",
+            // zanagsu: only on a Claude Code tab, which shows `claude_label`.
             Self::Plan => "Plan",
-            Self::ClaudeAuto => "Auto",
+            Self::ClaudeAuto => "session.permissions.mode_auto",
         }
     }
 
-    pub fn description(self) -> &'static str {
+    /// Its one line for the picker, in the interface language.
+    pub fn description_key(self) -> &'static str {
         match self {
-            Self::Normal => "Asks before risky actions",
-            Self::Auto => "A classifier decides with the conversation's context",
-            Self::Yolo => "Ordinary work runs freely; destructive confirmations remain",
-            Self::SuperYolo => "No permission prompts; private paths stay blocked",
+            Self::Normal => "session.permissions.mode_normal_description",
+            Self::Auto => "session.permissions.mode_auto_description",
+            Self::Yolo => "session.permissions.mode_yolo_description",
+            Self::SuperYolo => "session.permissions.mode_super_yolo_description",
+            // zanagsu: only on a Claude Code tab, which shows `claude_description`.
             Self::Plan => "Reads and plans; changes nothing",
             Self::ClaudeAuto => "A classifier decides what runs",
         }
@@ -73,7 +77,7 @@ impl PermissionMode {
             Self::Plan => "Reads and plans; changes nothing",
             Self::ClaudeAuto => "A classifier decides what runs",
             Self::Yolo => "No permission prompts",
-            Self::SuperYolo => self.description(),
+            Self::SuperYolo => "No permission prompts; private paths stay blocked",
         }
     }
 
@@ -453,6 +457,18 @@ mod tests {
             Some(PermissionMode::Normal)
         );
         assert_eq!(PermissionMode::from_status("something else"), None);
+    }
+
+    #[test]
+    fn every_mode_is_named_and_described_in_every_language_instead_of_showing_its_key() {
+        let catalog = crate::locale::Catalog::builtin();
+        for language in crate::locale::LANGUAGES {
+            for mode in PermissionMode::ALL {
+                for text in [mode.label_key(), mode.description_key()] {
+                    assert_ne!(catalog.text(language.code(), text), text);
+                }
+            }
+        }
     }
 
     #[test]

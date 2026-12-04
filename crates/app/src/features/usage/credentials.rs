@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
-use gpui_kit::SharedString;
+use gpui_kit::{App, SharedString};
+
+use crate::shared::language;
 
 use gentle_core::usage::subscription::{
     ANTHROPIC_PROVIDER, CODEX_PROVIDER, NAN_PROVIDER, OPENAI_PROVIDER, ProviderUsage,
@@ -20,17 +22,65 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) enum CardState {
     Loading,
     Ready(ProviderUsage),
-    /// Informational, nothing to fetch.
-    Note(String),
+    /// Informational, nothing to fetch: the text key of the line it shows.
+    Note(&'static str),
     /// The stored credential cannot be used until the user signs in again.
-    SignIn(String),
-    Failed(String),
+    SignIn(&'static str),
+    Failed(CardFailure),
     /// RPC: the server is still fetching; the last good data stays when present.
     Pending(Option<ProviderUsage>),
     /// RPC: the data is stale but still shown, marked stale.
     Stale(Option<ProviderUsage>),
     /// RPC: no usable data for this provider.
     Unavailable,
+}
+
+/// What a failed card says: a text key, or a line whose words were resolved
+/// before the fetch and now carry a value (an HTTP status, a path, an error).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum CardFailure {
+    Key(&'static str),
+    Line(String),
+}
+
+impl CardFailure {
+    /// The line to draw, in the interface language.
+    pub(super) fn text(&self, cx: &App) -> String {
+        match self {
+            Self::Key(key) => language::text(cx, key),
+            Self::Line(line) => line.clone(),
+        }
+    }
+}
+
+/// The words the credential and fetch paths need: resolved once with the
+/// interface language, because they run off the UI thread with no `&App`
+/// (the `docs::Words` shape).
+#[derive(Clone)]
+pub(super) struct Words {
+    pub(super) network_error: String,
+    pub(super) response_read: String,
+    pub(super) response_not_json: String,
+    pub(super) usage_request_failed: String,
+    pub(super) quota_request_failed: String,
+    pub(super) redirect_refused: String,
+    pub(super) auth_read: String,
+    pub(super) auth_not_object: String,
+}
+
+impl Words {
+    pub(super) fn read(cx: &App) -> Self {
+        Self {
+            network_error: language::text(cx, "usage.card.network_error_prefix"),
+            response_read: language::text(cx, "usage.card.response_read_prefix"),
+            response_not_json: language::text(cx, "usage.card.response_not_json"),
+            usage_request_failed: language::text(cx, "usage.card.usage_request_failed_prefix"),
+            quota_request_failed: language::text(cx, "usage.card.quota_request_failed_prefix"),
+            redirect_refused: language::text(cx, "usage.card.redirect_refused_prefix"),
+            auth_read: language::text(cx, "usage.card.auth_read_prefix"),
+            auth_not_object: language::text(cx, "usage.card.auth_not_object_suffix"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +91,10 @@ pub(super) struct ProviderCard {
     /// RPC only: whether the server can refresh this provider's usage on
     /// request. `None` on the legacy path (which always fetches directly).
     pub(super) refresh: Option<UsageRefresh>,
+    /// RPC only: the agent tab's session spends from this provider (its
+    /// model's, or one its profile routes to). Always `false` on the legacy
+    /// path.
+    pub(super) in_use: bool,
 }
 
 /// A pending request. Holds a secret, so it deliberately has no `Debug`.
@@ -80,6 +134,7 @@ pub(super) fn discover(auth: &Map<String, Value>, now: i64) -> Discovery {
                 title: provider_title(id),
                 state,
                 refresh: None,
+                in_use: false,
             },
             fetch,
         ));
@@ -92,9 +147,7 @@ pub(super) fn discover(auth: &Map<String, Value>, now: i64) -> Discovery {
             if id == CODEX_PROVIDER {
                 card(
                     id,
-                    CardState::Note(
-                        "API key credential — subscription usage needs a ChatGPT sign-in.".into(),
-                    ),
+                    CardState::Note("usage.card.api_key_needs_sign_in"),
                     None,
                 );
             }
@@ -106,19 +159,11 @@ pub(super) fn discover(auth: &Map<String, Value>, now: i64) -> Discovery {
             .and_then(Value::as_str)
             .filter(|t| !t.is_empty())
         else {
-            card(
-                id,
-                CardState::SignIn("No access token stored — sign in again.".into()),
-                None,
-            );
+            card(id, CardState::SignIn("usage.card.no_access_token"), None);
             continue;
         };
         if expires.is_some_and(|at| (at as i64) < now) {
-            card(
-                id,
-                CardState::SignIn("The ChatGPT token expired — sign in again (a chat turn with this provider also refreshes it).".into()),
-                None,
-            );
+            card(id, CardState::SignIn("usage.card.token_expired"), None);
             continue;
         }
         let account_id = cred
@@ -136,22 +181,13 @@ pub(super) fn discover(auth: &Map<String, Value>, now: i64) -> Discovery {
                     account_id,
                 }),
             ),
-            None => card(
-                id,
-                CardState::SignIn(
-                    "The token carries no ChatGPT account id — sign in again.".into(),
-                ),
-                None,
-            ),
+            None => card(id, CardState::SignIn("usage.card.no_account_id"), None),
         }
     }
     if auth.contains_key(ANTHROPIC_PROVIDER) {
         card(
             ANTHROPIC_PROVIDER,
-            CardState::Note(
-                "Claude reports its 5h and weekly windows only in response headers, so they are available while chatting in the terminal UI."
-                    .into(),
-            ),
+            CardState::Note("usage.card.claude_headers_only"),
             None,
         );
     }
@@ -182,7 +218,7 @@ pub(super) fn discover(auth: &Map<String, Value>, now: i64) -> Discovery {
             }
             _ => card(
                 NAN_PROVIDER,
-                CardState::Failed("No NaN API key stored.".into()),
+                CardState::Failed(CardFailure::Key("usage.card.nan_no_key")),
                 None,
             ),
         }
@@ -317,15 +353,15 @@ pub(super) fn resolve_config_value(config: &str, env: &HashMap<String, String>) 
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|v| !v.is_empty())
 }
 
-pub(super) fn read_auth(path: &Path) -> Result<Map<String, Value>, String> {
+pub(super) fn read_auth(path: &Path, words: &Words) -> Result<Map<String, Value>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => Ok(Map::new()),
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(Value::Object(map)) => Ok(map),
-            _ => Err(format!("{} is not a JSON object.", path.display())),
+            _ => Err(format!("{} {}", path.display(), words.auth_not_object)),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
-        Err(error) => Err(format!("Could not read {}: {error}", path.display())),
+        Err(error) => Err(format!("{} {}: {error}", words.auth_read, path.display())),
     }
 }
 

@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::shared::kisses::{noise, paint_sprite};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// The whole show, first drop to fade.
 pub const DURATION: Duration = Duration::from_millis(6000);
@@ -78,7 +78,14 @@ fn water() -> (Hsla, Hsla) {
 
 /// Every reminder's paint; `run` restarts it, `every` (minutes) is shown
 /// on the card.
-pub(super) fn overlay(run: u64, every: u32, still: bool) -> impl IntoElement {
+pub(super) fn overlay(run: u64, every: u32, still: bool, cx: &App) -> impl IntoElement {
+    // Read once: the animator below has to be `'static`.
+    let title = SharedString::from(language::text(cx, "hydration.card.title"));
+    let body = SharedString::from(format!(
+        "{} {}.",
+        language::text(cx, "hydration.card.body.prefix"),
+        super::label(cx, every),
+    ));
     div().absolute().inset_0().with_animation(
         ElementId::NamedInteger("water-reminder".into(), run),
         Animation::new(DURATION),
@@ -94,7 +101,13 @@ pub(super) fn overlay(run: u64, every: u32, still: bool) -> impl IntoElement {
                     .size_full(),
                 )
             })
-            .child(card(t, fade, every, if still { 1. } else { level(t) }))
+            .child(card(
+                t,
+                fade,
+                title.clone(),
+                body.clone(),
+                if still { 1. } else { level(t) },
+            ))
         },
     )
 }
@@ -204,7 +217,13 @@ fn glass(level: f32) -> impl IntoElement {
     .h(px(GLASS_ROWS as f32 * GLASS_DOT))
 }
 
-fn card(t: f32, fade: f32, every: u32, level: f32) -> impl IntoElement {
+fn card(
+    t: f32,
+    fade: f32,
+    title: SharedString,
+    body: SharedString,
+    level: f32,
+) -> impl IntoElement {
     let shown = between(t, CARD_IN) * fade;
     let rise = (1. - ui::spring(((t - CARD_IN.0) / (CARD_IN.1 - CARD_IN.0)).clamp(0., 1.))) * 14.;
     div()
@@ -233,12 +252,9 @@ fn card(t: f32, fade: f32, every: u32, level: f32) -> impl IntoElement {
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ui::fg())
-                                    .child("Time for some water"),
+                                    .child(title),
                             )
-                            .child(div().text_sm().text_color(ui::muted()).child(format!(
-                                "A glass now, and another in {}.",
-                                super::label(every)
-                            ))),
+                            .child(div().text_sm().text_color(ui::muted()).child(body)),
                     ),
             ),
         )

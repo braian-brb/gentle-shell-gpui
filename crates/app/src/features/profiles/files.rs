@@ -12,10 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gentle_core::profiles::{
-    AgentEntry, Drops, PinStatus, ProfilesFile, RouteEntry, Routing, assignment_names,
-    bootstrap_profiles, entry_from_model_profile, is_review_role, is_thinking_level,
-    normalize_entry, parse_profiles, pretty, read_frontmatter_routing, reported_assignment_names,
-    serialize_profiles, without_key,
+    AccountsProblem, AgentEntry, CLAUDE_ACCOUNTS_FILE, ClaudeAccounts, Drops, PinStatus,
+    ProfilesFile, RouteEntry, Routing, assignment_names, bootstrap_profiles,
+    entry_from_model_profile, is_review_role, is_thinking_level, normalize_entry,
+    parse_claude_accounts, parse_profiles, pretty, read_frontmatter_routing,
+    reported_assignment_names, serialize_profiles, without_key,
 };
 use pi_rpc::desktop_rpc::{
     AgentDefinitions, ConfigState, ConfigStatus, ConfigStore, ConfigWrite, DefaultOrchestrator,
@@ -124,6 +125,19 @@ pub fn read_store(path: &Path) -> StoreRead {
             Some((file, drops)) => StoreRead::Valid(file, Box::new(drops)),
             None => StoreRead::Invalid,
         },
+    }
+}
+
+/// Gentle Shell's `claude-profile-accounts.json` in `agent`, `None` when
+/// there is none. Read only (Gentle Shell owns it); the tokens in it never
+/// leave the parser.
+pub(crate) fn read_claude_accounts(
+    agent: &Path,
+) -> Option<Result<ClaudeAccounts, AccountsProblem>> {
+    match fs::read_to_string(agent.join(CLAUDE_ACCOUNTS_FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(Err(AccountsProblem::Unreadable)),
+        Ok(text) => Some(parse_claude_accounts(&text)),
     }
 }
 

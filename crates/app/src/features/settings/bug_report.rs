@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use super::services::changelog::Project;
 use super::{SettingsView, layout::section, navigation::SettingsPage};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 pub(super) struct BugReport {
     target: Project,
@@ -20,11 +20,22 @@ pub(super) struct BugReport {
 }
 
 impl BugReport {
+    /// Read the prompt again after a language change (the field keeps the one
+    /// it was made with).
+    pub(super) fn refresh_placeholder(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
+        let prompt = language::text(cx, "settings.general.bug_report.placeholder");
+        self.description
+            .update(cx, |state, cx| state.set_placeholder(prompt, window, cx));
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let description = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 8)
-                .placeholder("Describe the problem and steps to reproduce…")
+                .placeholder(language::text(
+                    cx,
+                    "settings.general.bug_report.placeholder",
+                ))
         });
         let subscription = cx.subscribe(&description, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -69,44 +80,122 @@ impl SettingsView {
     pub(super) fn bug_report_section(&self, cx: &mut Context<Self>) -> Div {
         let target = self.bug_report.target;
         let description = self.bug_report.description.read(cx).value().to_string();
-        let version = super::app::version();
+        let version = super::app::version(cx);
         let draft = report(target, &description, &version);
         let issues = target.issues_url();
-        section(IconName::Info, "Report a bug")
-            .child(div().text_xs().text_color(ui::muted()).child(
-                "Choose the affected project. Prepare a local report, then open its issue tracker to submit it yourself.",
-            ))
-            .child(h_flex().gap_1().flex_wrap()
-                .children(Project::REPORTS.into_iter().enumerate().map(|(index, project)| {
-                    Button::new(("bug-project", index)).small()
-                        .map(|button| if project == target { button.primary() } else { button.ghost() })
-                        .label(project.name())
+        section(
+            IconName::Info,
+            language::text(cx, "settings.general.bug_report.section"),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(language::text(
+                    cx,
+                    "settings.general.bug_report.description",
+                )),
+        )
+        .child(
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .children(
+                    Project::REPORTS
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, project)| {
+                            Button::new(("bug-project", index))
+                                .small()
+                                .map(|button| {
+                                    if project == target {
+                                        button.primary()
+                                    } else {
+                                        button.ghost()
+                                    }
+                                })
+                                .label(project.name())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.bug_report.target = project;
+                                    this.bug_report.copied = false;
+                                    cx.notify();
+                                }))
+                        }),
+                ),
+        )
+        .child(ui::section_label(language::text(
+            cx,
+            "settings.general.bug_report.target_label",
+        )))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .child(Textarea::new(&self.bug_report.description)),
+        )
+        .child(
+            v_flex()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .bg(ui::well())
+                .child(ui::section_label(language::text(
+                    cx,
+                    "settings.general.bug_report.environment",
+                )))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(ui::fg())
+                        .child(format!("Desktop {version}")),
+                )
+                .child(div().text_xs().text_color(ui::muted()).child(format!(
+                    "{} ({})",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ))),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(language::text(
+                    cx,
+                    "settings.general.bug_report.only_copied",
+                )),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    Button::new("bug-copy")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Copy))
+                        .label(if self.bug_report.copied {
+                            language::text(cx, "settings.general.bug_report.copied")
+                        } else {
+                            language::text(cx, "settings.general.bug_report.copy")
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.bug_report.target = project;
-                            this.bug_report.copied = false;
+                            cx.write_to_clipboard(ClipboardItem::new_string(draft.clone()));
+                            this.bug_report.copied = true;
                             cx.notify();
-                        }))
-                })))
-            .child(ui::section_label("Description"))
-            .child(div().w_full().min_w_0().child(Textarea::new(&self.bug_report.description)))
-            .child(v_flex().gap_1().p_2().rounded_md().bg(ui::well())
-                .child(ui::section_label("Environment included in the draft"))
-                .child(div().text_xs().text_color(ui::fg()).child(format!("Desktop {version}")))
-                .child(div().text_xs().text_color(ui::muted()).child(format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH))))
-            .child(div().text_xs().text_color(ui::muted()).child(
-                "Only the description and environment above are copied. Diagnostics below are optional; inspect any file before attaching it manually. No transcript is collected or uploaded.",
-            ))
-            .child(h_flex().gap_2().flex_wrap()
-                .child(Button::new("bug-copy").ghost().small().icon(Icon::new(IconName::Copy))
-                    .label(if self.bug_report.copied { "Copied" } else { "Copy report" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(draft.clone()));
-                        this.bug_report.copied = true;
-                        cx.notify();
-                    })))
-                .child(Button::new("bug-open").primary().small().icon(Icon::new(IconName::ExternalLink))
-                    .label("Open issue tracker")
-                    .on_click(move |_, _, cx| cx.open_url(&issues))))
+                        })),
+                )
+                .child(
+                    Button::new("bug-open")
+                        .primary()
+                        .small()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .label(language::text(
+                            cx,
+                            "settings.general.bug_report.open_tracker",
+                        ))
+                        .on_click(move |_, _, cx| cx.open_url(&issues)),
+                ),
+        )
     }
 }
 

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::network::fetch_release;
 use super::release::{Outcome, Release, decide};
-use super::{CURRENT, Problem};
+use super::{CURRENT, Problem, Words};
 
 /// A fresh answer is trusted for six hours.
 const TTL_MS: u64 = 6 * 60 * 60 * 1000;
@@ -61,14 +61,14 @@ fn cached(store: &Store, now: u64) -> Option<&Release> {
 }
 
 /// Blocking: the startup (cached) or manual (fresh) answer.
-pub(super) fn check_blocking(manual: bool) -> Result<Outcome, Problem> {
+pub(super) fn check_blocking(manual: bool, words: &Words) -> Result<Outcome, Problem> {
     let path = store_path();
     let mut store = path.as_deref().map(read_store).unwrap_or_default();
     let now = now_ms();
     let release = match cached(&store, now).filter(|_| !manual) {
         Some(release) => release.clone(),
         None => {
-            let release = fetch_release()?;
+            let release = fetch_release(words)?;
             store.latest = Some(release.clone());
             store.checked_at = now;
             if let Some(path) = &path {
@@ -80,8 +80,8 @@ pub(super) fn check_blocking(manual: bool) -> Result<Outcome, Problem> {
     Ok(decide(CURRENT, release, store.skipped.as_deref(), manual))
 }
 
-pub(super) fn skip_blocking(version: &str) -> io::Result<()> {
-    let path = store_path().ok_or_else(|| io::Error::other("no data directory"))?;
+pub(super) fn skip_blocking(version: &str, words: &Words) -> io::Result<()> {
+    let path = store_path().ok_or_else(|| io::Error::other(words.no_data_dir.clone()))?;
     let mut store = read_store(&path);
     store.skipped = Some(version.to_string());
     write_store(&path, &store)

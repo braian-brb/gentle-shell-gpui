@@ -36,12 +36,14 @@ pub enum Standing {
 }
 
 impl Standing {
-    pub fn label(self) -> &'static str {
+    /// How the docs screen names it, in the interface language
+    /// (`language::text`).
+    pub fn label_key(self) -> &'static str {
         match self {
-            Standing::Stale => "stale",
-            Standing::Unverified => "unverified",
-            Standing::Issues => "issues",
-            Standing::Current => "current",
+            Standing::Stale => "docs.standing.stale",
+            Standing::Unverified => "docs.standing.unverified",
+            Standing::Issues => "docs.standing.issues",
+            Standing::Current => "docs.standing.current",
         }
     }
 }

@@ -153,12 +153,14 @@ pub enum Lfs {
 impl Lfs {
     pub const ALL: [Lfs; 4] = [Lfs::Checkout, Lfs::Pull, Lfs::Push, Lfs::Prune];
 
-    pub fn label(self) -> &'static str {
+    /// Its name in the menu and in the operation's status line, in the
+    /// interface language (`language::text`).
+    pub fn label_key(self) -> &'static str {
         match self {
-            Lfs::Checkout => "LFS checkout",
-            Lfs::Pull => "LFS pull",
-            Lfs::Push => "LFS push",
-            Lfs::Prune => "LFS prune",
+            Lfs::Checkout => "history.lfs.checkout",
+            Lfs::Pull => "history.lfs.pull",
+            Lfs::Push => "history.lfs.push",
+            Lfs::Prune => "history.lfs.prune",
         }
     }
 }

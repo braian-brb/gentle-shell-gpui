@@ -17,6 +17,7 @@ use gpui_kit::*;
 
 use super::Workspace;
 use crate::features::session::SessionView;
+use crate::shared::language;
 
 /// How often a focused window looks again.
 const EVERY: Duration = Duration::from_secs(60);
@@ -118,28 +119,35 @@ impl Workspace {
             return;
         }
         let title = match versions.iter().next() {
-            Some(version) if versions.len() == 1 => format!("Gentle Shell {version} is installed"),
-            _ => "Gentle Shell was updated".to_string(),
+            Some(version) if versions.len() == 1 => format!(
+                "Gentle Shell {version} {}",
+                language::text(cx, "workspace.shell.installed")
+            ),
+            _ => language::text(cx, "workspace.shell.updated"),
         };
         let message = match behind.as_slice() {
             [(_, _, running)] => format!(
-                "An open tab still runs {running}. Restart it to switch; its conversation is kept."
+                "{} {running}. {}",
+                language::text(cx, "workspace.shell.tab_runs"),
+                language::text(cx, "workspace.shell.tab_runs_why")
             ),
             tabs => format!(
-                "{} open tabs still run an older version. Restart them to switch; their conversations are kept.",
-                tabs.len()
+                "{} {}",
+                tabs.len(),
+                language::text(cx, "workspace.shell.tabs_behind")
             ),
         };
         let restart = if behind.len() == 1 {
-            "Restart tab"
+            language::text(cx, "workspace.shell.restart_tab")
         } else {
-            "Restart tabs"
+            language::text(cx, "workspace.shell.restart_tabs")
         };
         window.push_notification(
             Notification::info(message)
                 .title(title)
                 .action(move |_, _, cx| {
                     let behind = behind.clone();
+                    let restart = restart.clone();
                     Button::new("shell-restart-tabs")
                         .primary()
                         .label(restart)

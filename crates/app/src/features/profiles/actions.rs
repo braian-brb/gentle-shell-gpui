@@ -30,6 +30,7 @@ use super::pins::{
     repo_pin_write, write_pin,
 };
 use super::{Backend, Confirm, Leave, NameMode, ProfilesEvent, ProfilesView, Tone};
+use crate::shared::language;
 
 /// The committed declaration, as the RPC path names it.
 const DECLARATION: &str = ".pi/gentle-ai/profile.json";
@@ -65,7 +66,15 @@ impl ProfilesView {
         if self.is_rpc() {
             let write = match profiles_write(&next) {
                 Ok(write) => write,
-                Err(error) => return self.say(format!("Not saved: {error}"), Tone::Bad),
+                Err(error) => {
+                    return self.say(
+                        format!(
+                            "{} {error}",
+                            language::text(cx, "profiles.error.not_saved_prefix")
+                        ),
+                        Tone::Bad,
+                    );
+                }
             };
             self.rpc_write(write, cx, move |this, result, cx| {
                 // The Shell's normalized store is the truth; the draft it was
@@ -93,9 +102,13 @@ impl ProfilesView {
                     cx.emit(ProfilesEvent::Changed);
                     done(this, cx);
                 }
-                Err(error) => {
-                    this.say(format!("profiles.json was not written: {error}"), Tone::Bad)
-                }
+                Err(error) => this.say(
+                    format!(
+                        "{} {error}",
+                        language::text(cx, "profiles.say.written_failed_prefix")
+                    ),
+                    Tone::Bad,
+                ),
             },
         );
     }
@@ -133,7 +146,13 @@ impl ProfilesView {
         then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
     ) {
         match self.saved_draft() {
-            Err(error) => self.say(format!("Not saved: {error}"), Tone::Bad),
+            Err(error) => self.say(
+                format!(
+                    "{} {error}",
+                    language::text(cx, "profiles.error.not_saved_prefix")
+                ),
+                Tone::Bad,
+            ),
             Ok(None) => then(self, false, cx),
             Ok(Some(next)) => self.write_store(next, cx, move |this, cx| {
                 this.stored = this.draft.clone();
@@ -147,17 +166,24 @@ impl ProfilesView {
 
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
         if self.change_count() == 0 {
-            self.say("Nothing to save.", Tone::Info);
+            self.say(
+                language::text(cx, "profiles.say.nothing_to_save"),
+                Tone::Info,
+            );
             cx.notify();
             return;
         }
-        self.save_then(cx, |this, saved, _| {
+        self.save_then(cx, |this, saved, cx| {
             let name = this.selected.clone().unwrap_or_default();
             this.say(
                 if saved {
-                    format!("Saved \"{name}\".")
+                    format!(
+                        "{}{name}{}",
+                        language::text(cx, "profiles.say.saved_prefix"),
+                        language::text(cx, "profiles.say.named_suffix")
+                    )
                 } else {
-                    "Nothing to save.".into()
+                    language::text(cx, "profiles.say.nothing_to_save")
                 },
                 Tone::Good,
             );
@@ -171,7 +197,14 @@ impl ProfilesView {
         if self.shell_applies(cx) {
             self.save_then(cx, move |this, saved, cx| {
                 if saved {
-                    this.say(format!("Saved \"{name}\"."), Tone::Good);
+                    this.say(
+                        format!(
+                            "{}{name}{}",
+                            language::text(cx, "profiles.say.saved_prefix"),
+                            language::text(cx, "profiles.say.named_suffix")
+                        ),
+                        Tone::Good,
+                    );
                 }
                 this.shell_apply(ProfileApply::new(name, ProfileApplyMode::Session), cx);
             });
@@ -186,16 +219,27 @@ impl ProfilesView {
                 .as_ref()
                 .and_then(|_| orchestrator.and_then(|e| e.thinking.clone()));
             let prefix = if saved {
-                format!("Saved \"{name}\". ")
+                format!(
+                    "{}{name}{} ",
+                    language::text(cx, "profiles.say.saved_prefix"),
+                    language::text(cx, "profiles.say.named_suffix")
+                )
             } else {
                 String::new()
             };
             let live = match &model {
-                Some((provider, id)) => format!(" Switching this session to {provider}/{id}."),
-                None => " The orchestrator is left untouched.".into(),
+                Some((provider, id)) => format!(
+                    "{} {provider}/{id}.",
+                    language::text(cx, "profiles.say.switching_prefix")
+                ),
+                None => language::text(cx, "profiles.say.orchestrator_untouched"),
             };
             this.say(
-                format!("{prefix}Using \"{name}\" in this session.{live}"),
+                format!(
+                    "{prefix}{}{name}{}{live}",
+                    language::text(cx, "profiles.say.using_prefix"),
+                    language::text(cx, "profiles.say.using_suffix")
+                ),
                 Tone::Good,
             );
             cx.emit(ProfilesEvent::UseInSession {
@@ -213,7 +257,14 @@ impl ProfilesView {
         if self.shell_applies(cx) {
             self.save_then(cx, move |this, saved, cx| {
                 if saved {
-                    this.say(format!("Saved \"{name}\"."), Tone::Good);
+                    this.say(
+                        format!(
+                            "{}{name}{}",
+                            language::text(cx, "profiles.say.saved_prefix"),
+                            language::text(cx, "profiles.say.named_suffix")
+                        ),
+                        Tone::Good,
+                    );
                 }
                 this.shell_apply(ProfileApply::new(name, ProfileApplyMode::Default), cx);
             });
@@ -224,7 +275,14 @@ impl ProfilesView {
             let file = this.file.clone();
             let config = file.get(&name).cloned().unwrap_or_default();
             if saved {
-                this.say(format!("Saved \"{name}\"."), Tone::Good);
+                this.say(
+                    format!(
+                        "{}{name}{}",
+                        language::text(cx, "profiles.say.saved_prefix"),
+                        language::text(cx, "profiles.say.named_suffix")
+                    ),
+                    Tone::Good,
+                );
             }
             this.run_io(
                 cx,
@@ -310,9 +368,20 @@ impl ProfilesView {
         let name = request.profile.clone();
         let sent = self.with_remote(cx, |remote, port| remote.apply(port, request));
         match sent {
-            Some(Ok(_)) => self.say(format!("Applying \"{name}\" in Gentle Shell…"), Tone::Info),
+            Some(Ok(_)) => self.say(
+                format!(
+                    "{}{name}{}",
+                    language::text(cx, "profiles.say.applying_prefix"),
+                    language::text(cx, "profiles.say.applying_suffix")
+                ),
+                Tone::Info,
+            ),
             Some(Err(failure)) => self.say(
-                format!("\"{name}\" was not applied: {}", failure.message()),
+                format!(
+                    "\"{name}\"{}{}",
+                    language::text(cx, "profiles.say.not_applied_mid"),
+                    failure.message()
+                ),
                 Tone::Bad,
             ),
             None => {}
@@ -348,7 +417,11 @@ impl ProfilesView {
                 let text = notes_text(&notes);
                 if applied {
                     let text = if text.is_empty() {
-                        format!("Applied \"{name}\".")
+                        format!(
+                            "{}{name}{}",
+                            language::text(cx, "profiles.say.applied_prefix"),
+                            language::text(cx, "profiles.say.named_suffix")
+                        )
                     } else {
                         text
                     };
@@ -359,7 +432,11 @@ impl ProfilesView {
                     }
                 } else {
                     let text = if text.is_empty() {
-                        format!("Gentle Shell did not apply \"{name}\".")
+                        format!(
+                            "{}{name}{}",
+                            language::text(cx, "profiles.say.shell_did_not_apply_prefix"),
+                            language::text(cx, "profiles.say.named_suffix")
+                        )
                     } else {
                         text
                     };
@@ -395,10 +472,12 @@ impl ProfilesView {
                     Err(error) => return this.say(error, Tone::Bad),
                 };
                 let message = if pinned {
-                    "Removed the clone pin. This clone falls back to the repository declaration, then to the global routing.".to_string()
+                    language::text(cx, "profiles.pin.removed_clone_rpc")
                 } else {
                     format!(
-                        "Pinned \"{name}\" for this clone. Subagent launches here resolve it; the orchestrator and other repositories keep their global routing."
+                        "{}{name}{}",
+                        language::text(cx, "profiles.pin.pinned_rpc_prefix"),
+                        language::text(cx, "profiles.pin.pinned_rpc_mid")
                     )
                 };
                 this.rpc_write(write, cx, move |this, _, _| this.say(message, Tone::Good));
@@ -406,39 +485,52 @@ impl ProfilesView {
             return;
         }
         self.save_then(cx, move |this, _, cx| {
+            let shown = name.clone();
             this.run_io(
                 cx,
                 move || {
                     let Some(status) = read_pin_status(&env.cwd) else {
-                        return (Err("This folder is not inside a Git worktree, so nothing was pinned.".to_string()), None);
+                        return (Err(None), None);
                     };
                     let pinned = status.local == PinRead::Valid(name.clone());
                     let result = if pinned {
-                        clear_pin(&status.local_path).map_err(|e| e.to_string()).map(|_| {
-                            format!(
-                                "Removed the local pin from {}. This clone falls back to the repository declaration, then to the global routing.",
-                                status.local_path.display()
-                            )
-                        })
+                        clear_pin(&status.local_path)
+                            .map_err(|e| Some(e.to_string()))
+                            .map(|()| (true, status.local_path.clone()))
                     } else {
-                        write_pin(&status.local_path, &name).map(|_| {
-                            format!(
-                                "Pinned \"{name}\" for this clone in {}. Subagent launches here resolve it; the orchestrator and other repositories keep their global routing.",
-                                status.local_path.display()
-                            )
-                        })
+                        write_pin(&status.local_path, &name)
+                            .map_err(Some)
+                            .map(|()| (false, status.local_path.clone()))
                     };
                     (result, read_pin_status(&env.cwd))
                 },
-                |this, (result, pin), cx| {
-                    match result {
-                        Ok(message) => {
-                            this.pin = pin;
-                            this.say(message, Tone::Good);
-                            cx.emit(ProfilesEvent::Changed);
-                        }
-                        Err(error) => this.say(error, Tone::Bad),
+                move |this, (result, pin), cx| match result {
+                    Ok((pinned, path)) => {
+                        this.pin = pin;
+                        let message = if pinned {
+                            format!(
+                                "{}{}{}",
+                                language::text(cx, "profiles.pin.removed_local_prefix"),
+                                path.display(),
+                                language::text(cx, "profiles.pin.removed_local_suffix")
+                            )
+                        } else {
+                            format!(
+                                "{}{}{} {}{}",
+                                language::text(cx, "profiles.pin.pinned_rpc_prefix"),
+                                shown,
+                                language::text(cx, "profiles.pin.pinned_local_mid"),
+                                path.display(),
+                                language::text(cx, "profiles.pin.pinned_local_suffix")
+                            )
+                        };
+                        this.say(message, Tone::Good);
+                        cx.emit(ProfilesEvent::Changed);
                     }
+                    Err(None) => {
+                        this.say(language::text(cx, "profiles.pin.not_a_worktree"), Tone::Bad)
+                    }
+                    Err(Some(error)) => this.say(error, Tone::Bad),
                 },
             );
         });
@@ -454,16 +546,25 @@ impl ProfilesView {
                     Ok(write) => write,
                     Err(error) => return this.say(error, Tone::Bad),
                 };
-                this.rpc_write(write, cx, move |this, result, _| {
+                this.rpc_write(write, cx, move |this, result, cx| {
                     let message = if !result.changed {
-                        format!("The repository declaration ({DECLARATION}) already said that; nothing changed.")
+                        format!(
+                            "{}{DECLARATION}{}",
+                            language::text(cx, "profiles.publish.already_prefix"),
+                            language::text(cx, "profiles.publish.already_suffix")
+                        )
                     } else if declared {
                         format!(
-                            "Removed the repository declaration ({DECLARATION}). This worktree falls back to the global routing; a clone pin still outranks it."
+                            "{}{DECLARATION}{}",
+                            language::text(cx, "profiles.publish.removed_prefix"),
+                            language::text(cx, "profiles.publish.removed_suffix")
                         )
                     } else {
                         format!(
-                            "Declared \"{name}\" for this worktree in {DECLARATION}. Subagent launches resolve it; commit the file to share the routing. A clone pin takes precedence over it."
+                            "{}{name}{}{DECLARATION}{}",
+                            language::text(cx, "profiles.publish.declared_prefix"),
+                            language::text(cx, "profiles.publish.declared_mid"),
+                            language::text(cx, "profiles.publish.declared_suffix")
                         )
                     };
                     this.say(message, Tone::Good);
@@ -473,11 +574,16 @@ impl ProfilesView {
         }
         self.save_then(cx, move |this, _, cx| {
             this.say(
-                format!("Sent /gentle:profiles publish {name}. Refresh to see the declaration."),
+                format!(
+                    "{} {name}{}",
+                    language::text(cx, "profiles.publish.sent_prefix"),
+                    language::text(cx, "profiles.publish.sent_suffix")
+                ),
                 Tone::Info,
             );
             cx.emit(ProfilesEvent::RunCommand(format!(
-                "/gentle:profiles publish {name}"
+                "{} {name}",
+                language::text(cx, "profiles.publish.command_prefix")
             )));
         });
     }
@@ -490,7 +596,7 @@ impl ProfilesView {
             match session.update(cx, |session, cx| session.clear_profile_binding(cx)) {
                 Ok(ticket) => {
                     self.clearing = Some(ticket);
-                    self.say("Clearing this session's profile binding…", Tone::Info);
+                    self.say(language::text(cx, "profiles.session.clearing"), Tone::Info);
                 }
                 Err(failure) => self.say(failure.message(), Tone::Bad),
             }
@@ -500,7 +606,10 @@ impl ProfilesView {
         if let Some(session) = self.session.clone() {
             session.update(cx, |session, cx| session.set_session_profile(None, cx));
         }
-        self.say("Sent /gentle:profiles clear.", Tone::Info);
+        self.say(
+            language::text(cx, "profiles.session.clear_sent"),
+            Tone::Info,
+        );
         cx.emit(ProfilesEvent::RunCommand("/gentle:profiles clear".into()));
         cx.notify();
     }
@@ -509,33 +618,39 @@ impl ProfilesView {
     /// itself follows from the tab ([`SessionView::session_profile`]).
     ///
     /// [`SessionView::session_profile`]: crate::features::session::SessionView::session_profile
-    pub(super) fn binding_cleared(&mut self, outcome: ConfigOutcome) {
+    pub(super) fn binding_cleared(&mut self, outcome: ConfigOutcome, cx: &App) {
         let (message, tone) = match outcome {
             ConfigOutcome::Cleared(result) => match result.status {
                 ClearBindingStatus::Cleared => (
                     match result.binding.profile {
                         Some(profile) => format!(
-                            "Cleared the session binding. This session is back on \"{profile}\"."
+                            "{}{profile}{}",
+                            language::text(cx, "profiles.session.cleared_prefix"),
+                            language::text(cx, "profiles.say.named_suffix")
                         ),
-                        None => "Cleared the session binding. This session is back on the routing without a session profile.".to_string(),
+                        None => language::text(cx, "profiles.session.cleared_none"),
                     },
                     Tone::Good,
                 ),
                 ClearBindingStatus::Unchanged => (
-                    "This session had no profile binding to clear.".to_string(),
+                    language::text(cx, "profiles.session.nothing_to_clear"),
                     Tone::Info,
                 ),
                 ClearBindingStatus::NotCleared => (
-                    "Gentle Shell could not confirm the clear; run /gentle:profiles in the terminal to see why.".to_string(),
+                    language::text(cx, "profiles.session.not_cleared"),
                     Tone::Bad,
                 ),
             },
             ConfigOutcome::Failed(failure) => (
-                format!("The session binding was not cleared: {}", failure.message()),
+                format!(
+                    "{} {}",
+                    language::text(cx, "profiles.session.clear_failed_prefix"),
+                    failure.message()
+                ),
                 Tone::Bad,
             ),
             _ => (
-                "The answer to the clear did not match it.".to_string(),
+                language::text(cx, "profiles.session.clear_mismatch"),
                 Tone::Bad,
             ),
         };
@@ -557,7 +672,14 @@ impl ProfilesView {
         match leave {
             Leave::Switch(name) => {
                 self.select(Some(name.clone()), false);
-                self.say(format!("Showing \"{name}\"."), Tone::Info);
+                self.say(
+                    format!(
+                        "{}{name}{}",
+                        language::text(cx, "profiles.say.showing_prefix"),
+                        language::text(cx, "profiles.say.named_suffix")
+                    ),
+                    Tone::Info,
+                );
             }
             Leave::Close => cx.emit(ProfilesEvent::Close),
             Leave::New => self.open_name(NameMode::New, window, cx),
@@ -586,7 +708,7 @@ impl ProfilesView {
         let current = self.selected.clone().unwrap_or_default();
         let result = match mode {
             NameMode::New if answer.is_empty() => {
-                Err("No profile created: no name entered.".to_string())
+                Err(language::text(cx, "profiles.name.no_name_new"))
             }
             NameMode::New => {
                 create_profile(&self.file, &answer, Routing::default()).map(|f| (f, answer.clone()))
@@ -600,7 +722,9 @@ impl ProfilesView {
                 duplicate_profile(&self.file, &current, &to).map(|f| (f, to))
             }
             NameMode::Rename if answer.is_empty() => Err(format!(
-                "Profile \"{current}\" unchanged: no new name entered."
+                "{}{current}{}",
+                language::text(cx, "profiles.name.no_name_rename_prefix"),
+                language::text(cx, "profiles.name.no_name_rename_suffix")
             )),
             NameMode::Rename => {
                 rename_profile(&self.file, &current, &answer).map(|f| (f, answer.clone()))
@@ -613,45 +737,84 @@ impl ProfilesView {
             Ok((next, name)) => {
                 self.name_mode = None;
                 let from = current.clone();
-                self.write_store(next, cx, move |this, cx| {
-                    match mode {
-                        NameMode::Rename => {
-                            let keep = this.change_count() > 0;
-                            this.select(Some(name.clone()), keep);
-                            this.say(format!("Profile \"{from}\" renamed to \"{name}\"."), Tone::Good);
-                            if this.is_rpc() {
-                                this.follow_rename_rpc(&from, &name, cx);
-                            } else if let Some(env) = this.env.clone() {
-                                let (old, new) = (from.clone(), name.clone());
-                                this.run_io(
-                                    cx,
-                                    move || {
-                                        follow_fallbacks(&env.config_home, &old, Some(&new));
-                                        let follow = follow_renamed_pin(&env.cwd, &old, &new);
-                                        (follow, read_pin_status(&env.cwd))
-                                    },
-                                    move |this, ((followed, declared), pin), _| {
-                                        this.pin = pin;
-                                        let mut message = format!("Profile \"{from}\" renamed to \"{name}\".");
-                                        for path in followed {
-                                            message.push_str(&format!(" Updated the clone pin {}.", path.display()));
-                                        }
-                                        for path in declared {
-                                            message.push_str(&format!(
-                                                " The committed declaration {} still names \"{from}\"; Publish to repo republishes it.",
-                                                path.display()
-                                            ));
-                                        }
-                                        this.say(message, Tone::Good);
-                                    },
-                                );
-                            }
+                self.write_store(next, cx, move |this, cx| match mode {
+                    NameMode::Rename => {
+                        let keep = this.change_count() > 0;
+                        this.select(Some(name.clone()), keep);
+                        this.say(
+                            format!(
+                                "{}{from}{}{name}{}",
+                                language::text(cx, "profiles.name.renamed_prefix"),
+                                language::text(cx, "profiles.name.renamed_mid"),
+                                language::text(cx, "profiles.say.named_suffix")
+                            ),
+                            Tone::Good,
+                        );
+                        if this.is_rpc() {
+                            this.follow_rename_rpc(&from, &name, cx);
+                        } else if let Some(env) = this.env.clone() {
+                            let (old, new) = (from.clone(), name.clone());
+                            this.run_io(
+                                cx,
+                                move || {
+                                    follow_fallbacks(&env.config_home, &old, Some(&new));
+                                    let follow = follow_renamed_pin(&env.cwd, &old, &new);
+                                    (follow, read_pin_status(&env.cwd))
+                                },
+                                move |this, ((followed, declared), pin), cx| {
+                                    this.pin = pin;
+                                    let mut message = format!(
+                                        "{}{from}{}{name}{}",
+                                        language::text(cx, "profiles.name.renamed_prefix"),
+                                        language::text(cx, "profiles.name.renamed_mid"),
+                                        language::text(cx, "profiles.say.named_suffix")
+                                    );
+                                    for path in followed {
+                                        message.push_str(&format!(
+                                            "{}{}.",
+                                            language::text(cx, "profiles.name.clone_pin_updated"),
+                                            path.display()
+                                        ));
+                                    }
+                                    for _ in declared {
+                                        message.push_str(&format!(
+                                            "{}{DECLARATION}{}{from}{}",
+                                            language::text(
+                                                cx,
+                                                "profiles.name.declaration_still_names_prefix"
+                                            ),
+                                            language::text(
+                                                cx,
+                                                "profiles.name.declaration_still_names_mid"
+                                            ),
+                                            language::text(
+                                                cx,
+                                                "profiles.name.declaration_still_names_suffix"
+                                            )
+                                        ));
+                                    }
+                                    this.say(message, Tone::Good);
+                                },
+                            );
                         }
-                        NameMode::New | NameMode::Duplicate => {
-                            this.select(Some(name.clone()), false);
-                            let verb = if mode == NameMode::New { "created".to_string() } else { format!("duplicated from \"{from}\"") };
-                            this.say(format!("Profile \"{name}\" {verb}."), Tone::Good);
-                        }
+                    }
+                    NameMode::New | NameMode::Duplicate => {
+                        this.select(Some(name.clone()), false);
+                        let message = if mode == NameMode::New {
+                            format!(
+                                "{}{name}{}",
+                                language::text(cx, "profiles.name.renamed_prefix"),
+                                language::text(cx, "profiles.name.created_mid")
+                            )
+                        } else {
+                            format!(
+                                "{}{name}{}{from}{}",
+                                language::text(cx, "profiles.name.renamed_prefix"),
+                                language::text(cx, "profiles.name.duplicated_mid"),
+                                language::text(cx, "profiles.say.named_suffix")
+                            )
+                        };
+                        this.say(message, Tone::Good);
                     }
                 });
             }
@@ -665,24 +828,39 @@ impl ProfilesView {
         };
         if self.file.active.as_deref() == Some(name.as_str()) {
             self.say(
-                format!("Profile {name} is active. Apply another profile before deleting it."),
+                format!(
+                    "{} {name}{}",
+                    language::text(cx, "profiles.delete.active_prefix"),
+                    language::text(cx, "profiles.delete.active_suffix")
+                ),
                 Tone::Bad,
             );
         } else if let Some(status) = &self.pin
             && let layers = [
-                ("local", &status.local, &status.local_path),
-                ("repo", &status.repo, &status.repo_path),
+                (
+                    "profiles.delete.layer_local_prefix",
+                    &status.local,
+                    &status.local_path,
+                ),
+                (
+                    "profiles.delete.layer_repo_prefix",
+                    &status.repo,
+                    &status.repo_path,
+                ),
             ]
             .into_iter()
             .filter(|(_, read, _)| **read == PinRead::Valid(name.clone()))
-            .map(|(layer, _, path)| format!("{layer} pin at {}", path.display()))
+            .map(|(key, _, path)| format!("{}{}", language::text(cx, key), path.display()))
             .collect::<Vec<_>>()
             && !layers.is_empty()
         {
             self.say(
                 format!(
-                    "Profile \"{name}\" is pinned for this repository ({}). Remove the pin first (Use in this repo for the clone pin, Publish to repo for the declaration), then delete it.",
-                    layers.join(" and ")
+                    "{}{name}{}{}{}",
+                    language::text(cx, "profiles.delete.pinned_prefix"),
+                    language::text(cx, "profiles.delete.pinned_mid"),
+                    layers.join(&language::text(cx, "profiles.delete.layers_join")),
+                    language::text(cx, "profiles.delete.pinned_suffix")
                 ),
                 Tone::Bad,
             );
@@ -695,11 +873,24 @@ impl ProfilesView {
     pub(super) fn delete(&mut self, name: String, cx: &mut Context<Self>) {
         self.confirm = None;
         match delete_profile(&self.file, &name) {
-            Err(error) => self.say(format!("Profile not deleted: {error}"), Tone::Bad),
+            Err(error) => self.say(
+                format!(
+                    "{} {error}",
+                    language::text(cx, "profiles.delete.not_deleted_prefix")
+                ),
+                Tone::Bad,
+            ),
             Ok(next) => self.write_store(next, cx, move |this, cx| {
                 let first = this.file.names().next().map(str::to_string);
                 this.select(first, false);
-                this.say(format!("Deleted \"{name}\"."), Tone::Good);
+                this.say(
+                    format!(
+                        "{}{name}{}",
+                        language::text(cx, "profiles.delete.deleted_prefix"),
+                        language::text(cx, "profiles.say.named_suffix")
+                    ),
+                    Tone::Good,
+                );
                 if this.is_rpc() {
                     this.follow_fallbacks_rpc(&name, None, cx);
                 } else if let Some(env) = this.env.clone() {
@@ -730,7 +921,13 @@ impl ProfilesView {
         let text = match serialize_profile_export(&name, config) {
             Ok(text) => text,
             Err(error) => {
-                self.say(format!("Profile not exported: {error}"), Tone::Bad);
+                self.say(
+                    format!(
+                        "{} {error}",
+                        language::text(cx, "profiles.export.not_exported_prefix")
+                    ),
+                    Tone::Bad,
+                );
                 cx.notify();
                 return;
             }
@@ -750,12 +947,23 @@ impl ProfilesView {
                             .map(|()| path)
                             .map_err(|e| e.to_string())
                     },
-                    move |this, result, _| match result {
+                    move |this, result, cx| match result {
                         Ok(path) => this.say(
-                            format!("Exported \"{name}\" to {}.", path.display()),
+                            format!(
+                                "{}{name}{}{}.",
+                                language::text(cx, "profiles.export.exported_prefix"),
+                                language::text(cx, "profiles.export.exported_mid"),
+                                path.display()
+                            ),
                             Tone::Good,
                         ),
-                        Err(error) => this.say(format!("Profile not exported: {error}"), Tone::Bad),
+                        Err(error) => this.say(
+                            format!(
+                                "{} {error}",
+                                language::text(cx, "profiles.export.not_exported_prefix")
+                            ),
+                            Tone::Bad,
+                        ),
                     },
                 );
             });
@@ -771,7 +979,7 @@ impl ProfilesView {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Import".into()),
+                prompt: Some(language::text(cx, "profiles.import.prompt").into()),
             });
             cx.spawn(async move |this, cx| {
                 let Ok(Ok(Some(paths))) = picked.await else {
@@ -789,13 +997,18 @@ impl ProfilesView {
                         },
                         |this, (path, text), cx| match text.map(|t| parse_profile_export(&t)) {
                             Err(error) => this.say(
-                                format!("Could not read {}: {error}", path.display()),
+                                format!(
+                                    "{} {}: {error}",
+                                    language::text(cx, "profiles.import.could_not_read_prefix"),
+                                    path.display()
+                                ),
                                 Tone::Bad,
                             ),
                             Ok(None) => this.say(
                                 format!(
-                                    "{} is not a profile export (gentle-pi.agent_model_profile).",
-                                    path.display()
+                                    "{} {}",
+                                    path.display(),
+                                    language::text(cx, "profiles.import.not_an_export_suffix")
                                 ),
                                 Tone::Bad,
                             ),
@@ -826,16 +1039,29 @@ impl ProfilesView {
             create_profile(&self.file, &name, config)
         };
         match next {
-            Err(error) => self.say(format!("Profile not imported: {error}"), Tone::Bad),
-            Ok(next) => self.write_store(next, cx, move |this, _| {
+            Err(error) => self.say(
+                format!(
+                    "{} {error}",
+                    language::text(cx, "profiles.import.not_imported_prefix")
+                ),
+                Tone::Bad,
+            ),
+            Ok(next) => self.write_store(next, cx, move |this, cx| {
                 this.select(Some(name.clone()), false);
                 let mut message = format!(
-                    "Imported \"{name}\" ({routes} {}).",
-                    if routes == 1 { "route" } else { "routes" }
+                    "{}{name}{}{routes} {}).",
+                    language::text(cx, "profiles.import.imported_prefix"),
+                    language::text(cx, "profiles.import.imported_mid"),
+                    if routes == 1 {
+                        language::text(cx, "profiles.say.route")
+                    } else {
+                        language::text(cx, "profiles.say.routes")
+                    }
                 );
                 if !dropped.is_empty() {
                     message.push_str(&format!(
-                        " Left out invalid entries: {}.",
+                        "{}{}.",
+                        language::text(cx, "profiles.import.dropped_prefix"),
                         dropped.join(", ")
                     ));
                 }
@@ -849,16 +1075,25 @@ impl ProfilesView {
     /// committed declaration is only reported, like the direct-file path.
     fn follow_rename_rpc(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         self.follow_fallbacks_rpc(from, Some(to), cx);
-        let mut message = format!("Profile \"{from}\" renamed to \"{to}\".");
+        let mut message = format!(
+            "{}{from}{}{to}{}",
+            language::text(cx, "profiles.name.renamed_prefix"),
+            language::text(cx, "profiles.name.renamed_mid"),
+            language::text(cx, "profiles.say.named_suffix")
+        );
         if self.pin.as_ref().map(|pin| &pin.repo) == Some(&PinRead::Valid(from.to_string())) {
             message.push_str(&format!(
-                " The committed declaration {DECLARATION} still names \"{from}\"; Publish to repo republishes it."
+                "{}{DECLARATION}{}{from}{}",
+                language::text(cx, "profiles.name.declaration_still_names_prefix"),
+                language::text(cx, "profiles.name.declaration_still_names_mid"),
+                language::text(cx, "profiles.name.declaration_still_names_suffix")
             ));
         }
         self.say(message.clone(), Tone::Good);
         if let Some(write) = renamed_pin_write(self.pin.as_ref(), from, to) {
+            let note = language::text(cx, "profiles.name.clone_pin_followed");
             self.rpc_write(write, cx, move |this, _, _| {
-                this.say(format!("{message} Updated the clone pin."), Tone::Good);
+                this.say(format!("{message}{note}"), Tone::Good);
             });
         }
     }
@@ -873,7 +1108,10 @@ impl ProfilesView {
         match write {
             None => {}
             Some(Err(error)) => self.say(
-                format!("The profile fallbacks were not updated: {error}"),
+                format!(
+                    "{} {error}",
+                    language::text(cx, "profiles.import.fallbacks_failed_prefix")
+                ),
                 Tone::Bad,
             ),
             Some(Ok(write)) => {
@@ -887,7 +1125,14 @@ impl ProfilesView {
         match leave {
             Leave::Switch(name) => {
                 self.select(Some(name.clone()), false);
-                self.say(format!("Saved. Showing \"{name}\"."), Tone::Info);
+                self.say(
+                    format!(
+                        "{}{name}{}",
+                        language::text(cx, "profiles.say.saved_showing_prefix"),
+                        language::text(cx, "profiles.say.named_suffix")
+                    ),
+                    Tone::Info,
+                );
             }
             Leave::Close => cx.emit(ProfilesEvent::Close),
             Leave::New => self.name_mode = Some(NameMode::New),

@@ -1,37 +1,44 @@
 //! Pi's get_session_stats response, scoped to a single conversation.
 //! Missing fields stay unknown rather than being represented as zero.
 //! Context usage is shown separately by the existing live context meter.
+//!
+//! A row is its key and its value: the key names the row in `locales/*.json`
+//! (`language::text`) and the panel finds the value by it, so a row is never
+//! matched by the words it is drawn with.
 
 use serde_json::Value;
 
 pub fn rows(data: &Value) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
-    for (label, value) in [
-        ("Session ID", &data["sessionId"]),
-        ("Session file", &data["sessionFile"]),
+    for (key, value) in [
+        ("session.details.session_id", &data["sessionId"]),
+        ("session.details.session_file", &data["sessionFile"]),
     ] {
         if let Some(value) = value.as_str().filter(|value| !value.is_empty()) {
-            rows.push((label, value.to_owned()));
+            rows.push((key, value.to_owned()));
         }
     }
-    for (label, value) in [
-        ("User messages", &data["userMessages"]),
-        ("Assistant messages", &data["assistantMessages"]),
-        ("Tool calls", &data["toolCalls"]),
-        ("Tool results", &data["toolResults"]),
-        ("Total messages", &data["totalMessages"]),
-        ("Input tokens", &data["tokens"]["input"]),
-        ("Output tokens", &data["tokens"]["output"]),
-        ("Cache read", &data["tokens"]["cacheRead"]),
-        ("Cache write", &data["tokens"]["cacheWrite"]),
-        ("Total tokens", &data["tokens"]["total"]),
+    for (key, value) in [
+        ("session.details.user_messages", &data["userMessages"]),
+        (
+            "session.details.assistant_messages",
+            &data["assistantMessages"],
+        ),
+        ("session.details.tool_calls", &data["toolCalls"]),
+        ("session.details.tool_results", &data["toolResults"]),
+        ("session.details.total_messages", &data["totalMessages"]),
+        ("session.details.input_tokens", &data["tokens"]["input"]),
+        ("session.details.output_tokens", &data["tokens"]["output"]),
+        ("session.details.cache_read", &data["tokens"]["cacheRead"]),
+        ("session.details.cache_write", &data["tokens"]["cacheWrite"]),
+        ("session.details.total_tokens", &data["tokens"]["total"]),
     ] {
         if let Some(value) = value.as_u64() {
-            rows.push((label, value.to_string()));
+            rows.push((key, value.to_string()));
         }
     }
     if let Some(value) = data["cost"].as_f64() {
-        rows.push(("Reported cost (USD)", format!("${value:.4}")));
+        rows.push(("session.details.reported_cost", format!("${value:.4}")));
     }
     rows
 }
@@ -47,9 +54,9 @@ mod tests {
             rows(&json!({"userMessages": 0, "tokens": {"output": 42},
                 "contextUsage": {"tokens": null, "percent": null}, "cost": 0})),
             vec![
-                ("User messages", "0".to_owned()),
-                ("Output tokens", "42".to_owned()),
-                ("Reported cost (USD)", "$0.0000".to_owned()),
+                ("session.details.user_messages", "0".to_owned()),
+                ("session.details.output_tokens", "42".to_owned()),
+                ("session.details.reported_cost", "$0.0000".to_owned()),
             ]
         );
         assert!(rows(&json!({})).is_empty());
@@ -60,7 +67,54 @@ mod tests {
         assert_eq!(
             rows(&json!({"tokens": {"total": 1000},
                 "contextUsage": {"tokens": 50, "contextWindow": 200, "percent": 25}})),
-            vec![("Total tokens", "1000".to_owned())]
+            vec![("session.details.total_tokens", "1000".to_owned())]
         );
+    }
+
+    /// The keys are the contract with the panel, which asks for each one by
+    /// name to find its value.
+    #[test]
+    fn every_row_key_is_a_key_the_panel_asks_for() {
+        let rows = rows(&json!({
+            "sessionId": "s", "sessionFile": "/tmp/s", "userMessages": 1,
+            "assistantMessages": 1, "toolCalls": 1, "toolResults": 1,
+            "totalMessages": 1, "tokens": {"input": 1, "output": 1, "cacheRead": 1,
+                "cacheWrite": 1, "total": 1}, "cost": 0
+        }));
+        assert_eq!(
+            rows.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+            [
+                "session.details.session_id",
+                "session.details.session_file",
+                "session.details.user_messages",
+                "session.details.assistant_messages",
+                "session.details.tool_calls",
+                "session.details.tool_results",
+                "session.details.total_messages",
+                "session.details.input_tokens",
+                "session.details.output_tokens",
+                "session.details.cache_read",
+                "session.details.cache_write",
+                "session.details.total_tokens",
+                "session.details.reported_cost",
+            ]
+        );
+    }
+
+    /// A row's key is what the panel draws, so every key names a text the
+    /// interface ships, in every language, instead of showing as a key.
+    #[test]
+    fn every_row_key_names_a_text_instead_of_showing_as_a_key() {
+        let catalog = crate::locale::Catalog::builtin();
+        for language in crate::locale::LANGUAGES {
+            for (key, _) in rows(&json!({
+                "sessionId": "s", "sessionFile": "/tmp/s", "userMessages": 1,
+                "assistantMessages": 1, "toolCalls": 1, "toolResults": 1,
+                "totalMessages": 1, "tokens": {"input": 1, "output": 1, "cacheRead": 1,
+                    "cacheWrite": 1, "total": 1}, "cost": 0
+            })) {
+                assert_ne!(catalog.text(language.code(), key), key);
+            }
+        }
     }
 }

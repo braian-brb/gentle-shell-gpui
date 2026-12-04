@@ -7,7 +7,7 @@
 use serde_json::{Map, Value, json};
 
 use super::diagram::{Errors, MAX_LABEL, MAX_TEXT, array, id_of, text, truncate, wire_enum};
-use super::edits::{Editable, fresh_id, plural};
+use super::edits::{Editable, Words, counted, fresh_id, plural};
 use super::layout::{Point, Rect};
 use super::style::{self, Tint};
 
@@ -1066,7 +1066,7 @@ impl Editable for Sequence {
                 } else {
                     format!(
                         "removed participant “{name}” (and its {})",
-                        plural(gone, "message")
+                        plural(gone, "message", "messages")
                     )
                 }
             }
@@ -1523,14 +1523,24 @@ pub fn layout(seq: &Sequence) -> SequenceLayout {
     }
 }
 
-/// The header's counts.
-pub fn counts(seq: &Sequence) -> String {
+/// The header's counts, in the interface language.
+pub fn counts(seq: &Sequence, text: &dyn Fn(&'static str) -> String) -> String {
     format!(
         "{} · {}",
-        plural(seq.participants.len(), "participant"),
-        plural(seq.messages.len(), "message")
+        counted(seq.participants.len(), PARTICIPANTS, text),
+        counted(seq.messages.len(), MESSAGES, text)
     )
 }
+
+const PARTICIPANTS: Words = Words {
+    one: "genui.sequence.counts.participants.one",
+    other: "genui.sequence.counts.participants.other",
+};
+
+const MESSAGES: Words = Words {
+    one: "genui.sequence.counts.messages.one",
+    other: "genui.sequence.counts.messages.other",
+};
 
 #[cfg(test)]
 mod tests {

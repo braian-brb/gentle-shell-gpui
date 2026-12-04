@@ -14,12 +14,14 @@
 //! like the other slices. A Shell without the methods (4.8.0) or without
 //! `gentle-ai` never shows the control, and nothing shells out instead.
 
+use gpui_kit::App;
 use pi_rpc::desktop_rpc::{
     Capabilities, DesktopErrorCode, DesktopEvent, DesktopMethod, DesktopRecord, DesktopResponse,
     DesktopRpcError, DesktopSession, ReviewMode, ReviewScope, SetReviewModeOutcome,
 };
 
 use super::Send;
+use crate::shared::language;
 
 /// The wire name of the only event this slice applies.
 pub(in crate::features::session) const REVIEW_MODE_CHANGED: &str = "review_mode_changed";
@@ -49,21 +51,37 @@ pub(in crate::features::session) enum Report {
     OutOfOrderSequence,
 }
 
+/// The text this slice's reports are made of: the interface language is read
+/// where there is an `&App`, so the report stays pure state.
+pub(in crate::features::session) struct Words {
+    unavailable_prefix: String,
+    busy: String,
+    timeout: String,
+    failed_prefix: String,
+    resync: String,
+}
+
+impl Words {
+    pub(in crate::features::session) fn read(cx: &App) -> Self {
+        Self {
+            unavailable_prefix: language::text(cx, "session.state.review.unavailable_prefix"),
+            busy: language::text(cx, "session.state.review.busy"),
+            timeout: language::text(cx, "session.state.review.timeout"),
+            failed_prefix: language::text(cx, "session.state.review.failed_prefix"),
+            resync: language::text(cx, "session.state.review.resync"),
+        }
+    }
+}
+
 impl Report {
     /// What the conversation says about it.
-    pub(in crate::features::session) fn message(&self) -> String {
+    pub(in crate::features::session) fn message(&self, words: &Words) -> String {
         match self {
-            Self::Unavailable(message) => {
-                format!("Review mode could not be changed: {message}")
-            }
-            Self::Busy => {
-                "Review mode is already being changed; try again in a moment.".to_string()
-            }
-            Self::Timeout => "The review mode request timed out.".to_string(),
-            Self::Failure(error) => format!("The review mode request failed ({error})."),
-            Self::OutOfOrderSequence => {
-                "Gentle Desktop events were lost; re-reading the review mode.".to_string()
-            }
+            Self::Unavailable(message) => format!("{} {message}", words.unavailable_prefix),
+            Self::Busy => words.busy.clone(),
+            Self::Timeout => words.timeout.clone(),
+            Self::Failure(error) => format!("{} ({error}).", words.failed_prefix),
+            Self::OutOfOrderSequence => words.resync.clone(),
         }
     }
 }

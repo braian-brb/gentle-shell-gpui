@@ -13,7 +13,7 @@ use serde_json::Value;
 use gentle_core::backend::Backend;
 
 use super::probe::{output_of, parse_version, run_logged};
-use super::{Log, fetch, refresh_paths, toolchain_dir, user_home};
+use super::{Log, Words, fetch, refresh_paths, toolchain_dir, user_home};
 use crate::features::backend;
 
 /// Maestro runs on Java 17 or newer.
@@ -165,55 +165,61 @@ pub fn server_line(list: &str) -> Option<String> {
 }
 
 /// `gentle-shell` where agents run.
-fn launcher() -> Result<pi_rpc::LaunchSpec, String> {
-    backend::home_shell_spec().map_err(|_| "Install Gentle Shell first.".to_string())
+fn launcher(words: &Words) -> Result<pi_rpc::LaunchSpec, String> {
+    backend::home_shell_spec().map_err(|_| words.maestro_install_shell_first.clone())
 }
 
 /// Blocking: starts the server the way the agent would and reports what Pi
 /// sees (`maestro: connected, 10 tools …`, or the error).
-pub fn test_connection() -> Result<String, String> {
-    let output = launcher()?
+pub fn test_connection(words: &Words) -> Result<String, String> {
+    let output = launcher(words)?
         .launcher_command(["mcp", "list"])
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("gentle-shell didn't start: {e}"))?;
+        .map_err(|e| format!("{} {e}", words.maestro_shell_didnt_start))?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    server_line(&text).ok_or_else(|| "Pi lists no maestro server.".to_string())
+    server_line(&text).ok_or_else(|| words.maestro_no_server.clone())
 }
 
 /// `gentle-shell mcp remove maestro`: the agent loses the tools; the CLI
 /// stays installed.
-pub fn disconnect(log: &Log) -> Result<(), String> {
-    log("Disconnecting Maestro from the agent (gentle-shell mcp remove maestro)…".into());
+pub fn disconnect(log: &Log, words: &Words) -> Result<(), String> {
+    log(words.maestro_disconnecting.clone());
     run_logged(
-        launcher()?.launcher_command(["mcp", "remove", SERVER]),
+        launcher(words)?.launcher_command(["mcp", "remove", SERVER]),
         "gentle-shell mcp remove",
         log,
+        words,
     )
 }
 
 /// Disconnect, then delete the CLI and the Java runtime the app installed.
 /// A Maestro or Java you installed yourself is left alone.
-pub fn remove(log: &Log) -> Result<(), String> {
+pub fn remove(log: &Log, words: &Words) -> Result<(), String> {
     if let Some(choice) = super::remote::backend() {
-        return remote_remove(&choice, log);
+        return remote_remove(&choice, log, words);
     }
     if is_registered(&pi_rpc::resolve_homes().agent) {
-        disconnect(log)?;
+        disconnect(log, words)?;
     }
-    let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
+    let toolchain = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
     for (dir, what) in [
-        (toolchain.join("maestro"), "Maestro"),
-        (toolchain.join("java"), "Java runtime"),
+        (toolchain.join("maestro"), "Maestro".to_string()),
+        (toolchain.join("java"), words.java_runtime.clone()),
     ] {
         if dir.exists() {
-            log(format!("Deleting the {what} in {}…", dir.display()));
+            log(format!(
+                "{} {what} {} {}…",
+                words.maestro_deleting_the,
+                words.remote_in,
+                dir.display()
+            ));
             std::fs::remove_dir_all(&dir)
-                .map_err(|e| format!("Couldn't delete {}: {e}", dir.display()))?;
+                .map_err(|e| format!("{} {}: {e}", words.error_delete, dir.display()))?;
         }
     }
     refresh_paths();
@@ -221,30 +227,34 @@ pub fn remove(log: &Log) -> Result<(), String> {
 }
 
 /// Java (when missing), the CLI (when missing), then the MCP server.
-pub fn install(log: &Log) -> Result<(), String> {
+pub fn install(log: &Log, words: &Words) -> Result<(), String> {
     if let Some(choice) = super::remote::backend() {
-        return remote_install(&choice, log);
+        return remote_install(&choice, log, words);
     }
-    let spec = launcher()?;
+    let spec = launcher(words)?;
     let java = match java_home() {
         Some(home) => {
-            log(format!("Using the Java in {}.", home.display()));
+            log(format!("{} {}.", words.maestro_using_java, home.display()));
             home
         }
         None => {
-            fetch::install_java_runtime(log)?;
-            java_home().ok_or("Java was installed, but it doesn't run.")?
+            fetch::install_java_runtime(log, words)?;
+            java_home().ok_or_else(|| words.maestro_java_no_run.clone())?
         }
     };
     let maestro = match maestro() {
         Some(maestro) => {
-            log(format!("Using the Maestro CLI in {}.", maestro.display()));
+            log(format!(
+                "{} {}.",
+                words.maestro_using_cli,
+                maestro.display()
+            ));
             maestro
         }
         None => {
-            fetch::install_maestro_release(log)?;
+            fetch::install_maestro_release(log, words)?;
             refresh_paths();
-            maestro().ok_or("Maestro was installed, but this app can't find it.")?
+            maestro().ok_or_else(|| words.maestro_cli_not_found.clone())?
         }
     };
     let java_env = format!("JAVA_HOME={}", java.display());
@@ -253,7 +263,10 @@ pub fn install(log: &Log) -> Result<(), String> {
     let maestro = maestro.to_string_lossy();
     let mut args = vec!["mcp", "add", SERVER, "--env", &java_env];
     if let Some(developer_env) = &developer_env {
-        log(format!("iOS simulators through Xcode ({developer_env})."));
+        log(format!(
+            "{} ({developer_env}).",
+            words.maestro_developer_dir
+        ));
         args.extend(["--env", developer_env]);
     }
     args.extend(["--description", DESCRIPTION, "--"]);
@@ -262,14 +275,22 @@ pub fn install(log: &Log) -> Result<(), String> {
         args.extend(["cmd", "/c"]);
     }
     args.extend([maestro.as_ref(), "mcp"]);
-    log("Connecting Maestro to the agent (gentle-shell mcp add maestro)…".into());
-    run_logged(spec.launcher_command(&args), "gentle-shell mcp add", log)?;
+    log(format!(
+        "{} (gentle-shell mcp add maestro)…",
+        words.maestro_connecting
+    ));
+    run_logged(
+        spec.launcher_command(&args),
+        "gentle-shell mcp add",
+        log,
+        words,
+    )?;
     refresh_paths();
     if is_registered(&pi_rpc::resolve_homes().agent) {
-        log("Done. New sessions (or /reload in an open one) have the maestro tools.".into());
+        log(words.maestro_done.clone());
         Ok(())
     } else {
-        Err("gentle-shell added Maestro, but it isn't in this home's mcp.json.".into())
+        Err(words.maestro_added_not_in_home.clone())
     }
 }
 
@@ -308,54 +329,69 @@ fn remote_status(choice: &Backend) -> Option<MaestroStatus> {
     })
 }
 
-/// Download `what` for the backend into a folder here with `fill`, copy it
-/// to `there`, and mark `executables` (globs) runnable: Windows keeps no
-/// Unix modes.
+/// Fill `here` with `fill`, copy it to `there` in the backend and mark
+/// `executables` (globs) runnable: Windows keeps no Unix modes. `copying` is
+/// the line the log shows once it is here.
 fn copy_in(
     choice: &Backend,
-    what: &str,
+    here: &Path,
     there: &str,
     executables: &str,
+    copying: String,
     fill: impl FnOnce(&Path) -> Result<(), String>,
     log: &Log,
 ) -> Result<(), String> {
-    let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
-    let here = toolchain.join(format!(".backend-{what}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&here);
-    let done = fill(&here).and_then(|()| {
-        log(format!(
-            "Copying the {what} to {there} in {}…",
-            choice.label()
-        ));
-        backend::put_dir(choice, &here, there)
+    let _ = std::fs::remove_dir_all(here);
+    let done = fill(here).and_then(|()| {
+        log(copying);
+        backend::put_dir(choice, here, there)
     });
-    let _ = std::fs::remove_dir_all(&here);
+    let _ = std::fs::remove_dir_all(here);
     done?;
     let script = format!(r#"cd "$1" && chmod +x {executables} 2>/dev/null; true"#);
     backend::run(choice, "sh", &["-c", &script, "sh", there]);
     Ok(())
 }
 
-fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
+fn remote_install(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     let label = choice.label();
-    let spec = launcher()?;
-    let toolchain = backend::toolchain(choice).ok_or_else(|| format!("Couldn't reach {label}."))?;
-    let found = remote_status(choice).ok_or_else(|| format!("Couldn't reach {label}."))?;
+    let spec = launcher(words)?;
+    let toolchain =
+        backend::toolchain(choice).ok_or_else(|| format!("{} {label}.", words.error_reach))?;
+    let local = |what: &str| {
+        toolchain_dir()
+            .ok_or_else(|| words.no_data_dir.clone())
+            .map(|dir| dir.join(format!(".backend-{what}-{}", std::process::id())))
+    };
+    let found = remote_status(choice).ok_or_else(|| format!("{} {label}.", words.error_reach))?;
     let java = match found.java {
         Some((home, _)) => {
-            log(format!("Using the Java in {} in {label}.", home.display()));
+            log(format!(
+                "{} {} {} {label}.",
+                words.maestro_using_java,
+                home.display(),
+                words.remote_in
+            ));
             home.to_string_lossy().into_owned()
         }
         None => {
-            let arch =
-                backend::arch(choice).ok_or_else(|| format!("Couldn't tell {label}'s machine."))?;
+            let arch = backend::arch(choice).ok_or_else(|| {
+                format!(
+                    "{} {label}{}",
+                    words.remote_no_arch_prefix, words.remote_no_arch_suffix
+                )
+            })?;
             let there = format!("{toolchain}/java");
             copy_in(
                 choice,
-                "java",
+                &local("java")?,
                 &there,
                 "bin/* lib/jspawnhelper",
-                |here| fetch::install_java_runtime_into(here, "linux", arch, log),
+                format!(
+                    "{} {} {} {there} {} {label}…",
+                    words.maestro_copying_the, words.java_runtime, words.remote_to, words.remote_in
+                ),
+                |here| fetch::install_java_runtime_into(here, "linux", arch, log, words),
                 log,
             )?;
             there
@@ -364,8 +400,10 @@ fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
     let maestro = match found.cli {
         Some(cli) => {
             log(format!(
-                "Using the Maestro CLI in {} in {label}.",
-                cli.display()
+                "{} {} {} {label}.",
+                words.maestro_using_cli,
+                cli.display(),
+                words.remote_in
             ));
             cli.to_string_lossy().into_owned()
         }
@@ -373,10 +411,14 @@ fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
             let there = format!("{toolchain}/maestro");
             copy_in(
                 choice,
-                "maestro",
+                &local("maestro")?,
                 &there,
                 "bin/*",
-                |here| fetch::install_maestro_into(here, log),
+                format!(
+                    "{} Maestro {} {there} {} {label}…",
+                    words.maestro_copying_the, words.remote_to, words.remote_in
+                ),
+                |here| fetch::install_maestro_into(here, log, words),
                 log,
             )?;
             format!("{there}/bin/maestro")
@@ -396,27 +438,32 @@ fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
         "mcp",
     ];
     log(format!(
-        "Connecting Maestro to the agent in {label} (gentle-shell mcp add maestro)…"
+        "{} {} {label} (gentle-shell mcp add maestro)…",
+        words.maestro_connecting, words.remote_in
     ));
-    run_logged(spec.launcher_command(args), "gentle-shell mcp add", log)?;
+    run_logged(
+        spec.launcher_command(args),
+        "gentle-shell mcp add",
+        log,
+        words,
+    )?;
     if remote_status(choice).is_some_and(|status| status.connected) {
-        log("Done. New sessions (or /reload in an open one) have the maestro tools.".into());
+        log(words.maestro_done.clone());
         Ok(())
     } else {
-        Err(format!(
-            "gentle-shell added Maestro, but it isn't in {label}'s mcp.json."
-        ))
+        Err(format!("{} {label}.", words.maestro_added_not_in_prefix))
     }
 }
 
-fn remote_remove(choice: &Backend, log: &Log) -> Result<(), String> {
+fn remote_remove(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     if remote_status(choice).is_some_and(|status| status.connected) {
-        disconnect(log)?;
+        disconnect(log, words)?;
     }
-    let toolchain =
-        backend::toolchain(choice).ok_or_else(|| format!("Couldn't reach {}.", choice.label()))?;
+    let toolchain = backend::toolchain(choice)
+        .ok_or_else(|| format!("{} {}.", words.error_reach, choice.label()))?;
     log(format!(
-        "Deleting the Maestro and Java runtime the app installed in {}…",
+        "{} {}…",
+        words.maestro_deleting_both,
         choice.label()
     ));
     match backend::run(
@@ -425,7 +472,11 @@ fn remote_remove(choice: &Backend, log: &Log) -> Result<(), String> {
         &["-c", r#"rm -rf "$1/maestro" "$1/java""#, "sh", &toolchain],
     ) {
         Some((true, _)) => Ok(()),
-        _ => Err(format!("Couldn't delete them in {}.", choice.label())),
+        _ => Err(format!(
+            "{} {}.",
+            words.maestro_cant_delete_both,
+            choice.label()
+        )),
     }
 }
 

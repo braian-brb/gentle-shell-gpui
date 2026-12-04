@@ -6,10 +6,11 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use gentle_core::skill_source::SkillSource;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use pi_rpc::PiProcess;
-use pi_rpc::desktop_rpc::{ConfigStore, ConfigWrite, DesktopMethod, ReviewScope};
+use pi_rpc::desktop_rpc::{ConfigStore, ConfigWrite, DesktopMethod, ReviewScope, Telemetry};
 use serde_json::{Value, json};
 
 use super::state::desktop::config::Applied as ConfigApplied;
@@ -20,7 +21,7 @@ use super::state::desktop::review::Applied as ReviewApplied;
 use super::state::desktop::subscription::Applied as SubscriptionApplied;
 use super::state::desktop::supervision::Applied as SupervisionApplied;
 use super::state::desktop::{self, Applied as DesktopApplied, Send as DesktopSend};
-use super::state::{BackendStatus, ModelInfo, Preload};
+use super::state::{BackendStatus, ModelInfo, Preload, Provisional};
 use super::{SessionEvent, SessionView, attachments, builtins};
 use crate::features::profiles::{
     ConfigChange, ConfigFailure, ConfigOutcome, ConfigSupport, ConfigTicket, ProfileApply,
@@ -119,6 +120,12 @@ impl SessionView {
         .detach();
     }
 
+    /// The last `telemetry_changed` policy the backend pushed, once, if one
+    /// arrived: the configuration screen re-renders its row from it.
+    pub(crate) fn take_telemetry_event(&mut self) -> Option<Telemetry> {
+        self.desktop.take_telemetry_event()
+    }
+
     /// The response data, or `None` with the error shown in the conversation.
     pub(super) fn report(&mut self, result: Result<Value>) -> Option<Value> {
         match result {
@@ -135,8 +142,9 @@ impl SessionView {
     /// path, then send whatever the channel asked for.
     pub(super) fn apply_desktop(&mut self, applied: DesktopApplied, cx: &mut Context<Self>) {
         if let Some(report) = applied.report {
+            let words = desktop::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -150,8 +158,9 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         if let Some(report) = applied.report {
+            let words = desktop::supervision::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -168,8 +177,9 @@ impl SessionView {
         if let Some(report) = &applied.report
             && !report.is_legacy()
         {
+            let words = desktop::subscription::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -183,8 +193,9 @@ impl SessionView {
         if let Some(report) = &applied.report
             && !report.is_legacy()
         {
+            let words = desktop::design::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -206,8 +217,9 @@ impl SessionView {
         if let Some(report) = &applied.report
             && !report.is_legacy()
         {
+            let words = desktop::config::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
         }
         if applied.profile_applied {
             self.refresh_model(cx);
@@ -247,8 +259,9 @@ impl SessionView {
     /// asked for, and redraw the chip and its confirmation.
     pub(super) fn apply_review(&mut self, applied: ReviewApplied, cx: &mut Context<Self>) {
         if let Some(report) = applied.report {
+            let words = desktop::review::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
         }
         self.send_desktop(applied.sends, cx);
         // A gap seen while the review request was in flight is due now that
@@ -290,7 +303,7 @@ impl SessionView {
         });
         let question = sections.question_pending();
         if let Some(tasks) = todo {
-            self.todo.apply(tasks);
+            self.apply_todo(tasks, cx);
         }
         if context_changed && let Some(context) = context {
             let (percent, tokens, window) = context.unwrap_or((None, None, None));
@@ -469,8 +482,35 @@ impl SessionView {
 
     /// The Usage screen's snapshot of this session's subscription usage. Pure
     /// read: the screen decides how to render, never this session.
-    pub(crate) fn subscription_snapshot(&self) -> super::state::desktop::subscription::Snapshot {
-        self.desktop.subscription_snapshot()
+    pub(crate) fn subscription_snapshot(
+        &self,
+        cx: &App,
+    ) -> super::state::desktop::subscription::Snapshot {
+        self.desktop.subscription_snapshot(cx)
+    }
+
+    /// The providers this session spends from: its model's provider, then
+    /// each one its profile's routes name (orchestrator and agents), as
+    /// Gentle Shell's own usage panel scopes them. A bare model id counts
+    /// only when one provider in the catalog offers it.
+    pub(crate) fn usage_scope(&self) -> Vec<String> {
+        let current = self.models.current.as_ref().map(|m| m.provider.as_str());
+        gentle_core::usage::subscription::usage_scope(
+            current,
+            self.desktop.sections().profile_routes(),
+            |id| {
+                let mut providers = self
+                    .models
+                    .available
+                    .iter()
+                    .filter(|model| model.id == id)
+                    .map(|model| model.provider.as_str());
+                let first = providers.next()?;
+                providers
+                    .all(|other| other == first)
+                    .then(|| first.to_string())
+            },
+        )
     }
 
     /// Ask the server for the whole-account subscription usage once (the Usage
@@ -513,8 +553,9 @@ impl SessionView {
     /// for and reflect the server-confirmed mode into the picker.
     pub(super) fn apply_permission(&mut self, applied: PermissionApplied, cx: &mut Context<Self>) {
         if let Some(report) = applied.report {
+            let words = desktop::permission::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -645,7 +686,9 @@ impl SessionView {
             | DesktopMethod::GetBackgroundSubagents
             | DesktopMethod::SetBackgroundSubagents
             | DesktopMethod::GetAuthStatus
-            | DesktopMethod::ReloadCredentials => {
+            | DesktopMethod::ReloadCredentials
+            | DesktopMethod::GetTelemetry
+            | DesktopMethod::SetTelemetry => {
                 let applied = self.desktop.reads_expire(generation);
                 self.apply_reads(applied, cx);
             }
@@ -722,7 +765,9 @@ impl SessionView {
             | DesktopMethod::GetBackgroundSubagents
             | DesktopMethod::SetBackgroundSubagents
             | DesktopMethod::GetAuthStatus
-            | DesktopMethod::ReloadCredentials => {
+            | DesktopMethod::ReloadCredentials
+            | DesktopMethod::GetTelemetry
+            | DesktopMethod::SetTelemetry => {
                 let applied = self.desktop.reads_outer(generation, handled);
                 self.apply_reads(applied, cx);
             }
@@ -758,6 +803,18 @@ impl SessionView {
                             path
                         };
                         Some((name.to_string(), dir))
+                    })
+                    .collect();
+                // Where each skill comes from, for both menus.
+                let home = dirs::home_dir();
+                this.skill_sources = data["commands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c["source"] == "skill")
+                    .filter_map(|c| {
+                        let source = SkillSource::from_info(&c["sourceInfo"], home.as_deref());
+                        Some((c["name"].as_str()?.to_string(), source))
                     })
                     .collect();
                 // The window shows which skills an agent has (Architecture docs).
@@ -812,6 +869,9 @@ impl SessionView {
     pub(super) fn refresh_state(&mut self, cx: &mut Context<Self>) {
         self.set_model_default(None, cx);
         self.request(json!({"type": "get_state"}), cx, |this, result, _| {
+            // The backend's answer names the model (or none): the default
+            // shown meanwhile goes, even when it failed.
+            this.models.provisional = Provisional::Off;
             if let Some(state) = this.report(result) {
                 let first_record = this.process().and_then(|p| p.first_record());
                 this.backend.startup.state_answered(first_record);
@@ -850,7 +910,7 @@ impl SessionView {
             Preload::Shown(file) if file.messages == messages => {}
             Preload::Shown(file) => {
                 self.prompt_history = file.history;
-                self.todo.apply(file.todo);
+                self.todo.load(file.todo);
                 if messages.is_empty() {
                     self.transcript.load_messages(&[]);
                 }
@@ -877,6 +937,7 @@ impl SessionView {
     /// or a model or thinking-level command.
     fn refresh_model(&mut self, cx: &mut Context<Self>) {
         self.request(json!({"type": "get_state"}), cx, |this, result, _| {
+            this.models.provisional = Provisional::Off;
             if let Some(state) = this.report(result) {
                 this.models.current = ModelInfo::parse(&state["model"]);
                 this.models.thinking = state["thinkingLevel"].as_str().unwrap_or("off").to_string();
@@ -1045,7 +1106,7 @@ impl SessionView {
                 && name == "todo"
                 && let Some(tasks) = gentle_core::tools::todo_tasks(details)
             {
-                self.todo.apply(tasks);
+                self.todo.load(tasks);
                 return;
             }
         }
@@ -1058,6 +1119,7 @@ impl SessionView {
                 // The model the backend answers with: a followed pane only
                 // switches once its transcript says so (`model_changed`).
                 this.models.current = ModelInfo::parse(&data).or(Some(model));
+                this.models.provisional = Provisional::Off;
                 this.refresh_stats(cx);
                 this.refresh_thinking_levels(cx);
                 this.request(json!({"type": "get_state"}), cx, |this, result, _| {

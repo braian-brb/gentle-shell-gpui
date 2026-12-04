@@ -5,12 +5,120 @@
 //! Shell.
 
 use gentle_core::version::offer_for;
+use gpui_kit::App;
 use pi_rpc::desktop_rpc::{
     PackageKind, PackageUpdate, PackageUpdateState, ShellChannel, ShellUpdate, UpdateState,
     UpdateStatus,
 };
 
 use super::UpdateOffer;
+use crate::shared::language;
+
+/// The text the status rows are made of: they are pure, and the screen that
+/// draws them resolves these where it holds a context.
+pub struct Words {
+    channel: String,
+    gentle_shell: String,
+    update_command: String,
+    pi: String,
+    last_checked: String,
+    channel_managed: String,
+    channel_release: String,
+    channel_main: String,
+    channel_bundled: String,
+    channel_unknown: String,
+    updated_by_gentle_ai: String,
+    newer_commit: String,
+    on_main: String,
+    available: String,
+    update_available: String,
+    up_to_date: String,
+    newer_version: String,
+    you_have: String,
+    run: String,
+    pi_only_bundled: String,
+    offline: String,
+    not_checked_yet: String,
+    couldnt_check: String,
+    update: String,
+    pinned: String,
+    not_checked: String,
+    no_package_list: String,
+    no_package_updates: String,
+}
+
+impl Words {
+    pub fn read(cx: &App) -> Self {
+        Self {
+            channel: language::text(cx, "updates.status.channel"),
+            gentle_shell: language::text(cx, "updates.status.gentle_shell"),
+            update_command: language::text(cx, "updates.status.update_command"),
+            pi: language::text(cx, "updates.status.pi"),
+            last_checked: language::text(cx, "updates.status.last_checked"),
+            channel_managed: language::text(cx, "updates.status.channel_managed"),
+            channel_release: language::text(cx, "updates.status.channel_release"),
+            channel_main: language::text(cx, "updates.status.channel_main"),
+            channel_bundled: language::text(cx, "updates.status.channel_bundled"),
+            channel_unknown: language::text(cx, "updates.status.channel_unknown"),
+            updated_by_gentle_ai: language::text(cx, "updates.status.updated_by_gentle_ai"),
+            newer_commit: language::text(cx, "updates.status.newer_commit"),
+            on_main: language::text(cx, "updates.status.on_main"),
+            available: language::text(cx, "updates.status.available"),
+            update_available: language::text(cx, "updates.status.update_available"),
+            up_to_date: language::text(cx, "updates.status.up_to_date"),
+            newer_version: language::text(cx, "updates.status.newer_version"),
+            you_have: language::text(cx, "updates.status.you_have"),
+            run: language::text(cx, "updates.status.run"),
+            pi_only_bundled: language::text(cx, "updates.status.pi_only_bundled"),
+            offline: language::text(cx, "updates.status.offline"),
+            not_checked_yet: language::text(cx, "updates.status.not_checked_yet"),
+            couldnt_check: language::text(cx, "updates.status.couldnt_check"),
+            update: language::text(cx, "updates.status.update"),
+            pinned: language::text(cx, "updates.status.pinned"),
+            not_checked: language::text(cx, "updates.status.not_checked"),
+            no_package_list: language::text(cx, "updates.status.no_package_list"),
+            no_package_updates: language::text(cx, "updates.status.no_package_updates"),
+        }
+    }
+
+    /// The words in English, as the catalog ships them: the rows are exercised
+    /// without an `&App` to read the interface language from.
+    #[cfg(test)]
+    fn english() -> Self {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        let text = |key: &'static str| catalog.text("en", key).to_string();
+        Self {
+            channel: text("updates.status.channel"),
+            gentle_shell: text("updates.status.gentle_shell"),
+            update_command: text("updates.status.update_command"),
+            pi: text("updates.status.pi"),
+            last_checked: text("updates.status.last_checked"),
+            channel_managed: text("updates.status.channel_managed"),
+            channel_release: text("updates.status.channel_release"),
+            channel_main: text("updates.status.channel_main"),
+            channel_bundled: text("updates.status.channel_bundled"),
+            channel_unknown: text("updates.status.channel_unknown"),
+            updated_by_gentle_ai: text("updates.status.updated_by_gentle_ai"),
+            newer_commit: text("updates.status.newer_commit"),
+            on_main: text("updates.status.on_main"),
+            available: text("updates.status.available"),
+            update_available: text("updates.status.update_available"),
+            up_to_date: text("updates.status.up_to_date"),
+            newer_version: text("updates.status.newer_version"),
+            you_have: text("updates.status.you_have"),
+            run: text("updates.status.run"),
+            pi_only_bundled: text("updates.status.pi_only_bundled"),
+            offline: text("updates.status.offline"),
+            not_checked_yet: text("updates.status.not_checked_yet"),
+            couldnt_check: text("updates.status.couldnt_check"),
+            update: text("updates.status.update"),
+            pinned: text("updates.status.pinned"),
+            not_checked: text("updates.status.not_checked"),
+            no_package_list: text("updates.status.no_package_list"),
+            no_package_updates: text("updates.status.no_package_updates"),
+        }
+    }
+}
 
 /// The "Gentle Shell X is available" offer from Gentle Shell's answer: only
 /// a release (or bundled) install with a newer stable release, never a
@@ -54,80 +162,94 @@ fn is_managed(channel: ShellChannel, managed: bool) -> bool {
 /// state, the update command Gentle Shell reports,
 /// Pi's state, and when the answer was looked up. An `unknown` state is
 /// never shown as up to date. A managed install says gentle-ai updates it.
-pub fn status_rows(status: &UpdateStatus, managed: bool) -> Vec<(&'static str, String)> {
+pub fn status_rows(status: &UpdateStatus, managed: bool, words: &Words) -> Vec<(String, String)> {
     let shell = &status.gentle_shell;
     let managed = is_managed(shell.channel, managed);
-    let mut rows = vec![("Channel", channel_label(shell.channel, managed).to_string())];
+    let mut rows = vec![(
+        words.channel.clone(),
+        channel_label(shell.channel, managed, words),
+    )];
     let shell_state = match shell.state {
-        _ if managed => "updated by gentle-ai".to_string(),
-        UpdateState::UpToDate => up_to_date(shell.current.as_deref()),
+        _ if managed => words.updated_by_gentle_ai.clone(),
+        UpdateState::UpToDate => up_to_date(shell.current.as_deref(), words),
         UpdateState::UpdateAvailable => match (shell.channel, shell.latest.as_deref()) {
-            (ShellChannel::Main, Some(latest)) => format!("newer commit {latest} on main"),
-            (_, Some(latest)) => format!("{latest} is available"),
-            (_, None) => "an update is available".to_string(),
+            (ShellChannel::Main, Some(latest)) => {
+                format!("{} {latest} {}", words.newer_commit, words.on_main)
+            }
+            (_, Some(latest)) => format!("{latest} {}", words.available),
+            (_, None) => words.update_available.clone(),
         },
-        UpdateState::Unknown => not_checked(status.offline, shell.checked_at.as_deref()),
+        UpdateState::Unknown => not_checked(status.offline, shell.checked_at.as_deref(), words),
     };
-    rows.push(("Gentle Shell", shell_state));
+    rows.push((words.gentle_shell.clone(), shell_state));
     // A launcher the app sees as managed, on a channel that still names
     // `gentle-shell upgrade`: gentle-ai updates it, so no command.
     let foreign = managed && shell.channel != ShellChannel::GentleAiManaged;
     if let Some(command) = shell.command.as_ref().filter(|_| !foreign) {
-        rows.push(("Update command", command.clone()));
+        rows.push((words.update_command.clone(), command.clone()));
     }
     let pi = &status.pi;
     let pi_state = match pi.state {
-        UpdateState::UpToDate => up_to_date(pi.current.as_deref()),
+        UpdateState::UpToDate => up_to_date(pi.current.as_deref(), words),
         UpdateState::UpdateAvailable => {
-            let latest = pi.latest.as_deref().unwrap_or("a newer version");
+            let latest = pi.latest.as_deref().unwrap_or(&words.newer_version);
             let current = pi
                 .current
                 .as_deref()
-                .map(|c| format!(" (you have {c})"))
+                .map(|c| format!(" ({} {c})", words.you_have))
                 .unwrap_or_default();
-            format!("{latest} is available{current} · run `{}`", pi.command)
+            format!(
+                "{latest} {available}{current} · {run} `{}`",
+                pi.command,
+                available = words.available,
+                run = words.run
+            )
         }
         // Gentle Shell looked itself up but not Pi: it checks Pi only on a
         // bundled install.
         UpdateState::Unknown
             if !status.offline && pi.checked_at.is_none() && shell.checked_at.is_some() =>
         {
-            "not checked: Gentle Shell checks Pi only on bundled installs".to_string()
+            words.pi_only_bundled.clone()
         }
-        UpdateState::Unknown => not_checked(status.offline, pi.checked_at.as_deref()),
+        UpdateState::Unknown => not_checked(status.offline, pi.checked_at.as_deref(), words),
     };
-    rows.push(("Pi", pi_state));
+    rows.push((words.pi.clone(), pi_state));
     if let Some(at) = &shell.checked_at {
-        rows.push(("Last checked", checked_at_label(at)));
+        rows.push((words.last_checked.clone(), checked_at_label(at)));
     }
     rows
 }
 
-fn channel_label(channel: ShellChannel, managed: bool) -> &'static str {
+/// The channel's name: the words the app says it in for the states it words
+/// itself, and as Gentle Shell names it otherwise.
+fn channel_label(channel: ShellChannel, managed: bool, words: &Words) -> String {
     match channel {
-        _ if managed => "managed by gentle-ai",
-        ShellChannel::Release => "release",
-        ShellChannel::Main => "main",
-        ShellChannel::Bundled => "bundled",
-        ShellChannel::GentleAiManaged => "managed by gentle-ai",
-        ShellChannel::Unknown => "unknown",
+        _ if managed => words.channel_managed.clone(),
+        ShellChannel::Release => words.channel_release.clone(),
+        ShellChannel::Main => words.channel_main.clone(),
+        ShellChannel::Bundled => words.channel_bundled.clone(),
+        ShellChannel::GentleAiManaged => words.channel_managed.clone(),
+        ShellChannel::Unknown => words.channel_unknown.clone(),
     }
 }
 
-fn up_to_date(current: Option<&str>) -> String {
-    current.map_or_else(|| "up to date".to_string(), |c| format!("up to date ({c})"))
+fn up_to_date(current: Option<&str>, words: &Words) -> String {
+    current.map_or_else(
+        || words.up_to_date.clone(),
+        |c| format!("{} ({c})", words.up_to_date),
+    )
 }
 
 /// Why a state is `unknown`: never "up to date".
-fn not_checked(offline: bool, checked_at: Option<&str>) -> String {
+fn not_checked(offline: bool, checked_at: Option<&str>, words: &Words) -> String {
     if offline {
-        "not checked: Gentle Shell is offline (PI_OFFLINE)"
+        words.offline.clone()
     } else if checked_at.is_none() {
-        "not checked yet"
+        words.not_checked_yet.clone()
     } else {
-        "couldn't check"
+        words.couldnt_check.clone()
     }
-    .to_string()
 }
 
 /// `2026-11-17T12:00:00.000Z` as `2026-11-17 12:00 UTC`; anything else as
@@ -143,16 +265,15 @@ fn checked_at_label(at: &str) -> String {
 /// Gentle Shell names one), pinned, or not checked. Nothing for
 /// `no_update_reported`: Pi's check lists only packages with updates, so
 /// that is not "up to date" either.
-pub fn package_chip(item: &PackageUpdate) -> Option<String> {
+pub fn package_chip(item: &PackageUpdate, words: &Words) -> Option<String> {
     match item.state {
-        PackageUpdateState::UpdateAvailable => Some(
-            item.latest
-                .as_deref()
-                .map_or_else(|| "update".to_string(), |l| format!("update → {l}")),
-        ),
-        _ if item.pinned == Some(true) => Some("pinned".to_string()),
+        PackageUpdateState::UpdateAvailable => Some(item.latest.as_deref().map_or_else(
+            || words.update.clone(),
+            |l| format!("{} → {l}", words.update),
+        )),
+        _ if item.pinned == Some(true) => Some(words.pinned.clone()),
         PackageUpdateState::Skipped | PackageUpdateState::Unknown => {
-            Some("not checked".to_string())
+            Some(words.not_checked.clone())
         }
         PackageUpdateState::NoUpdateReported => None,
     }
@@ -185,12 +306,12 @@ pub fn package_status<'a>(source: &str, items: &'a [PackageUpdate]) -> Option<&'
 
 /// The Packages line when none has an update: what Pi's check can tell,
 /// without claiming the packages are up to date.
-pub fn packages_note(status: &UpdateStatus, with_updates: usize) -> Option<&'static str> {
+pub fn packages_note(status: &UpdateStatus, with_updates: usize, words: &Words) -> Option<String> {
     let packages = &status.packages;
     if !packages.available {
-        Some("Gentle Shell couldn't read Pi's package list, so updates weren't checked")
+        Some(words.no_package_list.clone())
     } else if with_updates == 0 && !packages.items.is_empty() {
-        Some("Pi's check reported no package updates")
+        Some(words.no_package_updates.clone())
     } else {
         None
     }
@@ -211,8 +332,8 @@ mod tests {
     use pi_rpc::desktop_rpc::{DesktopRecord, SCHEMA, UpdateState, UpdateStatus, decode_payload};
 
     use super::{
-        checked_at_label, main_update_target, offer_from_status, package_chip, package_status,
-        packages_note, packages_with_updates, pi_update_available, status_rows,
+        Words, checked_at_label, main_update_target, offer_from_status, package_chip,
+        package_status, packages_note, packages_with_updates, pi_update_available, status_rows,
     };
 
     fn status(data: serde_json::Value) -> UpdateStatus {
@@ -318,12 +439,14 @@ mod tests {
         );
     }
 
-    fn rows(status: &UpdateStatus, managed: bool) -> Vec<(&'static str, String)> {
-        status_rows(status, managed)
+    fn rows(status: &UpdateStatus, managed: bool) -> Vec<(String, String)> {
+        status_rows(status, managed, &Words::english())
     }
 
-    fn owned(rows: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
-        rows.iter().map(|(l, v)| (*l, v.to_string())).collect()
+    fn owned(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(l, v)| (l.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -380,17 +503,20 @@ mod tests {
             ])
         );
         assert_eq!(
-            packages_note(&offline, 0),
-            Some("Gentle Shell couldn't read Pi's package list, so updates weren't checked")
+            packages_note(&offline, 0, &Words::english()),
+            Some(
+                "Gentle Shell couldn't read Pi's package list, so updates weren't checked"
+                    .to_string()
+            )
         );
         // Online: never looked up, or looked up and failed.
         let unknown = example("unknown", "4.9.0", "unknown");
         let r = rows(&unknown, false);
-        assert_eq!(r[0], ("Channel", "unknown".to_string()));
+        assert_eq!(r[0], ("Channel".to_string(), "unknown".to_string()));
         assert_eq!(
             r[3],
             (
-                "Pi",
+                "Pi".to_string(),
                 "not checked: Gentle Shell checks Pi only on bundled installs".to_string()
             )
         );
@@ -401,29 +527,44 @@ mod tests {
             "packages": { "available": true, "items": [], "truncated": false, "command": "gentle-shell update --extensions", "checkedAt": null }
         }));
         let r = rows(&never, false);
-        assert_eq!(r[1], ("Gentle Shell", "not checked yet".to_string()));
-        assert_eq!(r[3], ("Pi", "not checked yet".to_string()));
+        assert_eq!(
+            r[1],
+            ("Gentle Shell".to_string(), "not checked yet".to_string())
+        );
+        assert_eq!(r[3], ("Pi".to_string(), "not checked yet".to_string()));
     }
 
     #[test]
     fn a_managed_install_says_gentle_ai_updates_it() {
         for (channel, managed) in [("gentle-ai-managed", false), ("release", true)] {
             let r = rows(&example(channel, "4.9.0", "unknown"), managed);
-            assert_eq!(r[0], ("Channel", "managed by gentle-ai".to_string()));
-            assert_eq!(r[1], ("Gentle Shell", "updated by gentle-ai".to_string()));
+            assert_eq!(
+                r[0],
+                ("Channel".to_string(), "managed by gentle-ai".to_string())
+            );
+            assert_eq!(
+                r[1],
+                (
+                    "Gentle Shell".to_string(),
+                    "updated by gentle-ai".to_string()
+                )
+            );
         }
         // The Shell's own managed command shows; `gentle-shell upgrade` on a
         // launcher the app sees as managed does not.
         let shell_managed = rows(&example("gentle-ai-managed", "4.9.0", "unknown"), false);
         assert_eq!(
             shell_managed[2],
-            ("Update command", "gentle-shell upgrade".to_string())
+            (
+                "Update command".to_string(),
+                "gentle-shell upgrade".to_string()
+            )
         );
         let app_managed = rows(&example("release", "4.9.0", "unknown"), true);
         assert!(
             app_managed
                 .iter()
-                .all(|(label, _)| *label != "Update command")
+                .all(|(label, _)| label != "Update command")
         );
     }
 
@@ -451,7 +592,12 @@ mod tests {
                 { "name": "f", "kind": "npm", "scope": "user", "current": "1.0.0", "latest": null, "pinned": false, "state": "no_update_reported" }
             ] }
         }));
-        let chips: Vec<Option<String>> = status.packages.items.iter().map(package_chip).collect();
+        let chips: Vec<Option<String>> = status
+            .packages
+            .items
+            .iter()
+            .map(|item| package_chip(item, &Words::english()))
+            .collect();
         assert_eq!(
             chips,
             vec![
@@ -489,10 +635,11 @@ mod tests {
         );
         assert!(package_status("npm:other", items).is_none());
         assert_eq!(packages_with_updates(&status), 1);
-        assert_eq!(packages_note(&status, 1), None);
+        let words = Words::english();
+        assert_eq!(packages_note(&status, 1, &words), None);
         assert_eq!(
-            packages_note(&status, 0),
-            Some("Pi's check reported no package updates")
+            packages_note(&status, 0, &words),
+            Some("Pi's check reported no package updates".to_string())
         );
     }
 }

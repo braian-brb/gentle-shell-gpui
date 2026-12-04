@@ -10,8 +10,12 @@ use crate::features::setup::{self, CheckId, Fix};
 impl OnboardingView {
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.checking = true;
+        let words = setup::Words::read(cx);
         self._probe = cx.spawn(async move |this, cx| {
-            let probe = cx.background_executor().spawn(async { Probe::run() }).await;
+            let probe = cx
+                .background_executor()
+                .spawn(async move { Probe::run(&words) })
+                .await;
             let _ = this.update(cx, |this, cx| this.apply(probe, cx));
         });
         cx.notify();
@@ -78,6 +82,7 @@ impl OnboardingView {
         self.failure = None;
         let (tx, rx) = async_channel::unbounded::<String>();
         let hold = self.hold.get_or_insert_with(|| hold_setup(cx)).clone();
+        let words = setup::Words::read(cx);
         self._job = cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
                 // Until the install returns, even if this screen closes.
@@ -87,7 +92,7 @@ impl OnboardingView {
                 };
                 // `log` (and the sender) drops when this returns, which ends
                 // the stream below.
-                setup::install(id, &log)
+                setup::install(id, &log, &words)
             });
             while let Ok(first) = rx.recv().await {
                 let mut chunk = first;

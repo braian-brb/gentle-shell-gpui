@@ -4,6 +4,7 @@
 //! is drawn in `sidebars/`.
 
 use super::*;
+use crate::shared::language;
 
 fn platform_select_modifier(event: &ClickEvent, cx: &App) -> bool {
     event.modifiers().secondary(cx)
@@ -96,11 +97,12 @@ impl Workspace {
         layout: TabLayout,
         compact: bool,
         workspace: WeakEntity<Self>,
+        cx: &App,
     ) -> PopupMenu {
         let horizontal = workspace.clone();
         let vertical = workspace.clone();
         menu.item(
-            PopupMenuItem::new("Horizontal tabs")
+            PopupMenuItem::new(language::text(cx, "workspace.tabs.horizontal"))
                 .checked(layout == TabLayout::Horizontal)
                 .on_click(move |_, _, cx| {
                     let _ = horizontal.update(cx, |this, cx| {
@@ -109,7 +111,7 @@ impl Workspace {
                 }),
         )
         .item(
-            PopupMenuItem::new("Vertical tabs")
+            PopupMenuItem::new(language::text(cx, "workspace.tabs.vertical"))
                 .checked(layout == TabLayout::Vertical)
                 .on_click(move |_, _, cx| {
                     let _ = vertical
@@ -118,11 +120,14 @@ impl Workspace {
         )
         .when(layout == TabLayout::Vertical, |menu| {
             menu.separator().item(
-                PopupMenuItem::new("Compact sidebar")
-                    .checked(compact)
-                    .on_click(move |_, _, cx| {
-                        let _ = workspace.update(cx, |this, cx| this.toggle_sidebar_compact(cx));
-                    }),
+                keyed_menu_item(
+                    language::text(cx, "workspace.tabs.compact_sidebar"),
+                    &ToggleCompactSidebar,
+                )
+                .checked(compact)
+                .on_click(move |_, _, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_sidebar_compact(cx));
+                }),
             )
         })
     }
@@ -186,12 +191,10 @@ impl Workspace {
     pub(super) fn new_tab_tile(
         id: &'static str,
         icon: IconName,
-        label: &'static str,
-        keys: &'static str,
-        tooltip: &'static str,
+        label: SharedString,
+        tooltip: SharedString,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
-        let tooltip = SharedString::from(format!("{tooltip} ({keys})"));
         h_flex()
             .id(id)
             .flex_1()
@@ -220,6 +223,7 @@ impl Workspace {
         menu: PopupMenu,
         weak: WeakEntity<Self>,
         tab: TabMenu,
+        cx: &App,
     ) -> PopupMenu {
         let TabMenu {
             space,
@@ -234,18 +238,22 @@ impl Workspace {
             (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak);
         let mut menu = menu
             .item(
-                PopupMenuItem::new(if pinned { "Unpin tab" } else { "Pin tab" })
-                    .icon(Icon::new(if pinned {
-                        IconName::PinOff
-                    } else {
-                        IconName::Pin
-                    }))
-                    .on_click(move |_, _, cx| {
-                        let _ = pin.update(cx, |this, cx| this.toggle_tab_pin(space, id, cx));
-                    }),
+                PopupMenuItem::new(if pinned {
+                    language::text(cx, "workspace.tabs.unpin")
+                } else {
+                    language::text(cx, "workspace.tabs.pin")
+                })
+                .icon(Icon::new(if pinned {
+                    IconName::PinOff
+                } else {
+                    IconName::Pin
+                }))
+                .on_click(move |_, _, cx| {
+                    let _ = pin.update(cx, |this, cx| this.toggle_tab_pin(space, id, cx));
+                }),
             )
             .item(
-                PopupMenuItem::new("Rename")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.rename"))
                     .icon(Icon::new(IconName::Pencil))
                     // Renaming needs a live session, which an unbuilt tab
                     // doesn't have (and building it just to rename isn't worth it).
@@ -265,7 +273,7 @@ impl Workspace {
             menu = menu
                 .separator()
                 .item(
-                    PopupMenuItem::new("Move up")
+                    PopupMenuItem::new(language::text(cx, "workspace.tabs.move_up"))
                         .icon(Icon::new(IconName::ArrowUp))
                         .disabled(!can_up)
                         .on_click(move |_, _, cx| {
@@ -273,7 +281,7 @@ impl Workspace {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Move down")
+                    PopupMenuItem::new(language::text(cx, "workspace.tabs.move_down"))
                         .icon(Icon::new(IconName::ArrowDown))
                         .disabled(!can_down)
                         .on_click(move |_, _, cx| {
@@ -282,7 +290,7 @@ impl Workspace {
                 );
         }
         menu.separator().item(
-            PopupMenuItem::new("Close tab")
+            PopupMenuItem::new(language::text(cx, "workspace.tabs.close"))
                 .icon(Icon::new(IconName::X))
                 .on_click(move |_, window, cx| {
                     let _ = close.update(cx, |this, cx| {
@@ -299,11 +307,12 @@ impl Workspace {
         weak: WeakEntity<Self>,
         layout: TabLayout,
         compact: bool,
+        cx: &App,
     ) -> PopupMenu {
         let new_space = weak.clone();
         let menu = menu
             .item(
-                PopupMenuItem::new("New workspace")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.new_workspace"))
                     .icon(Icon::new(IconName::FolderPlus))
                     .on_click(move |_, window, cx| {
                         let _ = new_space
@@ -311,7 +320,7 @@ impl Workspace {
                     }),
             )
             .separator();
-        Self::tab_placement_menu(menu, layout, compact, weak)
+        Self::tab_placement_menu(menu, layout, compact, weak, cx)
     }
 
     // ── Tab multi-selection ───────────────────────────────────────────────
@@ -515,7 +524,7 @@ impl Workspace {
                             .focused
                             .min(saved.layout.leaves().len().saturating_sub(1)),
                     )
-                    .map(super::sidebars::saved_title)
+                    .map(|pane| super::sidebars::saved_title(pane, cx))
                     .unwrap_or_default();
                 if let Some(closed) =
                     closed::Closed::unbuilt(space, tab.id, *idx, tab.pinned, saved, title)
@@ -622,6 +631,7 @@ impl Workspace {
         menu: PopupMenu,
         weak: WeakEntity<Self>,
         selection: MultiTabMenu,
+        cx: &App,
     ) -> PopupMenu {
         let MultiTabMenu {
             space,
@@ -633,11 +643,15 @@ impl Workspace {
         let close_ids = ids;
         let pin = weak.clone();
         let close = weak;
-        let pin_label = if any_unpinned {
-            format!("Pin {count} tabs")
-        } else {
-            format!("Unpin {count} tabs")
-        };
+        let pin_label = format!(
+            "{} {count} {}",
+            if any_unpinned {
+                language::text(cx, "workspace.tabs.pin_count.prefix")
+            } else {
+                language::text(cx, "workspace.tabs.unpin_count.prefix")
+            },
+            language::text(cx, "workspace.tabs.other")
+        );
         menu.item(
             PopupMenuItem::new(pin_label.clone())
                 .icon(Icon::new(if any_unpinned {
@@ -653,13 +667,17 @@ impl Workspace {
         )
         .separator()
         .item(
-            PopupMenuItem::new(format!("Close {count} tabs"))
-                .icon(Icon::new(IconName::X))
-                .on_click(move |_, window, cx| {
-                    let _ = close.update(cx, |this, cx| {
-                        this.close_selected_tabs(space, close_ids.clone(), window, cx)
-                    });
-                }),
+            PopupMenuItem::new(format!(
+                "{} {count} {}",
+                language::text(cx, "workspace.tabs.close_count.prefix"),
+                language::text(cx, "workspace.tabs.other")
+            ))
+            .icon(Icon::new(IconName::X))
+            .on_click(move |_, window, cx| {
+                let _ = close.update(cx, |this, cx| {
+                    this.close_selected_tabs(space, close_ids.clone(), window, cx)
+                });
+            }),
         )
     }
 }
@@ -804,7 +822,7 @@ impl Workspace {
                         .leaves()
                         .iter()
                         .find(|pane| inside(&pane.cwd, folder))
-                        .map(super::sidebars::saved_title),
+                        .map(|pane| super::sidebars::saved_title(pane, cx)),
                     None => tab
                         .leaves()
                         .iter()
@@ -919,6 +937,21 @@ pub(super) fn after_removal(space: &mut Space, index: usize) {
     }
     let active = space.active - usize::from(index < space.active);
     space.active = active.min(space.tabs.len().saturating_sub(1));
+}
+
+/// A menu entry with the keys bound to `action` on its right, read when the
+/// menu opens (`ui::action_keys`).
+pub(super) fn keyed_menu_item(label: String, action: &'static dyn Action) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        h_flex()
+            .w_full()
+            .gap_3()
+            .justify_between()
+            .child(label.clone())
+            .when_some(ui::action_keys(action, None, cx), |d, keys| {
+                d.child(div().text_xs().text_color(ui::muted()).child(keys))
+            })
+    })
 }
 
 #[cfg(test)]
@@ -1112,16 +1145,71 @@ pub(super) mod tests {
     use std::rc::Rc;
 
     use gentle_core::workspaces::LastTabClose;
+    use gpui_kit::component::Theme;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::input::InputState;
-    use gpui_kit::{AppContext as _, Context, Task, TestAppContext, Window, WindowOptions};
+    use gpui_kit::component::scroll::ScrollbarMode;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement as _,
+        Render, Styled as _, Task, TestAppContext, VisualTestContext, Window, WindowOptions, div,
+        point, px, size,
+    };
 
     use super::super::{
         DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, TabLayout,
         TabSelection, Workspace,
     };
 
+    use crate::features::settings::SettingsView;
     use crate::features::workspace::Overlay;
+
+    /// Draws a screen in a window of its own, as the workspace would.
+    struct Shown(Entity<SettingsView>);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    /// The Configuration body shows the window's scrollbar: a press near the
+    /// bottom of its track scrolls the page.
+    #[gpui::test]
+    fn settings_body_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
+        let captured = Rc::new(RefCell::new(None));
+        let out = captured.clone();
+        with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
+            crate::shared::themes::init(cx);
+            ws.open_settings(window, cx);
+            let Some((Overlay::Settings(view), _)) = &ws.overlay else {
+                panic!("Configuration must open from the workspace");
+            };
+            *out.borrow_mut() = Some(view.clone());
+        });
+        let view = captured.borrow_mut().take().unwrap();
+        cx.update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+        let shown = view.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Shown(shown));
+        cx.simulate_resize(size(px(900.), px(420.)));
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| view.read(cx).body_offset().y), px(0.));
+
+        let body = cx.debug_bounds("settings-body").expect("drawn");
+        let at = point(body.right() - px(6.), body.bottom() - px(8.));
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        let offset = cx.update(|_, cx| view.read(cx).body_offset().y);
+        assert!(offset < px(0.), "{offset:?}");
+    }
 
     /// Showing another tab remembers the one shown before; showing the same
     /// tab again changes nothing.
@@ -1176,7 +1264,7 @@ pub(super) mod tests {
         assert_eq!(space.active, 1);
     }
 
-    fn space_with(name: &str, ids: &[usize]) -> Space {
+    pub fn space_with(name: &str, ids: &[usize]) -> Space {
         let mut space = Space::new(name.into(), std::env::temp_dir());
         space.tabs = ids.iter().map(|id| unbuilt(*id, false)).collect();
         space
@@ -1228,6 +1316,7 @@ pub(super) mod tests {
                         overlay: None,
                         web_shown: Default::default(),
                         sidebar: None,
+                        sidebar_cwd: None,
                         sidebar_memory_active: false,
                         sidebar_memory: None,
                         sidebar_agents_active: false,
@@ -1277,11 +1366,14 @@ pub(super) mod tests {
                         pane_mode: false,
                         pane_mode_focus: cx.focus_handle(),
                         leader: None,
+                        which_key: None,
+                        tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                         closed: Vec::new(),
                         recent_folders: Vec::new(),
                         music: cx.new(|cx| Music::new(window, cx)),
                         devices: cx.new(DevicePanel::new),
                         focus: cx.focus_handle(),
+                        right_sidebar_focus: cx.focus_handle(),
                     });
                     workspace.update(cx, |workspace, cx| body(workspace, window, cx));
                 })
@@ -1427,6 +1519,7 @@ pub(super) mod tests {
                     needs_you: false,
                     follow: false,
                     direct: false,
+                    todo: None,
                     _subscriptions: Vec::new(),
                 },
             );
@@ -1556,7 +1649,10 @@ pub(super) mod tests {
     fn settings_syncs_live_panel_state_from_the_workspace(cx: &mut TestAppContext) {
         let captured = Rc::new(RefCell::new(None));
         let out = captured.clone();
+        let window = Rc::new(RefCell::new(None));
+        let window_out = window.clone();
         with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
+            *window_out.borrow_mut() = Some(window.window_handle());
             ws.set_tab_layout(TabLayout::Vertical, cx);
             ws.sidebar_compact = true;
             ws.tabs_sidebar_hidden = false;
@@ -1569,6 +1665,7 @@ pub(super) mod tests {
             *out.borrow_mut() = Some((cx.entity(), view.clone()));
         });
         let (workspace, view) = captured.borrow_mut().take().unwrap();
+        let window = window.borrow_mut().take().unwrap();
         let initial = cx.update(|cx| {
             (
                 view.read(cx).files_sidebar(),
@@ -1582,7 +1679,10 @@ pub(super) mod tests {
 
         // The title bar toggles Files while the screen is open; the screen's
         // cached flags must follow the workspace.
-        workspace.update(cx, |ws, cx| ws.toggle_sidebar(cx));
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |ws, cx| ws.toggle_sidebar(window, cx))
+        })
+        .unwrap();
         let after = cx.update(|cx| {
             (
                 view.read(cx).files_sidebar(),
@@ -1755,6 +1855,66 @@ pub(super) mod tests {
             assert!(!ws.pane_mode);
             let pane = ws.focused_pane().unwrap();
             assert!(ws.panes[&pane].item.focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn pane_mode_ends_when_focus_leaves_it(cx: &mut TestAppContext) {
+        use super::super::TogglePaneMode;
+        use crate::shared::pane::SplitAxis;
+
+        with_workspace(cx, vec![space_with("A", &[])], 0, |ws, window, cx| {
+            ws.open_workspace_tab(0, PaneKind::Terminal, window, cx);
+            let terminal = Some((PaneKind::Terminal, std::env::temp_dir()));
+            ws.split(SplitAxis::Horizontal, terminal, false, window, cx);
+            let right = ws.focused_pane().unwrap();
+            let left = ws
+                .tab()
+                .unwrap()
+                .leaves()
+                .into_iter()
+                .find(|id| *id != right)
+                .unwrap();
+
+            // Nothing moved: the mode holds.
+            ws.on_toggle_pane_mode(&TogglePaneMode, window, cx);
+            ws.sync_pane_mode(false, window, cx);
+            assert!(
+                ws.pane_mode,
+                "the mode holds while its handle has the keyboard"
+            );
+
+            // A click inside the other pane focuses it: the mode ends and
+            // the clicked pane keeps the keyboard.
+            ws.panes[&left].item.focus.focus(window, cx);
+            ws.sync_pane_mode(false, window, cx);
+            assert!(!ws.pane_mode, "click: the mode ended");
+            assert!(
+                ws.panes[&left].item.focus.is_focused(window),
+                "click: the pane keeps it"
+            );
+
+            // Tab moves focus outside the panes (the tab bar's + button).
+            ws.on_toggle_pane_mode(&TogglePaneMode, window, cx);
+            let elsewhere = cx.focus_handle();
+            elsewhere.focus(window, cx);
+            ws.sync_pane_mode(false, window, cx);
+            assert!(!ws.pane_mode, "Tab: the mode ended");
+            assert!(
+                elsewhere.is_focused(window),
+                "Tab: the focused control keeps it"
+            );
+
+            // Covering the panes (or the window going to the background)
+            // still ends it and hands the keyboard back.
+            ws.on_toggle_pane_mode(&TogglePaneMode, window, cx);
+            ws.sync_pane_mode(true, window, cx);
+            assert!(!ws.pane_mode, "covered: the mode ended");
+            let pane = ws.focused_pane().unwrap();
+            assert!(
+                ws.panes[&pane].item.focus.is_focused(window),
+                "covered: back to the pane"
+            );
         });
     }
 }

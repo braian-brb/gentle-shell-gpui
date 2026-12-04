@@ -106,9 +106,10 @@ pub fn clean_name(name: &str) -> String {
     super::diagram::truncate(&one_line, MAX_NAME)
 }
 
-/// A file stem for `name`: a lowercase slug (`template` when none is left),
-/// also a free surface id.
-pub fn stem(name: &str) -> String {
+/// The longest file stem kept (characters).
+const MAX_STEM: usize = 48;
+
+fn raw_slug(name: &str) -> String {
     let mut slug = String::new();
     for c in name.chars().flat_map(char::to_lowercase) {
         if c.is_ascii_alphanumeric() {
@@ -117,11 +118,35 @@ pub fn stem(name: &str) -> String {
             slug.push('-');
         }
     }
-    let slug: String = slug.trim_end_matches('-').chars().take(48).collect();
+    slug.trim_end_matches('-').to_string()
+}
+
+/// A file stem for `name`: a lowercase slug (`template` when none is left),
+/// also a free surface id.
+pub fn stem(name: &str) -> String {
+    let raw = raw_slug(name);
+    // `raw` is ASCII-only (`a-z`, `0-9`, `-`), so byte length equals char count.
+    let slug = raw[..raw.len().min(MAX_STEM)].trim_end_matches('-');
     if slug.is_empty() {
         "template".into()
     } else {
-        slug
+        slug.into()
+    }
+}
+
+fn candidate_with_suffix(name: &str, n: usize) -> String {
+    let suffix = format!(" ({n})");
+    let max_name = MAX_NAME.saturating_sub(suffix.chars().count());
+    let max_stem = MAX_STEM.saturating_sub(n.to_string().len() + 1);
+    let mut base: String = name.chars().take(max_name).collect();
+    while raw_slug(&base).len() > max_stem {
+        base.pop();
+    }
+    let base = base.trim_end();
+    if base.is_empty() {
+        format!("{n}")
+    } else {
+        format!("{base}{suffix}")
     }
 }
 
@@ -131,8 +156,8 @@ pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(&name) && !taken(&stem(&name)) {
         return name;
     }
-    (2..)
-        .map(|n| format!("{name} ({n})"))
+    (2usize..)
+        .map(|n| candidate_with_suffix(&name, n))
         .find(|candidate| !taken(candidate) && !taken(&stem(candidate)))
         .expect("an unused suffix exists")
 }
@@ -193,5 +218,53 @@ mod tests {
         let taken = ["Plan", "plan-2"];
         assert_eq!(free_name("Plan", |n| taken.contains(&n)), "Plan (3)");
         assert_eq!(free_name("Other", |n| taken.contains(&n)), "Other");
+    }
+
+    #[test]
+    fn free_name_handles_long_and_unicode_names() {
+        use std::collections::HashSet;
+
+        for name in [
+            "a".repeat(47),
+            "a".repeat(48),
+            "Release checklist for Q3 production deployment v1".to_string(),
+            "a".repeat(MAX_NAME),
+            "🎉".repeat(MAX_NAME),
+            "ß".repeat(30),
+            "!!".to_string(),
+        ] {
+            let mut used_names: Vec<String> = Vec::new();
+            let mut used_stems: HashSet<String> = HashSet::new();
+            let first = free_name(&name, |c| {
+                used_names.iter().any(|u| u.eq_ignore_ascii_case(c)) || used_stems.contains(c)
+            });
+            used_names.push(first.clone());
+            used_stems.insert(stem(&first));
+
+            for n in 2..=12 {
+                let next = free_name(&name, |c| {
+                    used_names.iter().any(|u| u.eq_ignore_ascii_case(c)) || used_stems.contains(c)
+                });
+                let next_stem = stem(&next);
+                assert!(
+                    next.chars().count() <= MAX_NAME,
+                    "{next:?} exceeded MAX_NAME"
+                );
+                assert_eq!(clean_name(&next), next, "round-trip changed {next:?}");
+                assert!(!next.contains("  "), "double space in {next:?}");
+                assert!(next_stem.len() <= 48, "stem {next_stem:?} exceeded 48");
+                assert!(!next_stem.ends_with('-'), "trailing dash in {next_stem:?}");
+                assert!(
+                    !used_names.iter().any(|u| u.eq_ignore_ascii_case(&next)),
+                    "duplicate candidate at n={n}: {next:?}"
+                );
+                assert!(used_stems.insert(next_stem), "duplicate stem at n={n}");
+                used_names.push(next);
+            }
+        }
+
+        let boundary = format!("{} b", "a".repeat(47));
+        assert!(!stem(&boundary).ends_with('-'));
+        assert!(!free_name(&boundary, |c| c == boundary || c == stem(&boundary)).contains("  "));
     }
 }

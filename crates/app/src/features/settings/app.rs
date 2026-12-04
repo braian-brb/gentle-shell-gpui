@@ -9,16 +9,23 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::layout::{row, section};
-use crate::{features::app_update, shared::ui};
+use crate::{
+    features::app_update,
+    shared::{language, ui},
+};
 
 fn mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
 }
 
 /// This app's version, flagged when it is a development build.
-pub(super) fn version() -> String {
+pub(super) fn version(cx: &App) -> String {
     if app_update::is_dev(app_update::CURRENT) {
-        format!("{} (development build)", app_update::CURRENT)
+        format!(
+            "{} ({})",
+            app_update::CURRENT,
+            language::text(cx, "settings.updates.app.development_build")
+        )
     } else {
         app_update::CURRENT.to_string()
     }
@@ -36,19 +43,20 @@ pub(super) fn app_section(cx: &App) -> Div {
             .children(icon.map(|icon| Icon::new(icon).xsmall().flex_shrink_0()))
             .child(div().flex_1().min_w_0().child(text))
     };
+    let releases_label = language::text(cx, "settings.updates.github_releases");
     let releases_button = |id: &'static str, url: String| {
         Button::new(id)
             .ghost()
             .small()
             .icon(Icon::new(IconName::ExternalLink))
-            .label("GitHub releases")
+            .label(releases_label.clone())
             .on_click(move |_, _, cx| cx.open_url(&url))
     };
     let state: AnyElement = match &status {
         app_update::Status::Idle if app_update::is_dev(app_update::CURRENT) => line(
             None,
             ui::faint(),
-            "Development build: automatic update checks are off.".into(),
+            language::text(cx, "settings.updates.app.dev_checks_off"),
         )
         .into_any_element(),
         app_update::Status::Idle => div().into_any_element(),
@@ -58,18 +66,22 @@ pub(super) fn app_section(cx: &App) -> Div {
             .text_xs()
             .text_color(ui::muted())
             .child(Spinner::new().xsmall().color(ui::accent()))
-            .child("Checking GitHub for a newer release…")
+            .child(language::text(cx, "settings.updates.app.checking"))
             .into_any_element(),
         app_update::Status::UpToDate => line(
             Some(IconName::CircleCheck),
             ui::success(),
-            "You're on the latest release.".into(),
+            language::text(cx, "settings.updates.app.up_to_date"),
         )
         .into_any_element(),
         app_update::Status::Skipped(version) => line(
             None,
             ui::muted(),
-            format!("Skipping {version}. Check for updates to see it again."),
+            format!(
+                "{prefix} {version}. {suffix}",
+                prefix = language::text(cx, "settings.updates.app.skipping_prefix"),
+                suffix = language::text(cx, "settings.updates.app.skipping_suffix"),
+            ),
         )
         .into_any_element(),
         app_update::Status::Available(release)
@@ -91,24 +103,36 @@ pub(super) fn app_section(cx: &App) -> Div {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(Icon::new(IconName::ArrowUp).small().text_color(ui::accent()))
+                        .child(
+                            Icon::new(IconName::ArrowUp)
+                                .small()
+                                .text_color(ui::accent()),
+                        )
                         .child(
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ui::fg())
-                                .child(format!("Gentle Shell {} is available", release.version)),
+                                .child(format!(
+                                    "{tool} {version} {available}",
+                                    tool = "Gentle Shell",
+                                    version = release.version,
+                                    available =
+                                        language::text(cx, "settings.updates.card.available")
+                                )),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(ui::muted())
-                                .child(format!("you have {}", app_update::CURRENT)),
-                        ),
+                        .child(div().text_xs().text_color(ui::muted()).child(format!(
+                            "{} {}",
+                            language::text(cx, "settings.updates.card.you_have"),
+                            app_update::CURRENT
+                        ))),
                 )
-                .child(div().text_xs().text_color(ui::muted()).child(
-                    "Downloads the release for this computer, checks it against the published SHA-256 and replaces the app. The running app keeps working until you restart.",
-                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(language::text(cx, "settings.updates.card.download_note")),
+                )
                 .when_some(problem.clone(), |d, problem| {
                     d.child(
                         div()
@@ -127,9 +151,9 @@ pub(super) fn app_section(cx: &App) -> Div {
                                 .small()
                                 .icon(Icon::new(IconName::ArrowDown))
                                 .label(if problem.is_some() {
-                                    "Try again"
+                                    language::text(cx, "settings.updates.card.try_again")
                                 } else {
-                                    "Download & install"
+                                    language::text(cx, "settings.updates.card.install")
                                 })
                                 .on_click(|_, _, cx| app_update::install(cx)),
                         )
@@ -138,7 +162,7 @@ pub(super) fn app_section(cx: &App) -> Div {
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(IconName::ExternalLink))
-                                .label("Release notes")
+                                .label(language::text(cx, "settings.updates.release_notes"))
                                 .on_click(move |_, _, cx| cx.open_url(&notes)),
                         )
                         .when_some(problem.and_then(|p| p.link), |d, url| {
@@ -148,7 +172,7 @@ pub(super) fn app_section(cx: &App) -> Div {
                             Button::new("app-update-skip")
                                 .ghost()
                                 .small()
-                                .label("Skip this version")
+                                .label(language::text(cx, "settings.updates.card.skip"))
                                 .on_click(|_, _, cx| app_update::skip(cx)),
                         ),
                 )
@@ -173,12 +197,11 @@ pub(super) fn app_section(cx: &App) -> Div {
                         .gap_2()
                         .text_xs()
                         .child(Spinner::new().xsmall().color(ui::accent()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_color(ui::fg())
-                                .child(format!("Downloading Gentle Shell {}…", release.version)),
-                        )
+                        .child(div().flex_1().text_color(ui::fg()).child(format!(
+                            "{} Gentle Shell {}…",
+                            language::text(cx, "settings.updates.app.downloading"),
+                            release.version
+                        )))
                         .child(
                             div()
                                 .text_size(ui::code_rems(12.))
@@ -215,7 +238,8 @@ pub(super) fn app_section(cx: &App) -> Div {
             .text_color(ui::muted())
             .child(Spinner::new().xsmall().color(ui::accent()))
             .child(format!(
-                "Verified. Installing Gentle Shell {}…",
+                "{} Gentle Shell {}…",
+                language::text(cx, "settings.updates.app.verified"),
                 release.version
             ))
             .into_any_element(),
@@ -238,19 +262,27 @@ pub(super) fn app_section(cx: &App) -> Div {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ui::fg())
-                            .child(format!("Gentle Shell {} is installed", release.version)),
+                            .child(format!(
+                                "{tool} {version} {installed}",
+                                tool = "Gentle Shell",
+                                version = release.version,
+                                installed = language::text(cx, "settings.updates.app.installed")
+                            )),
                     ),
             )
-            .child(div().text_xs().text_color(ui::muted()).child(
-                "Restart to use it. Workspaces are saved first and reopen as you left them.",
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(language::text(cx, "settings.updates.app.restart_note")),
+            )
             .child(
                 h_flex().child(
                     Button::new("app-update-restart")
                         .primary()
                         .small()
                         .icon(Icon::new(IconName::RotateCw))
-                        .label("Restart now")
+                        .label(language::text(cx, "settings.updates.app.restart_now"))
                         .on_click(|_, _, cx| app_update::restart(cx)),
                 ),
             )
@@ -273,19 +305,25 @@ pub(super) fn app_section(cx: &App) -> Div {
             })
             .into_any_element(),
     };
-    section(IconName::Info, "App")
-        .child(row("Version", version()))
-        .child(state)
-        .child(
-            h_flex().pt_2().child(
-                Button::new("app-update-check")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::RefreshCw))
-                    .label("Check for updates")
-                    .loading(matches!(status, app_update::Status::Checking))
-                    .disabled(status.busy())
-                    .on_click(|_, _, cx| app_update::check(true, cx)),
-            ),
-        )
+    section(
+        IconName::Info,
+        language::text(cx, "settings.updates.app.section"),
+    )
+    .child(row(
+        language::text(cx, "settings.updates.app.version"),
+        version(cx),
+    ))
+    .child(state)
+    .child(
+        h_flex().pt_2().child(
+            Button::new("app-update-check")
+                .ghost()
+                .small()
+                .icon(Icon::new(IconName::RefreshCw))
+                .label(language::text(cx, "settings.updates.check"))
+                .loading(matches!(status, app_update::Status::Checking))
+                .disabled(status.busy())
+                .on_click(|_, _, cx| app_update::check(true, cx)),
+        ),
+    )
 }

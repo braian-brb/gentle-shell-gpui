@@ -20,7 +20,8 @@ use gpui_kit::*;
 
 use super::motion;
 use super::panel::{Body, CHROME, MAX_HEIGHT, PanelView};
-use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
+use crate::shared::{language, ui};
 
 /// A row's height and a sub-item's indent (px at 100 %).
 const ROW_H: f32 = 32.;
@@ -192,7 +193,7 @@ impl PanelView {
             .and_then(|s| s.edits.working().next_step())
             .map(|item| item.id.clone());
         let Some(next) = next else {
-            self.refused = Some("Nothing pending to run".into());
+            self.refused = Some(language::text(cx, "genui.checklist.nothing_to_run"));
             cx.notify();
             return;
         };
@@ -298,7 +299,7 @@ impl PanelView {
         &mut self,
         target: Option<String>,
         text: String,
-        placeholder: &'static str,
+        placeholder: String,
         adding: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -349,7 +350,14 @@ impl PanelView {
         else {
             return;
         };
-        let edit = self.text_edit(Some(id.to_string()), label, "", false, window, cx);
+        let edit = self.text_edit(
+            Some(id.to_string()),
+            label,
+            String::new(),
+            false,
+            window,
+            cx,
+        );
         if let Some(s) = state(self) {
             s.selected = Some(id.to_string());
             s.renaming = Some(edit);
@@ -392,9 +400,9 @@ impl PanelView {
         cx: &mut Context<Self>,
     ) {
         let placeholder = if parent.is_some() {
-            "New sub-item, Enter to add"
+            language::text(cx, "genui.checklist.add_sub_placeholder")
         } else {
-            "New item, Enter to add"
+            language::text(cx, "genui.checklist.add_placeholder")
         };
         let edit = self.text_edit(parent, String::new(), placeholder, true, window, cx);
         if let Some(s) = state(self) {
@@ -639,6 +647,8 @@ impl PanelView {
         let cell = s.bounds.clone();
         let locked = self.locked();
         let run_bar = self.render_run_bar(cx);
+        let add_label = language::text(cx, "genui.checklist.add_item");
+        let empty_text = language::text(cx, "genui.checklist.empty");
         let add = match &s.adding {
             Some(edit) if edit.target.is_none() => ui::field()
                 .h(rems(28. / 16.))
@@ -658,14 +668,14 @@ impl PanelView {
                 .text_color(ui::faint())
                 .hover(|d| d.text_color(ui::muted()))
                 .child(Icon::new(IconName::Plus).xsmall())
-                .child("Add item")
+                .child(add_label)
                 .on_click(cx.listener(|this, _, window, cx| this.start_add_item(window, cx)))
                 .into_any_element(),
         };
         v_flex()
             .id("genui-checklist")
             .size_full()
-            .overflow_y_scroll()
+            .scroll_y()
             .py_1p5()
             .on_mouse_move(cx.listener(Self::drag_row))
             .on_mouse_up(
@@ -694,7 +704,7 @@ impl PanelView {
                         .py_2()
                         .text_sm()
                         .text_color(ui::muted())
-                        .child("Nothing here yet."),
+                        .child(empty_text),
                 )
             })
             .when(!locked, |d| d.child(add))
@@ -717,20 +727,22 @@ impl PanelView {
         let busy = running.is_some() || matches!(run, Run::All | Run::Step);
         let sending = matches!(self.send, super::diagram::SendState::Sending { .. });
         let next = list.next_step();
+        let running_prefix = language::text(cx, "genui.checklist.running_prefix");
+        let next_prefix = language::text(cx, "genui.checklist.next_prefix");
         let status = match running {
             Some(item) => format!(
-                "Running step {} · {}",
+                "{running_prefix} {} · {}",
                 list.step_number(&item.id).unwrap_or(0),
                 item.label
             ),
-            None if next.is_none() => "Every step is through".to_string(),
+            None if next.is_none() => language::text(cx, "genui.checklist.all_done"),
             None => format!(
-                "Next: step {} · {}",
+                "{next_prefix} {} · {}",
                 next.and_then(|i| list.step_number(&i.id)).unwrap_or(0),
                 next.map_or("", |i| i.label.as_str())
             ),
         };
-        let button = |id: &'static str, icon: IconName, label: &'static str| {
+        let button = |id: &'static str, icon: IconName, label: String| {
             Button::new(id)
                 .xsmall()
                 .icon(Icon::new(icon))
@@ -740,9 +752,13 @@ impl PanelView {
         let controls = if busy {
             h_flex().child(
                 div().debug_selector(|| "genui-run-stop".into()).child(
-                    button("genui-run-stop", IconName::Square, "Stop")
-                        .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| this.stop_plan(cx))),
+                    button(
+                        "genui-run-stop",
+                        IconName::Square,
+                        language::text(cx, "genui.checklist.stop"),
+                    )
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_plan(cx))),
                 ),
             )
         } else {
@@ -750,18 +766,26 @@ impl PanelView {
                 .gap_1()
                 .child(
                     div().debug_selector(|| "genui-run-next".into()).child(
-                        button("genui-run-next", IconName::SkipForward, "Run next")
-                            .ghost()
-                            .disabled(sending || next.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.run_plan(Run::Step, cx))),
+                        button(
+                            "genui-run-next",
+                            IconName::SkipForward,
+                            language::text(cx, "genui.checklist.run_next"),
+                        )
+                        .ghost()
+                        .disabled(sending || next.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.run_plan(Run::Step, cx))),
                     ),
                 )
                 .child(
                     div().debug_selector(|| "genui-run-all".into()).child(
-                        button("genui-run-all", IconName::Play, "Run")
-                            .primary()
-                            .disabled(sending || next.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.run_plan(Run::All, cx))),
+                        button(
+                            "genui-run-all",
+                            IconName::Play,
+                            language::text(cx, "genui.checklist.run"),
+                        )
+                        .primary()
+                        .disabled(sending || next.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.run_plan(Run::All, cx))),
                     ),
                 )
         };
@@ -911,7 +935,7 @@ impl PanelView {
                 }))
                 .into_any_element(),
         };
-        let action = |id: SharedString, icon: IconName, tip: &'static str| {
+        let action = |id: SharedString, icon: IconName, tip: String| {
             div()
                 .id(id)
                 .size(rems(22. / 16.))
@@ -924,10 +948,18 @@ impl PanelView {
                 .hover(|d| d.text_color(ui::fg()).bg(ui::surface_hover()))
                 .child(Icon::new(icon).xsmall())
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
+        let skip_tip = if item.status == Status::Skipped {
+            language::text(cx, "genui.checklist.unskip")
+        } else {
+            language::text(cx, "genui.checklist.skip")
+        };
+        let sub_tip = language::text(cx, "genui.checklist.add_sub_item");
+        let ask_tip = language::text(cx, "genui.checklist.ask_item");
+        let remove_tip = language::text(cx, "genui.checklist.remove");
         let actions = h_flex()
             .flex_shrink_0()
             .gap_0p5()
@@ -938,11 +970,7 @@ impl PanelView {
                     action(
                         SharedString::from(format!("genui-item-skip-{}", item.id)),
                         IconName::Ban,
-                        if item.status == Status::Skipped {
-                            "Don't skip"
-                        } else {
-                            "Skip this step"
-                        },
+                        skip_tip.clone(),
                     )
                     .debug_selector({
                         let selector = format!("genui-item-skip-{}", item.id);
@@ -956,7 +984,7 @@ impl PanelView {
                     action(
                         SharedString::from(format!("genui-item-sub-{}", item.id)),
                         IconName::Plus,
-                        "Add a sub-item",
+                        sub_tip.clone(),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.start_add_under(Some(add_id.clone()), window, cx)
@@ -967,7 +995,7 @@ impl PanelView {
                 action(
                     SharedString::from(format!("genui-item-ask-{}", item.id)),
                     IconName::MessageSquare,
-                    "Ask about this",
+                    ask_tip.clone(),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ask(&format!("the item “{label}” ({ask_id})"), cx)
@@ -978,7 +1006,7 @@ impl PanelView {
                     action(
                         SharedString::from(format!("genui-item-remove-{}", item.id)),
                         IconName::Trash,
-                        "Remove",
+                        remove_tip.clone(),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_item(&remove_id, cx))),
                 )

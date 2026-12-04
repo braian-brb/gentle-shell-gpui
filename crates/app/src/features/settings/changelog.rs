@@ -10,9 +10,9 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::services::changelog::{self, Note, Project};
+use super::services::changelog::{self, Note, Project, Texts};
 use super::{SettingsView, layout::section, navigation::SettingsPage};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 #[derive(Default)]
 pub(super) struct Changelog {
@@ -37,6 +37,7 @@ impl SettingsView {
 
     pub(super) fn load_changelog(&mut self, cx: &mut Context<Self>) {
         let project = self.changelog.project;
+        let texts = Texts::of(cx);
         self.changelog.loading = true;
         self.changelog.result = None;
         self.changelog.expanded = None;
@@ -45,7 +46,7 @@ impl SettingsView {
         self.changelog._task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { changelog::fetch(project) })
+                .spawn(async move { changelog::fetch(project, &texts) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.changelog.request == request {
@@ -67,6 +68,7 @@ impl SettingsView {
         let state = &self.changelog;
         let project = state.project;
         let source = project.notes_url();
+        let no_description = language::text(cx, "settings.updates.notes.empty");
         let header =
             h_flex()
                 .flex_wrap()
@@ -96,14 +98,14 @@ impl SettingsView {
                 .text_xs()
                 .text_color(ui::muted())
                 .child(Spinner::new().small().color(ui::accent()))
-                .child("Loading public release notes…")
+                .child(language::text(cx, "settings.updates.notes.loading"))
                 .into_any_element()
         } else {
             match &state.result {
                 None => div()
                     .text_xs()
                     .text_color(ui::muted())
-                    .child("Load release notes to see what's new.")
+                    .child(language::text(cx, "settings.updates.notes.load"))
                     .into_any_element(),
                 Some(Err(error)) => div()
                     .text_xs()
@@ -113,7 +115,7 @@ impl SettingsView {
                 Some(Ok(notes)) if notes.is_empty() => div()
                     .text_xs()
                     .text_color(ui::muted())
-                    .child("No published notes found.")
+                    .child(language::text(cx, "settings.updates.notes.none"))
                     .into_any_element(),
                 Some(Ok(notes)) => v_flex()
                     .gap_2()
@@ -162,48 +164,66 @@ impl SettingsView {
                                     })),
                             )
                             .when(expanded, |card| {
-                                card.child(render_notes(project, state.request, index, &note.body))
+                                card.child(render_notes(
+                                    project,
+                                    state.request,
+                                    index,
+                                    &note.body,
+                                    &no_description,
+                                ))
                             })
                     }))
                     .into_any_element(),
             }
         };
-        section(IconName::FileText, "What's new")
-            .child(header)
-            .child(div().text_xs().text_color(ui::muted()).child(
-                "Recent public releases, not limited to the version installed on this computer.",
-            ))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("changelog-refresh")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::RefreshCw))
-                            .label("Refresh notes")
-                            .disabled(state.loading)
-                            .on_click(cx.listener(|this, _, _, cx| this.load_changelog(cx))),
-                    )
-                    .child(
-                        Button::new("changelog-source")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::ExternalLink))
-                            .label("Open full history")
-                            .on_click(move |_, _, cx| cx.open_url(&source)),
-                    ),
-            )
-            .child(body)
+        section(
+            IconName::FileText,
+            language::text(cx, "settings.updates.notes.section"),
+        )
+        .child(header)
+        .child(
+            div()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(language::text(cx, "settings.updates.notes.description")),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    Button::new("changelog-refresh")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::RefreshCw))
+                        .label(language::text(cx, "settings.updates.notes.refresh"))
+                        .disabled(state.loading)
+                        .on_click(cx.listener(|this, _, _, cx| this.load_changelog(cx))),
+                )
+                .child(
+                    Button::new("changelog-source")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .label(language::text(cx, "settings.updates.notes.open_history"))
+                        .on_click(move |_, _, cx| cx.open_url(&source)),
+                ),
+        )
+        .child(body)
     }
 }
 
 /// Use the same themed Markdown as the conversation, without fetching
 /// images or opening local files from external release notes.
-fn render_notes(project: Project, request: u64, index: usize, body: &str) -> Div {
+fn render_notes(
+    project: Project,
+    request: u64,
+    index: usize,
+    body: &str,
+    no_description: &str,
+) -> Div {
     let content = if body.trim().is_empty() {
-        "No description published."
+        no_description
     } else {
         body
     };

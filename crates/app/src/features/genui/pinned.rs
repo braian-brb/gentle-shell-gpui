@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use super::Surface;
 use super::diagram::DiagramEvent;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// `pinned` as (id, surface, title), `shown` the tab on top; a surface
 /// shown expanded gets a note in its place (a view is drawn in one place).
@@ -18,7 +18,9 @@ pub fn panel(
     pinned: &[(String, Surface, String)],
     shown: &str,
     expanded: Option<&str>,
+    cx: &App,
 ) -> AnyElement {
+    let unpin_tip = language::text(cx, "genui.pinned.unpin");
     let tabs = h_flex()
         .id("genui-pinned-tabs")
         .px_2()
@@ -37,6 +39,7 @@ pub fn panel(
             let (show, unpin) = (surface.clone(), surface.clone());
             let tab_selector = format!("genui-pinned-tab-{id}");
             let close_selector = format!("genui-unpin-{id}");
+            let tip = unpin_tip.clone();
             h_flex()
                 .id(("genui-pinned-tab", i))
                 .debug_selector(move || tab_selector)
@@ -62,8 +65,9 @@ pub fn panel(
                         .text_color(ui::faint())
                         .hover(|d| d.text_color(ui::fg()))
                         .child(Icon::new(IconName::X).xsmall())
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Unpin").build(window, cx)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
                         })
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
@@ -82,7 +86,7 @@ pub fn panel(
                     .p_4()
                     .text_size(rems(12. / 16.))
                     .text_color(ui::faint())
-                    .child("Open in the expanded view")
+                    .child(language::text(cx, "genui.pinned.expanded"))
                     .into_any_element()
             } else {
                 surface

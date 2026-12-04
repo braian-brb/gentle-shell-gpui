@@ -22,6 +22,8 @@ impl Project {
     pub const ALL: [Self; 4] = [Self::Desktop, Self::Shell, Self::Pi, Self::Engram];
     pub const REPORTS: [Self; 3] = [Self::Desktop, Self::Shell, Self::Pi];
 
+    /// The project's name, as its own repository writes it: a product name, so
+    /// it is not translated.
     pub fn name(self) -> &'static str {
         match self {
             Self::Desktop => "Desktop",
@@ -77,19 +79,51 @@ pub(in crate::features::settings) struct Note {
     pub body: String,
 }
 
-fn bounded(text: &str) -> String {
+/// The words a fetch reports in. The fetch runs on the background executor,
+/// where `language::text` has no app to ask, so the page resolves them first.
+#[derive(Default)]
+pub(in crate::features::settings) struct Texts {
+    /// A release list that is not a JSON array.
+    pub invalid: String,
+    /// The same, with the parser's own message after it.
+    pub invalid_with: String,
+    /// Next to a release that is not final.
+    pub prerelease: String,
+    /// Replaces the notes the app does not keep, with the rest at the source.
+    pub shortened: String,
+    pub fetch_failed: String,
+    pub read_failed: String,
+    pub too_big: String,
+}
+
+impl Texts {
+    pub(in crate::features::settings) fn of(cx: &gpui_kit::App) -> Self {
+        let text = |key| crate::shared::language::text(cx, key);
+        Self {
+            invalid: text("settings.updates.notes.invalid"),
+            invalid_with: text("settings.updates.notes.invalid_with"),
+            prerelease: text("settings.updates.notes.prerelease"),
+            shortened: text("settings.updates.notes.shortened"),
+            fetch_failed: text("settings.updates.notes.fetch_failed"),
+            read_failed: text("settings.updates.notes.read_failed"),
+            too_big: text("settings.updates.notes.too_big"),
+        }
+    }
+}
+
+fn bounded(text: &str, texts: &Texts) -> String {
     let mut chars = text.chars();
     let mut body: String = chars.by_ref().take(MAX_NOTE_CHARS).collect();
     if chars.next().is_some() {
-        body.push_str("\n\n… (Read the complete notes at the source.)");
+        body.push_str(&texts.shortened);
     }
     body
 }
 
-fn parse_releases(text: &str) -> Result<Vec<Note>, String> {
+fn parse_releases(text: &str, texts: &Texts) -> Result<Vec<Note>, String> {
     let json: Value =
-        serde_json::from_str(text).map_err(|e| format!("Invalid release list: {e}"))?;
-    let releases = json.as_array().ok_or("Invalid release list.")?;
+        serde_json::from_str(text).map_err(|e| format!("{} {e}", texts.invalid_with))?;
+    let releases = json.as_array().ok_or_else(|| texts.invalid.clone())?;
     Ok(releases
         .iter()
         .filter(|r| r["draft"].as_bool() != Some(true))
@@ -102,7 +136,7 @@ fn parse_releases(text: &str) -> Result<Vec<Note>, String> {
                 format!("{tag} · {name}")
             };
             let title = if r["prerelease"].as_bool() == Some(true) {
-                format!("{title} (pre-release)")
+                format!("{title} ({})", texts.prerelease)
             } else {
                 title
             };
@@ -113,14 +147,14 @@ fn parse_releases(text: &str) -> Result<Vec<Note>, String> {
                     .and_then(|s| s.split('T').next())
                     .unwrap_or_default()
                     .to_string(),
-                body: bounded(r["body"].as_str().unwrap_or_default()),
+                body: bounded(r["body"].as_str().unwrap_or_default(), texts),
             })
         })
         .take(LIMIT)
         .collect())
 }
 
-fn parse_pi(text: &str) -> Vec<Note> {
+fn parse_pi(text: &str, texts: &Texts) -> Vec<Note> {
     let mut notes = Vec::new();
     for part in text.split("\n## ").skip(1).take(LIMIT) {
         let (heading, body) = part.split_once('\n').unwrap_or((part, ""));
@@ -132,14 +166,17 @@ fn parse_pi(text: &str) -> Vec<Note> {
                 .trim_end_matches(']')
                 .to_string(),
             date: date.trim().to_string(),
-            body: bounded(body.trim()),
+            body: bounded(body.trim(), texts),
         });
     }
     notes
 }
 
-pub(in crate::features::settings) fn fetch(project: Project) -> Result<Vec<Note>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+pub(in crate::features::settings) fn fetch(
+    project: Project,
+    texts: &Texts,
+) -> Result<Vec<Note>, String> {
+    let agent: ureq::Agent = crate::shared::http::config()
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
         .into();
@@ -151,21 +188,21 @@ pub(in crate::features::settings) fn fetch(project: Project) -> Result<Vec<Note>
             concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION")),
         )
         .call()
-        .map_err(|e| format!("Couldn't fetch release notes: {e}"))?;
+        .map_err(|e| format!("{} {e}", texts.fetch_failed))?;
     let mut body = String::new();
     let count = response
         .body_mut()
         .as_reader()
         .take(MAX_BYTES + 1)
         .read_to_string(&mut body)
-        .map_err(|e| format!("Couldn't read release notes: {e}"))?;
+        .map_err(|e| format!("{} {e}", texts.read_failed))?;
     if count as u64 > MAX_BYTES {
-        return Err("The release notes exceed the download limit. Open the source instead.".into());
+        return Err(texts.too_big.clone());
     }
     if project == Project::Pi {
-        Ok(parse_pi(&body))
+        Ok(parse_pi(&body, texts))
     } else {
-        parse_releases(&body)
+        parse_releases(&body, texts)
     }
 }
 
@@ -175,11 +212,13 @@ mod tests {
 
     #[test]
     fn releases_preserve_version_and_date_but_hide_drafts() {
+        let texts = Texts::default();
         let notes = parse_releases(
             r#"[
             {"tag_name":"v1","name":"First","published_at":"2026-01-01T00:00:00Z","body":"Changes"},
             {"tag_name":"draft","draft":true}
         ]"#,
+            &texts,
         )
         .unwrap();
         assert_eq!(
@@ -190,13 +229,14 @@ mod tests {
                 body: "Changes".into(),
             }]
         );
-        assert!(parse_releases("{}").is_err());
+        assert!(parse_releases("{}", &texts).is_err());
     }
 
     #[test]
     fn pi_changelog_splits_versions_not_subheadings() {
         let notes = parse_pi(
             "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- feature\n\n## [1.0] - 2026-01-01\n\n- fix",
+            &Texts::default(),
         );
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].title, "Unreleased");

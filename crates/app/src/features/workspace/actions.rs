@@ -367,18 +367,28 @@ impl Workspace {
     pub(super) fn on_toggle_sidebar(
         &mut self,
         _: &ToggleSidebar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_sidebar(window, cx);
+    }
+
+    /// Compact the vertical tab sidebar to its icon rail, or expand it.
+    pub(super) fn on_toggle_compact_sidebar(
+        &mut self,
+        _: &ToggleCompactSidebar,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.request_sidebar(cx);
+        self.toggle_sidebar_compact(cx);
     }
 
-    pub(super) fn request_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn request_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar_visible && self.files_sidebar_motion.suspended {
             self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());
             cx.notify();
         } else {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         }
     }
 
@@ -495,7 +505,8 @@ impl Workspace {
         }
     }
 
-    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hiding = self.sidebar_visible;
         self.files_sidebar_motion
             .retarget(self.sidebar_visible, cx.reduce_motion());
         self.sidebar_visible = !self.sidebar_visible;
@@ -503,11 +514,27 @@ impl Workspace {
             self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());
         }
         self.files_sidebar_motion.suspended = false;
+        if hiding {
+            // Hiding the panel must not leave focus on an element that is no
+            // longer rendered: with it gone, the dispatch path never reaches
+            // the workspace and every shortcut dies. Hand focus back to the
+            // active pane while the old focus is still on the dispatch tree.
+            self.refocus_after_sidebar_hide(window, cx);
+        }
         cx.emit(WorkspaceEvent::FilesVisibilityChanged(
             self.files_sidebar_visible(),
         ));
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// When the right sidebar closes, move focus out of it (if it was inside
+    /// any view the sidebar shows) to the active pane. The container's own
+    /// focus handle covers every focusable child, present and future.
+    fn refocus_after_sidebar_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right_sidebar_focus.contains_focused(window, cx) {
+            self.focus_active(window, cx);
+        }
     }
 
     /// Files and Git only poll while their shared view is visible.

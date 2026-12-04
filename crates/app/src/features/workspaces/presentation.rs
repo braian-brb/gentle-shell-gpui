@@ -39,21 +39,22 @@ impl LayoutTool {
         Self::Providers,
         Self::Configuration,
     ];
-    pub fn label(self) -> &'static str {
+    /// The text key of its name, in the interface language (`language::text`).
+    pub fn label_key(self) -> &'static str {
         match self {
-            Self::Files => "Files",
-            Self::Git => "Git",
-            Self::History => "Git History",
-            Self::Engram => "Engram",
-            Self::Agents => "Agents",
-            Self::Docs => "Architecture Docs",
-            Self::Devices => "Devices",
-            Self::Usage => "Usage & Stats",
-            Self::Tower => "Gentle Tower",
-            Self::Profiles => "Profiles",
-            Self::Sessions => "Sessions",
-            Self::Providers => "Providers",
-            Self::Configuration => "Configuration",
+            Self::Files => "settings.appearance.layout.tool.files",
+            Self::Git => "settings.appearance.layout.tool.git",
+            Self::History => "settings.appearance.layout.tool.history",
+            Self::Engram => "settings.appearance.layout.tool.engram",
+            Self::Agents => "settings.appearance.layout.tool.agents",
+            Self::Docs => "settings.appearance.layout.tool.docs",
+            Self::Devices => "settings.appearance.layout.tool.devices",
+            Self::Usage => "settings.appearance.layout.tool.usage",
+            Self::Tower => "settings.appearance.layout.tool.tower",
+            Self::Profiles => "settings.appearance.layout.tool.profiles",
+            Self::Sessions => "settings.appearance.layout.tool.sessions",
+            Self::Providers => "settings.appearance.layout.tool.providers",
+            Self::Configuration => "settings.appearance.layout.tool.configuration",
         }
     }
     pub fn icon(self) -> IconName {
@@ -98,12 +99,13 @@ pub enum ToolPlacement {
 
 impl ToolPlacement {
     pub const ALL: [Self; 4] = [Self::Title, Self::Left, Self::Right, Self::Hidden];
-    pub fn label(self) -> &'static str {
+    /// The text key of its name, in the interface language (`language::text`).
+    pub fn label_key(self) -> &'static str {
         match self {
-            Self::Title => "Title bar",
-            Self::Left => "Left rail",
-            Self::Right => "Right rail",
-            Self::Hidden => "Commands only",
+            Self::Title => "settings.appearance.layout.placement.title",
+            Self::Left => "settings.appearance.layout.placement.left",
+            Self::Right => "settings.appearance.layout.placement.right",
+            Self::Hidden => "settings.appearance.layout.placement.hidden",
         }
     }
 }
@@ -562,5 +564,51 @@ mod tests {
         assert_eq!(p.current().tab_layout, TabLayout::Vertical);
         assert!(!p.current().workspace_visible && !p.current().sidebar_visible);
         assert_eq!(p.current().files_width, 420.);
+    }
+
+    /// The tool placement screen names tools and places in the interface
+    /// language: English keeps the names it always had.
+    #[test]
+    fn tool_and_placement_names_exist_in_both_languages() {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        let text = |locale, key| catalog.lookup(locale, key).unwrap_or_default().to_string();
+        for tool in LayoutTool::ALL {
+            let key = tool.label_key();
+            assert!(!text("en", key).is_empty(), "{key}");
+            assert!(!text("es", key).is_empty(), "{key}");
+        }
+        let english: Vec<String> = ToolPlacement::ALL
+            .into_iter()
+            .map(|p| text("en", p.label_key()))
+            .collect();
+        assert_eq!(
+            english,
+            ["Title bar", "Left rail", "Right rail", "Commands only"]
+        );
+        let spanish: Vec<String> = ToolPlacement::ALL
+            .into_iter()
+            .map(|p| text("es", p.label_key()))
+            .collect();
+        assert_eq!(
+            spanish,
+            [
+                "Barra de título",
+                "Riel izquierdo",
+                "Riel derecho",
+                "Solo en comandos"
+            ]
+        );
+        assert_eq!(
+            text("en", LayoutTool::Docs.label_key()),
+            "Architecture Docs"
+        );
+        assert_eq!(
+            text("es", LayoutTool::Docs.label_key()),
+            text("es", "palette.commands.docs")
+        );
+        assert_eq!(
+            text("es", LayoutTool::Agents.label_key()),
+            text("es", "palette.commands.agents")
+        );
     }
 }

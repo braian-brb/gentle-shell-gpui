@@ -1,6 +1,7 @@
 //! Workspace tools share the existing sidebar slot and its resize/slide state.
 
 use super::*;
+use crate::shared::language;
 
 pub(super) const ACTIVITY_BAR_WIDTH: f32 = 42.;
 
@@ -52,11 +53,12 @@ impl Workspace {
         }
         let root = self.root();
         let view = cx.new(|cx| MemoryView::new_docked(root, window, cx));
-        let subscription = cx.subscribe_in(&view, window, |this, _, _: &MemoryEvent, _, cx| {
-            if this.sidebar_memory_active && this.sidebar_visible {
-                this.toggle_sidebar(cx);
-            }
-        });
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, _: &MemoryEvent, window, cx| {
+                if this.sidebar_memory_active && this.sidebar_visible {
+                    this.toggle_sidebar(window, cx);
+                }
+            });
         self.sidebar_memory = Some((view, subscription));
     }
 
@@ -68,9 +70,9 @@ impl Workspace {
         let subscription = cx.subscribe_in(
             &view,
             window,
-            |this, _, _: &crate::features::agents_dock::Close, _, cx| {
+            |this, _, _: &crate::features::agents_dock::Close, window, cx| {
                 if this.sidebar_agents_active && this.sidebar_visible {
-                    this.toggle_sidebar(cx);
+                    this.toggle_sidebar(window, cx);
                 }
             },
         );
@@ -152,7 +154,7 @@ impl Workspace {
                 }
                 this.push_pane_tab(id, true, window, cx);
                 if this.sidebar_visible && this.sidebar_history_active {
-                    this.toggle_sidebar(cx);
+                    this.toggle_sidebar(window, cx);
                 }
             },
         )
@@ -195,7 +197,7 @@ impl Workspace {
             cx.emit(WorkspaceEvent::FilesVisibilityChanged(false));
             cx.notify();
         } else {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         }
     }
 
@@ -216,7 +218,7 @@ impl Workspace {
         if self.sidebar_visible {
             cx.emit(WorkspaceEvent::FilesVisibilityChanged(true));
         } else {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         }
         self.schedule_save(cx);
         cx.notify();
@@ -255,11 +257,11 @@ impl Workspace {
             && self.layout_profiles.active == LayoutPreset::Expanded
             && self.sidebar_history_active
         {
-            self.request_sidebar(cx);
+            self.request_sidebar(window, cx);
             return;
         }
         if self.sidebar_visible && self.active_right_tool(cx) == tool {
-            self.request_sidebar(cx);
+            self.request_sidebar(window, cx);
             return;
         }
         self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());
@@ -288,7 +290,7 @@ impl Workspace {
             ));
             cx.notify();
         } else {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         }
     }
 
@@ -362,14 +364,14 @@ impl Workspace {
 
     fn toggle_rail_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.rail_has_open_panel(cx) {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
             return;
         }
         // zanagsu: the sidebar closes now (it already slides); the overlay, the
         // devices panel and the agents panel each re-lay out the workspace, so
         // they enter the next frame instead of stacking their cost on this one.
         if self.sidebar_visible {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         }
         cx.notify();
         cx.defer_in(window, |this, window, cx| {
@@ -462,7 +464,7 @@ impl Workspace {
             }
         }
         if self.sidebar_visible != p.sidebar_visible {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         } else {
             cx.emit(WorkspaceEvent::FilesVisibilityChanged(
                 self.files_sidebar_visible(),
@@ -562,16 +564,17 @@ impl Workspace {
             .iter()
             .find(|s| s.tool == tool)
             .map(|s| s.placement);
+        let names = ToolPlacement::ALL.map(|placement| language::text(cx, placement.label_key()));
         self.open_owned_menu(
             "layout-tool-menu",
             position,
             move |mut menu, _, _| {
-                for placement in ToolPlacement::ALL {
+                for (placement, name) in ToolPlacement::ALL.into_iter().zip(&names) {
                     let weak = weak.clone();
                     let label = if current == Some(placement) {
-                        format!("✓ {}", placement.label())
+                        format!("✓ {name}")
                     } else {
-                        placement.label().to_string()
+                        name.clone()
                     };
                     menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |this, cx| {
@@ -612,7 +615,9 @@ impl Workspace {
                 d.text_color(ui::muted())
                     .hover(|d| d.bg(ui::surface_hover()))
             })
-            .tooltip(move |window, cx| Tooltip::new(tool.label()).build(window, cx))
+            .tooltip(move |window, cx| {
+                Tooltip::new(language::text(cx, tool.label_key())).build(window, cx)
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -624,7 +629,8 @@ impl Workspace {
                 cx.listener(move |this, _, window, cx| this.activate_shortcut(tool, window, cx)),
             )
             .on_drag(ShortcutDrag(tool), |drag, _, _, cx| {
-                cx.new(|_| DragChip(drag.0.label().into()))
+                let label = language::text(cx, drag.0.label_key());
+                cx.new(|_| DragChip(label.into()))
             })
             .drag_over::<ShortcutDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &ShortcutDrag, _, cx| {
@@ -695,11 +701,14 @@ impl Workspace {
                     .text_color(ui::muted())
                     .hover(|d| d.bg(ui::surface_hover()))
                     .tooltip(move |window, cx| {
-                        Tooltip::new(if panel_open {
-                            "Hide panels"
-                        } else {
-                            "Show panel"
-                        })
+                        Tooltip::new(language::text(
+                            cx,
+                            if panel_open {
+                                "workspace.rail.hide_panels"
+                            } else {
+                                "workspace.rail.show_panel"
+                            },
+                        ))
                         .build(window, cx)
                     })
                     .on_click(
@@ -723,6 +732,8 @@ impl Workspace {
             .map(|tool| self.shortcut_button(tool, placement, cx))
             .collect::<Vec<_>>();
         rail.child(
+            // No scrollbar: the kit's thumb (6–8 px plus its inset) is wider
+            // than the 4 px beside the 34 px buttons and would cover them.
             v_flex()
                 .id(scroll_id)
                 .flex_1()

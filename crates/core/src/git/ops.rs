@@ -20,11 +20,12 @@ pub enum PullMode {
 impl PullMode {
     pub const ALL: [PullMode; 3] = [PullMode::Merge, PullMode::FastForwardOnly, PullMode::Rebase];
 
-    pub fn label(self) -> &'static str {
+    /// Its name in the pull menu, in the interface language (`language::text`).
+    pub fn label_key(self) -> &'static str {
         match self {
-            PullMode::Merge => "Fast-forward if possible",
-            PullMode::FastForwardOnly => "Fast-forward only",
-            PullMode::Rebase => "Rebase",
+            PullMode::Merge => "history.pull_mode.merge",
+            PullMode::FastForwardOnly => "history.pull_mode.fast_forward_only",
+            PullMode::Rebase => "history.pull_mode.rebase",
         }
     }
 
@@ -85,12 +86,14 @@ impl InProgress {
             .map(|(_, op)| *op)
     }
 
-    pub fn label(self) -> &'static str {
+    /// The command's name in the banner and its confirmation, in the
+    /// interface language (`language::text`).
+    pub fn label_key(self) -> &'static str {
         match self {
-            InProgress::Rebase => "Rebase",
-            InProgress::Merge => "Merge",
-            InProgress::CherryPick => "Cherry-pick",
-            InProgress::Revert => "Revert",
+            InProgress::Rebase => "history.in_progress.rebase",
+            InProgress::Merge => "history.in_progress.merge",
+            InProgress::CherryPick => "history.in_progress.cherry_pick",
+            InProgress::Revert => "history.in_progress.revert",
         }
     }
 

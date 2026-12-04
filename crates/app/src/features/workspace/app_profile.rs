@@ -167,9 +167,9 @@ pub(super) fn claude_menu_item(weak: WeakEntity<Workspace>) -> PopupMenuItem {
     PopupMenuItem::element(move |_, _| {
         super::view::menu_row(
             IconName::SquareTerminal,
-            "Claude Code tab",
-            "claude in this folder",
-            keys,
+            "Claude Code tab".to_string(),
+            "claude in this folder".to_string(),
+            Some(keys.into()),
         )
     })
     .on_click(move |_, window, cx| {

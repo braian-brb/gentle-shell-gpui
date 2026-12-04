@@ -9,6 +9,8 @@ use std::rc::Rc;
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
 use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, point, px, rems, size};
 
+use gentle_core::backend::Backend;
+
 use super::{ExplorerEvent, ExplorerView};
 
 /// A temporary folder, removed when dropped.
@@ -56,8 +58,18 @@ fn open_with(
     dir: PathBuf,
     recent: Vec<PathBuf>,
 ) -> (Entity<ExplorerView>, &mut VisualTestContext) {
+    open_on(cx, dir, recent, Backend::Local)
+}
+
+fn open_on(
+    cx: &mut TestAppContext,
+    dir: PathBuf,
+    recent: Vec<PathBuf>,
+    backend: Backend,
+) -> (Entity<ExplorerView>, &mut VisualTestContext) {
     init(cx);
-    let (view, cx) = cx.add_window_view(|window, cx| ExplorerView::new(dir, recent, window, cx));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| ExplorerView::new(dir, recent, backend, window, cx));
     cx.run_until_parked();
     (view, cx)
 }
@@ -147,8 +159,9 @@ fn the_folder_is_read_off_the_ui_thread_keeping_the_previous_one_shown(cx: &mut 
 fn nothing_opens_before_the_first_folder_is_read(cx: &mut TestAppContext) {
     let root = temp("first");
     init(cx);
-    let window =
-        cx.add_window(|window, cx| ExplorerView::new(root.0.clone(), Vec::new(), window, cx));
+    let window = cx.add_window(|window, cx| {
+        ExplorerView::new(root.0.clone(), Vec::new(), Backend::Local, window, cx)
+    });
     let view = window.root(cx).unwrap();
     let opened = Rc::new(RefCell::new(Vec::new()));
     let seen = opened.clone();
@@ -220,6 +233,42 @@ fn an_unreadable_folder_says_why(cx: &mut TestAppContext) {
     assert_eq!(dir(&view, cx), missing);
     assert!(shown(&view, cx).is_empty());
     assert_eq!(view.read_with(cx, |this, _| this.error.clone()), Some(why));
+}
+
+/// A pasted absolute path is not a filter: the list says where ↵ goes,
+/// nothing opens until then, and ↵ shows that folder (a file in its folder,
+/// selected).
+#[gpui_kit::test]
+fn a_pasted_path_goes_there_on_enter(cx: &mut TestAppContext) {
+    let root = temp("paste");
+    project(&root.0);
+    let (view, cx) = open(cx, root.0.join("src"));
+
+    cx.simulate_input(&root.0.join("repo").display().to_string());
+    cx.run_until_parked();
+    view.read_with(cx, |this, _| {
+        assert_eq!(this.typed.as_deref(), Some(root.0.join("repo").as_path()));
+        assert!(this.shown.is_empty());
+        assert_eq!(this.target(), None);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), root.0.join("repo"));
+    view.read_with(cx, |this, cx| {
+        assert_eq!(this.filter.read(cx).value(), "");
+        assert_eq!(this.typed, None);
+    });
+
+    cx.simulate_input(&root.0.join("notes.txt").display().to_string());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), root.0);
+    view.read_with(cx, |this, _| {
+        assert_eq!(
+            this.selected_entry().map(|e| e.name.as_str()),
+            Some("notes.txt")
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -419,5 +468,35 @@ fn the_footer_keeps_close_in_the_panel_at_any_zoom(cx: &mut TestAppContext) {
                 "{key} cut at {at}"
             );
         }
+    }
+}
+
+/// With agents in a WSL distro the header gains the button that crosses
+/// trees (the distro's from here, Windows' once in the distro, as on
+/// Windows it starts there); the path yields to it, never Open here.
+#[gpui_kit::test]
+fn the_tree_switch_keeps_open_here_in_the_panel_at_any_zoom(cx: &mut TestAppContext) {
+    let root = temp("distro");
+    let (view, cx) = open_on(
+        cx,
+        root.0.clone(),
+        Vec::new(),
+        Backend::Wsl {
+            distro: "Ubuntu-24.04".into(),
+        },
+    );
+
+    for (rem, width) in [(24., 1920.), (24., 800.), (16., 560.), (12.8, 1920.)] {
+        zoom(&view, rem, width, cx);
+        let at = format!("{rem} px rem, {width} px window");
+        let panel = bounds("explorer", cx);
+        let switch = bounds("explorer-switch", cx);
+        let open = bounds("explorer-open-agent", cx);
+        assert!(inside(switch, panel), "tree switch clipped at {at}");
+        assert!(
+            inside(open, panel) && switch.right() <= open.left(),
+            "Open here clipped at {at}"
+        );
+        assert!(bounds("explorer-crumbs", cx).right() <= switch.left());
     }
 }

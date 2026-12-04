@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use super::Log;
+use super::{Log, Words};
 
 /// `(major, minor, patch)`.
 pub type Version = (u64, u64, u64);
@@ -127,7 +127,12 @@ fn pump(stream: impl Read, log: &Log) {
 /// Run `command` (stdin closed, the merged PATH unless it sets its own),
 /// streaming stdout and stderr lines into `log`; an error names `what` and
 /// the exit code.
-pub fn run_logged(mut command: Command, what: &str, log: &Log) -> Result<(), String> {
+pub fn run_logged(
+    mut command: Command,
+    what: &str,
+    log: &Log,
+    words: &Words,
+) -> Result<(), String> {
     if !command.get_envs().any(|(key, _)| key == "PATH") {
         command.env("PATH", pi_rpc::child_path());
     }
@@ -137,7 +142,7 @@ pub fn run_logged(mut command: Command, what: &str, log: &Log) -> Result<(), Str
         .stderr(Stdio::piped());
     let mut child = command
         .spawn()
-        .map_err(|e| format!("Couldn't start {what}: {e}"))?;
+        .map_err(|e| format!("{} {what}: {e}", words.error_start))?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     std::thread::scope(|scope| {
         if let Some(out) = stdout {
@@ -149,13 +154,13 @@ pub fn run_logged(mut command: Command, what: &str, log: &Log) -> Result<(), Str
     });
     let status = child
         .wait()
-        .map_err(|e| format!("{what} didn't finish: {e}"))?;
+        .map_err(|e| format!("{what} {} {e}", words.error_didnt_finish))?;
     if status.success() {
         Ok(())
     } else {
         Err(match status.code() {
-            Some(code) => format!("{what} failed (exit code {code})."),
-            None => format!("{what} was stopped."),
+            Some(code) => format!("{what} {} {code}).", words.error_failed_exit),
+            None => format!("{what} {}", words.error_was_stopped),
         })
     }
 }

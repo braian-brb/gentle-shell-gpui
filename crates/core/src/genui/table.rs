@@ -588,7 +588,7 @@ impl Editable for Table {
                 let names: Vec<String> = rows.iter().map(|id| after.row_label(id)).collect();
                 format!(
                     "selected {}: {}",
-                    plural(rows.len(), "row"),
+                    plural(rows.len(), "row", "rows"),
                     list_names(&names, 8)
                 )
             }

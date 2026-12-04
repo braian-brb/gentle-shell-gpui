@@ -4,11 +4,15 @@ pub mod assets;
 pub mod backdrop;
 pub mod banner;
 pub mod data_dir;
+#[cfg(test)]
+mod design_tokens;
 pub mod diagnostics;
 pub mod floating;
 pub mod gentle_state;
+pub mod http;
 pub mod keymap;
 pub mod kisses;
+pub mod language;
 pub mod overlay;
 pub mod pane;
 pub mod panel_borders;

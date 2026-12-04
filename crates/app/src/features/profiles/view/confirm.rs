@@ -7,7 +7,9 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::features::profiles::{Confirm, ProfilesView};
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 impl ProfilesView {
     pub(super) fn render_confirm(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -18,14 +20,19 @@ impl ProfilesView {
                 let save_leave = leave.clone();
                 let discard_leave = leave.clone();
                 (
-                    format!("\"{name}\" has {} unsaved edit(s)", self.change_count()),
-                    vec!["Save them before leaving this profile, or discard them.".into()],
+                    format!(
+                        "\"{name}\"{}{} {}",
+                        language::text(cx, "profiles.confirm.unsaved_mid"),
+                        self.change_count(),
+                        language::text(cx, "profiles.confirm.unsaved_edit")
+                    ),
+                    vec![language::text(cx, "profiles.confirm.unsaved_why")],
                     vec![
                         Button::new("unsaved-discard")
                             .small()
                             .danger()
                             .icon(Icon::new(IconName::Trash))
-                            .label("Discard")
+                            .label(language::text(cx, "profiles.confirm.discard"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.draft = this.stored.clone();
                                 this.draft_mode = this.stored_mode;
@@ -37,7 +44,7 @@ impl ProfilesView {
                             .small()
                             .primary()
                             .icon(Icon::new(IconName::Check))
-                            .label("Save and continue")
+                            .label(language::text(cx, "profiles.confirm.save_and_continue"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let leave = save_leave.clone();
                                 this.confirm = None;
@@ -57,16 +64,19 @@ impl ProfilesView {
                     .map(|e| e.models_path().display().to_string())
                     .unwrap_or_default();
                 (
-                    "Delete profile?".into(),
+                    language::text(cx, "profiles.confirm.delete_title"),
                     vec![format!(
-                        "Delete profile \"{name}\" from profiles.json? The routing in {models} is not changed."
+                        "{}{name}{}{models}{}",
+                        language::text(cx, "profiles.confirm.delete_why_prefix"),
+                        language::text(cx, "profiles.confirm.delete_why_mid"),
+                        language::text(cx, "profiles.confirm.delete_why_suffix")
                     )],
                     vec![
                         Button::new("delete-ok")
                             .small()
                             .danger()
                             .icon(Icon::new(IconName::Trash))
-                            .label("Delete")
+                            .label(language::text(cx, "profiles.confirm.delete_ok"))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.delete(target.clone(), cx)),
                             )
@@ -89,9 +99,9 @@ impl ProfilesView {
                                 IconName::Star
                             }))
                             .label(if plan.pinned {
-                                "Pin this clone"
+                                language::text(cx, "profiles.confirm.pin_this_clone")
                             } else {
-                                "Apply"
+                                language::text(cx, "profiles.confirm.apply")
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.confirm = None;
@@ -104,17 +114,19 @@ impl ProfilesView {
             Confirm::ReplaceImport(export) => {
                 let import = export.clone();
                 (
-                    "Replace profile?".into(),
+                    language::text(cx, "profiles.confirm.replace_title"),
                     vec![format!(
-                        "Profile \"{}\" already exists. Replace its routing with the import?",
-                        export.name
+                        "{}{}{}",
+                        language::text(cx, "profiles.confirm.replace_why_prefix"),
+                        export.name,
+                        language::text(cx, "profiles.confirm.replace_why_suffix")
                     )],
                     vec![
                         Button::new("import-replace")
                             .small()
                             .danger()
                             .icon(Icon::new(IconName::Download))
-                            .label("Replace")
+                            .label(language::text(cx, "profiles.confirm.replace_ok"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.add_import(import.clone(), cx)
                             }))
@@ -138,7 +150,7 @@ impl ProfilesView {
                             .small()
                             .primary()
                             .icon(Icon::new(IconName::Star))
-                            .label("Apply")
+                            .label(language::text(cx, "profiles.confirm.apply"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.confirm = None;
                                 this.shell_apply(retry.clone(), cx);
@@ -184,7 +196,7 @@ impl ProfilesView {
                         div()
                             .id("confirm-lines")
                             .max_h(rems(160. / 16.))
-                            .overflow_y_scroll()
+                            .scroll_y()
                             .child(
                                 v_flex().gap_0p5().children(
                                     lines
@@ -203,7 +215,7 @@ impl ProfilesView {
                                 Button::new("confirm-cancel")
                                     .small()
                                     .ghost()
-                                    .label("Cancel")
+                                    .label(language::text(cx, "profiles.confirm.cancel"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.confirm = None;
                                         cx.notify();

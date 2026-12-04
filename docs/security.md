@@ -42,6 +42,7 @@ These checks run code from the PR itself, so a PR that edits `.github/` can also
 1. **Before approving the workflow run** of a first-time or outside contributor, skim the diff: anything under `.github/`, a `build.rs`, a new dependency or a script runs on CI as soon as you approve.
 2. **Read the risk report** in the Security run's summary and read every flagged line.
 3. **Dependencies**: for each new crate in `Cargo.lock`, check the name (typosquats: `serde_jsom`), the owner and download count on crates.io, and that it's needed. A bump of a crate the PR doesn't mention needs a reason. `cargo tree -i <crate>` shows who pulls it in.
+   A crate patched under `[patch.crates-io]` in `Cargo.toml` lives in `vendor/<crate>/`: the exact crates.io source plus a minimal fix, with a comment naming the issue. Diff it against the published crate (`curl -sL https://crates.io/api/v1/crates/<crate>/<version>/download | tar xz`, then `diff -r`), and drop the patch once a semver-compatible release upstream fixes it.
 4. **Processes, network, files**: a new URL, a `Command::new`, or a read outside the app's data dir must match what the PR says it does. Data leaving the machine needs an explicit reason.
 5. **Binaries** (images, fonts, archives) aren't reviewable in the diff; check their origin, or regenerate them yourself (icons: `packaging/icons/generate.sh`).
 6. **Obfuscation**: encoded strings, very long lines, code that builds code (`include_bytes!` of something new, `eval` in scripts) without a clear reason are reasons to reject.

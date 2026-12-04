@@ -5,7 +5,7 @@ use std::path::PathBuf;
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
 use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
 
-use super::{Category, PaletteInput, PaletteView};
+use super::{Category, PaletteAction, PaletteInput, PaletteView, TabRow};
 use crate::features::workspaces::TabLayout;
 
 /// A temporary folder, removed when dropped.
@@ -23,6 +23,18 @@ fn open(cx: &mut TestAppContext, root: PathBuf) -> (Entity<PaletteView>, &mut Vi
         cx.set_reduce_motion(true);
     });
     let input = PaletteInput {
+        tabs: ["Build", "Notes", "Build"]
+            .into_iter()
+            .zip(["alpha", "alpha", "beta"])
+            .enumerate()
+            .map(|(ix, (title, workspace))| TabRow {
+                id: ix + 10,
+                title: title.into(),
+                workspace: workspace.into(),
+                icon: gpui_kit::assets::IconName::Bot,
+                current: ix == 0,
+            })
+            .collect(),
         commands: Vec::new(),
         workspaces: Vec::new(),
         recent: Vec::new(),
@@ -30,7 +42,6 @@ fn open(cx: &mut TestAppContext, root: PathBuf) -> (Entity<PaletteView>, &mut Vi
         category: Category::Commands,
         tab_layout: TabLayout::Horizontal,
         browser_card: None,
-        shortcuts: Vec::new(),
     };
     cx.add_window_view(|window, cx| PaletteView::new(input, window, cx))
 }
@@ -83,5 +94,64 @@ fn the_footer_keeps_close_in_the_window_at_any_zoom(cx: &mut TestAppContext) {
             inside(run, hints) || run.top() >= hints.bottom(),
             "palette-run cut at {at}"
         );
+    }
+}
+
+/// Tabs are listed only in their category; a query matches the title or the
+/// workspace, and same-titled tabs keep their own ids.
+#[gpui_kit::test]
+fn tabs_are_found_by_title_or_workspace(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!("gs-palette-tabs-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root = Temp(root);
+    let (view, cx) = open(cx, root.0.clone());
+    let found = |query: &str, cx: &mut VisualTestContext| -> Vec<usize> {
+        view.update_in(cx, |this, window, cx| {
+            this.query
+                .update(cx, |state, cx| state.set_value(query, window, cx));
+            this.refresh_rows(cx);
+            this.rows
+                .iter()
+                .filter_map(|row| match row.action {
+                    PaletteAction::GoToTab(id) => Some(id),
+                    _ => None,
+                })
+                .collect()
+        })
+    };
+    assert!(found("", cx).is_empty(), "not among the commands");
+    view.update_in(cx, |this, window, cx| {
+        this.set_category(Category::Tabs, window, cx)
+    });
+    assert_eq!(found("", cx), [10, 11, 12]);
+    assert_eq!(found("build", cx), [10, 12]);
+    assert_eq!(found("beta", cx), [12]);
+    assert_eq!(found("beta build", cx), [12]);
+    assert!(found("zzz", cx).is_empty());
+}
+
+/// Every category can be reached by the pointer, whatever the size.
+#[gpui_kit::test]
+fn the_categories_stay_in_the_window_at_any_zoom(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!("gs-palette-cats-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root = Temp(root);
+    let (view, cx) = open(cx, root.0.clone());
+    for (rem, width) in [(12.8, 400.), (16., 400.), (24., 560.), (24., 1920.)] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        cx.update(|window, _| window.set_rem_size(px(rem)));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        for label in [
+            "palette-cat-All",
+            "palette-cat-Tabs",
+            "palette-cat-Branches",
+        ] {
+            let chip = bounds(label, cx);
+            assert!(
+                chip.left() >= px(0.) && chip.right() <= px(width),
+                "{label} clipped at {rem} px rem, {width} px window"
+            );
+        }
     }
 }

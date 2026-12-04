@@ -176,6 +176,17 @@ impl Workspace {
         }
     }
 
+    /// A language chosen later: the tab search keeps the prompt it was made
+    /// with until it is given the new one, and every title is read again.
+    pub(super) fn refresh_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = language::text(cx, "workspace.tabs.search_placeholder");
+        self.tab_search.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        self.refresh_titles(cx);
+        cx.notify();
+    }
+
     /// Re-renders when a pane's title or busy state changed, and saves a
     /// new title, so a tab restored later shows it.
     pub(super) fn refresh_titles(&mut self, cx: &mut Context<Self>) {

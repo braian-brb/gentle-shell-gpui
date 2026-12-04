@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::gentle::{self, BRIDGE, Marker};
 use super::probe::{parse_version, show_version};
-use super::{Check, CheckId, Fix, Log, MIN_NODE, Status, extras, fetch, meta};
+use super::{Check, CheckId, Fix, Log, MIN_NODE, Status, Words, extras, fetch, meta};
 use crate::features::backend;
 
 /// The backend agents run in, when they don't run on this computer.
@@ -29,22 +29,37 @@ const ENGRAM_TARGET: &str = r#"e="$(command -v engram 2>/dev/null)"; if [ -n "$e
 
 /// The latest Engram release for `choice`'s machine, downloaded and
 /// verified here and copied there. The version it runs afterwards.
-pub(super) fn install_engram(choice: &Backend, log: &Log) -> Result<String, String> {
+pub(super) fn install_engram(choice: &Backend, log: &Log, words: &Words) -> Result<String, String> {
     let label = choice.label();
-    let arch = backend::arch(choice).ok_or_else(|| format!("Couldn't tell {label}'s machine."))?;
-    let (_staging, found, version) = fetch::download_engram("linux", arch, log)?;
+    let arch = backend::arch(choice).ok_or_else(|| {
+        format!(
+            "{} {label}{}",
+            words.remote_no_arch_prefix, words.remote_no_arch_suffix
+        )
+    })?;
+    let (_staging, found, version) = fetch::download_engram("linux", arch, log, words)?;
     let there = run(choice, "sh", &["-c", ENGRAM_TARGET])
         .map(|out| out.trim().to_string())
         .filter(|path| path.starts_with('/'))
-        .ok_or_else(|| format!("Couldn't find a folder for Engram in {label}."))?;
-    log(format!("Copying Engram {version} to {there} in {label}…"));
+        .ok_or_else(|| format!("{} {label}.", words.remote_no_folder))?;
+    log(format!(
+        "{} {version} {} {there} {} {label}…",
+        words.remote_copying, words.remote_to, words.remote_in
+    ));
     backend::put_file(choice, &found, &there, true)?;
     backend::forget_paths();
     let text = engram_version_text(choice).ok_or_else(|| {
-        format!("Engram is in {there}, but it doesn't run there: is that folder on the PATH?")
+        format!(
+            "{} {there}{}",
+            words.remote_engram_no_run_prefix, words.remote_engram_no_run_suffix
+        )
     })?;
-    extras::engram_version_of(&text)
-        .ok_or_else(|| format!("Engram is in {there}, but `engram version` says: {text}"))
+    extras::engram_version_of(&text).ok_or_else(|| {
+        format!(
+            "{} {there}{} {text}",
+            words.remote_engram_no_run_prefix, words.remote_engram_says
+        )
+    })
 }
 
 /// Node.js 22 through nvm, which needs only curl and no admin rights.
@@ -60,7 +75,7 @@ fn npm_global(package: &str) -> String {
 }
 
 /// Blocking: every check, run in `choice`.
-pub(super) fn run_checks(choice: &Backend) -> Vec<Check> {
+pub(super) fn run_checks(choice: &Backend, words: &Words) -> Vec<Check> {
     // What the user installed in a terminal there since the last look.
     backend::forget_paths();
     let label = choice.label();
@@ -97,44 +112,43 @@ pub(super) fn run_checks(choice: &Backend) -> Vec<Check> {
     ids.into_iter()
         .map(|id| {
             let (status, fix) = match id {
-                CheckId::Node => node(choice, &label),
+                CheckId::Node => node(choice, &label, words),
                 CheckId::GentleShell => match (&version, &shell_path) {
                     // WSL appends Windows' PATH: a Windows install answers, but
                     // it isn't the distro's own.
                     (_, Some(path)) if gentle_core::backend::is_windows_file(path) => (
-                        Status::Missing(format!(
-                            "Only Windows' gentle-shell is visible from {label} ({path})"
-                        )),
+                        Status::Missing(format!("{} {label} ({path})", words.remote_windows_shell)),
                         terminal(&npm_global("gentle-pi")),
                     ),
-                    (Some(_), _) => match gentle::check_gentle_shell(&launcher) {
+                    (Some(_), _) => match gentle::check_gentle_shell(&launcher, words) {
                         (Status::Ok(found), _) => (Status::Ok(found), Fix::None),
                         (status, _) => (status, terminal("gentle-shell upgrade")),
                     },
                     (None, _) => (
-                        Status::Missing(format!("gentle-shell isn't installed in {label}")),
+                        Status::Missing(format!("{} {label}", words.remote_shell_missing)),
                         terminal(&npm_global("gentle-pi")),
                     ),
                 },
-                CheckId::Setup => setup(choice, version.as_ref(), home.as_deref(), &settings),
+                CheckId::Setup => {
+                    setup(choice, version.as_ref(), home.as_deref(), &settings, words)
+                }
                 CheckId::Provider => {
                     let mut found = keys(agent_file("auth.json"), None);
                     found.extend(keys(agent_file("models.json"), Some("providers")));
                     if !found.is_empty() {
                         (
-                            Status::Ok(format!("Signed in: {}", found.join(", "))),
+                            Status::Ok(format!(
+                                "{} {}",
+                                words.provider_signed_in,
+                                found.join(", ")
+                            )),
                             Fix::None,
                         )
                     } else if bridge.as_ref().is_some_and(Option::is_some) && claude == Some(true) {
-                        (
-                            Status::Ok("Claude through your Claude Code sign-in".into()),
-                            Fix::None,
-                        )
+                        (Status::Ok(words.provider_claude_sign_in.clone()), Fix::None)
                     } else {
                         (
-                            Status::Missing(
-                                "No provider signed in: run /login in Gentle Shell".into(),
-                            ),
+                            Status::Missing(words.remote_provider_none.clone()),
                             terminal("gentle-shell"),
                         )
                     }
@@ -148,19 +162,19 @@ pub(super) fn run_checks(choice: &Backend) -> Vec<Check> {
                         Fix::None,
                     ),
                     None => (
-                        Status::Missing(format!("Install git in {label}")),
+                        Status::Missing(format!("{} {label}", words.remote_git_missing)),
                         Fix::None,
                     ),
                 },
                 CheckId::Engram => match engram_version_text(choice) {
-                    Some(text) => extras::engram_status(&text),
+                    Some(text) => extras::engram_status(&text, words),
                     None => (
-                        Status::Missing(format!("Not installed in {label}")),
+                        Status::Missing(format!("{} {label}", words.remote_engram_missing)),
                         Fix::Auto,
                     ),
                 },
                 // Go builds Gentle AI on Windows itself; a backend's setup brings its own.
-                CheckId::Go => (Status::Ok("Not needed".into()), Fix::None),
+                CheckId::Go => (Status::Ok(words.remote_go_not_needed.clone()), Fix::None),
             };
             let (title, summary, need) = meta(id);
             Check {
@@ -186,10 +200,10 @@ fn terminal(command: &str) -> Fix {
     Fix::Terminal(command.to_string())
 }
 
-fn node(choice: &Backend, label: &str) -> (Status, Fix) {
+fn node(choice: &Backend, label: &str, words: &Words) -> (Status, Fix) {
     let Some(text) = run(choice, "node", &["--version"]) else {
         return (
-            Status::Missing(format!("Node.js isn't installed in {label}")),
+            Status::Missing(format!("{} {label}", words.remote_node_missing)),
             terminal(INSTALL_NODE),
         );
     };
@@ -204,20 +218,26 @@ fn node(choice: &Backend, label: &str) -> (Status, Fix) {
                 Fix::None,
             ),
             None => (
-                Status::Missing(format!("Node {} found, but not npm", show_version(version))),
+                Status::Missing(format!(
+                    "Node {} {}",
+                    show_version(version),
+                    words.found_but_no_npm
+                )),
                 terminal(INSTALL_NODE),
             ),
         },
         Some(version) => (
             Status::Outdated(format!(
-                "Node {} — needs {} or newer",
+                "Node {} — {} {} {}",
                 show_version(version),
-                show_version(MIN_NODE)
+                words.needs,
+                show_version(MIN_NODE),
+                words.or_newer
             )),
             terminal(INSTALL_NODE),
         ),
         None => (
-            Status::Failed(format!("Unexpected `node --version`: {}", text.trim())),
+            Status::Failed(format!("{} {}", words.node_unexpected_version, text.trim())),
             terminal(INSTALL_NODE),
         ),
     }
@@ -229,19 +249,20 @@ fn setup(
     version: Option<&gentle::LauncherVersion>,
     home: Option<&str>,
     settings: &Value,
+    words: &Words,
 ) -> (Status, Fix) {
     let (Some(version), Some(home)) = (version, home) else {
-        return (
-            Status::Missing("Needs a working Gentle Shell first".into()),
-            Fix::None,
-        );
+        return (Status::Missing(words.setup_needs_shell.clone()), Fix::None);
     };
     if version.home_mode.as_deref() == Some("link") {
         return if gentle::settings_list(settings, "gentle-engram") {
-            (Status::Ok(format!("Linked to {home}")), Fix::None)
+            (
+                Status::Ok(format!("{} {home}", words.setup_linked)),
+                Fix::None,
+            )
         } else {
             (
-                Status::Missing(format!("{home} isn't set up yet")),
+                Status::Missing(format!("{home} {}", words.setup_isnt_set_up)),
                 terminal("gentle-shell setup"),
             )
         };
@@ -258,22 +279,28 @@ fn setup(
     .unwrap_or(Value::Null);
     match gentle::marker_state(&config, home, None, &version.gentle_shell) {
         Marker::Match { at } => (
-            Status::Ok(format!("Set up {}", at.get(..10).unwrap_or(&at))),
+            Status::Ok(format!(
+                "{} {}",
+                words.remote_set_up,
+                at.get(..10).unwrap_or(&at)
+            )),
             Fix::None,
         ),
         Marker::Missing => (
-            Status::Missing("Not set up yet — the first chat would do it silently".into()),
+            Status::Missing(words.setup_not_yet.clone()),
             terminal("gentle-shell setup"),
         ),
         Marker::StalePin { recorded } => (
-            Status::Outdated(format!("Set up with Gentle AI {recorded}")),
+            Status::Outdated(format!("{} {recorded}", words.setup_stale_pin)),
             terminal("gentle-shell setup"),
         ),
         Marker::StaleGentlePi { recorded } => (
             Status::Outdated(format!(
-                "Set up with gentle-pi {}; {} is installed",
-                recorded.as_deref().unwrap_or("an older version"),
-                version.gentle_shell
+                "{} {}; {} {}",
+                words.setup_stale_gentle_pi,
+                recorded.as_deref().unwrap_or(&words.setup_older_version),
+                version.gentle_shell,
+                words.setup_is_installed
             )),
             terminal("gentle-shell setup"),
         ),

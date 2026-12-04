@@ -28,6 +28,7 @@ use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 
 use crate::features::setup::music::{self as setup, MusicStatus};
+use crate::shared::language;
 
 /// How often a window in the background checks whether it came back.
 const INACTIVE_POLL: Duration = Duration::from_secs(2);
@@ -101,14 +102,16 @@ pub struct Music {
     _poll: Task<()>,
     _job: Task<()>,
     _status: Task<()>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<MusicChanged> for Music {}
 
 impl Music {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mood = cx.new(|cx| InputState::new(window, cx).placeholder("Describe a mood…"));
+        let mood = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "music.mood.placeholder"))
+        });
         let volume = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -136,6 +139,12 @@ impl Music {
                     CONTROL_TIMEOUT,
                     cx,
                 );
+            }),
+            // A language chosen later: the mood field keeps the prompt it was
+            // made with until it is given the new one (this view is made once
+            // with the workspace).
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholder(window, cx)
             }),
         ];
         let mut this = Self {
@@ -183,6 +192,16 @@ impl Music {
         });
         this.refresh(cx);
         this
+    }
+
+    /// A language chosen later: the mood field keeps the prompt it was made
+    /// with until it is given the new one.
+    fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = language::text(cx, "music.mood.placeholder");
+        self.mood.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        cx.notify();
     }
 
     /// Look for the player again (after Configuration installs or removes it).
@@ -368,10 +387,7 @@ impl Music {
             PathBuf::from("gentle-shell")
         } else {
             let Ok(spec) = pi_rpc::resolve_backend(&std::env::temp_dir()) else {
-                self.note = Some((
-                    "Install Gentle Shell first: it reads the mood.".into(),
-                    false,
-                ));
+                self.note = Some((language::text(cx, "music.install_first"), false));
                 cx.notify();
                 return;
             };
@@ -432,9 +448,14 @@ impl Music {
             let _ = this.update(cx, |this, cx| {
                 this.job = None;
                 this.note = match &result {
-                    Ok(Some(state)) if note_on_success => {
-                        Some((format!("Now playing {}", state.name), true))
-                    }
+                    Ok(Some(state)) if note_on_success => Some((
+                        format!(
+                            "{} {}",
+                            language::text(cx, "music.now_playing.prefix"),
+                            state.name
+                        ),
+                        true,
+                    )),
                     Ok(_) => None,
                     Err(error) => Some((error.clone(), false)),
                 };

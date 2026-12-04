@@ -15,7 +15,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::*;
 
 use gentle_core::usage::stats::{StatsRange, StatsSummary, aggregate_stats};
-use gentle_core::usage::subscription::{ProviderUsage, UsageLimit, UsageWindow};
+use gentle_core::usage::subscription::{
+    ProviderUsage, UsageLimit, UsageWindow, humanize_provider_id, same_subscription,
+};
 use pi_rpc::desktop_rpc::{
     DesktopMethod, ProviderUsage as RpcProviderUsage, StatsScope, UsageLimit as RpcUsageLimit,
     UsageResetAt, UsageStats, UsageStatus, UsageWindow as RpcUsageWindow,
@@ -31,7 +33,7 @@ mod shell_stats;
 mod stats;
 mod view;
 
-use credentials::{CardState, ProviderCard, discover, read_auth};
+use credentials::{CardFailure, CardState, ProviderCard, Words, discover, read_auth};
 use fetch::run_fetch;
 use stats::{MAX_SESSION_BYTES, StatsData, forget_sessions, load_sessions};
 
@@ -79,13 +81,11 @@ enum UsageEmpty {
 }
 
 impl UsageEmpty {
-    /// The empty-state line, by source path.
-    fn message(&self) -> &'static str {
+    /// The text key of the empty-state line, by source path.
+    fn key(&self) -> &'static str {
         match self {
-            UsageEmpty::SignedIn => {
-                "No subscription provider is signed in. Sign in to ChatGPT (Codex), Claude or NaN from Providers."
-            }
-            UsageEmpty::Reported => "This server has not reported any subscription usage yet.",
+            UsageEmpty::SignedIn => "usage.empty.signed_in",
+            UsageEmpty::Reported => "usage.empty.reported",
         }
     }
 }
@@ -105,7 +105,10 @@ enum StatsSource {
     Files { data: Arc<StatsData>, offset: i64 },
     /// Gentle Shell's own aggregation for the range shown, with what it left
     /// out. `day_cost` when its days carry their cost (5.0.0 on).
-    Shell { notes: Vec<String>, day_cost: bool },
+    Shell {
+        notes: Vec<&'static str>,
+        day_cost: bool,
+    },
 }
 
 /// Where Local stats come from.
@@ -139,15 +142,18 @@ enum UsageMode {
 }
 
 /// The provider ids the subscription RPC wire speaks, mapped to the same
-/// titles the legacy cards use; any other provider shows its own id.
-fn rpc_provider_title(id: &str) -> SharedString {
+/// titles the legacy cards use; any other provider (a third-party usage
+/// source such as `opencode-go`) reads as its humanized id, since the wire
+/// carries no title. The plan-limits chip names a mixed profile's providers
+/// with it too.
+pub(crate) fn rpc_provider_title(id: &str) -> SharedString {
     match id {
         "codex" | "openai-codex" => "ChatGPT · Codex".into(),
         "openai" => "OpenAI · ChatGPT".into(),
         "claude" | "anthropic" => "Anthropic · Claude".into(),
         "claude-bridge" => "Claude Code · bridge".into(),
         "nan" => "NaN Cloud".into(),
-        _ => id.to_string().into(),
+        _ => humanize_provider_id(id).into(),
     }
 }
 
@@ -191,14 +197,12 @@ fn rpc_provider_card(provider: &RpcProviderUsage, now: i64) -> ProviderCard {
     let core = rpc_provider_to_core(provider, now);
     let state = match provider.status {
         UsageStatus::Ok if core.limits.is_empty() => {
-            CardState::Note("This provider reported no rate-limit windows for this plan.".into())
+            CardState::Note("usage.card.provider_no_windows")
         }
         UsageStatus::Ok => CardState::Ready(core),
         UsageStatus::Pending => CardState::Pending((!core.limits.is_empty()).then_some(core)),
         UsageStatus::Stale => CardState::Stale((!core.limits.is_empty()).then_some(core)),
-        UsageStatus::Failed => {
-            CardState::Failed("Usage could not be read for this provider.".into())
-        }
+        UsageStatus::Failed => CardState::Failed(CardFailure::Key("usage.card.read_failed")),
         UsageStatus::Unavailable => CardState::Unavailable,
     };
     ProviderCard {
@@ -206,15 +210,30 @@ fn rpc_provider_card(provider: &RpcProviderUsage, now: i64) -> ProviderCard {
         title: rpc_provider_title(&provider.provider),
         state,
         refresh: provider.refresh,
+        in_use: false,
     }
 }
 
-/// The Subscription tab's card list from an RPC subscription snapshot.
-fn rpc_cards(providers: &[RpcProviderUsage], now: i64) -> Vec<ProviderCard> {
-    providers
+/// The Subscription tab's card list from an RPC subscription snapshot, as
+/// one group: the providers the session spends from (`scope`) first and
+/// marked, in scope order, then every other reporting provider as reported.
+fn rpc_cards(providers: &[RpcProviderUsage], scope: &[String], now: i64) -> Vec<ProviderCard> {
+    let mut cards: Vec<(Option<usize>, ProviderCard)> = providers
         .iter()
-        .map(|p| rpc_provider_card(p, now))
-        .collect()
+        .map(|provider| {
+            let rank = scope
+                .iter()
+                .position(|scoped| same_subscription(scoped, &provider.provider));
+            let card = ProviderCard {
+                in_use: rank.is_some(),
+                ..rpc_provider_card(provider, now)
+            };
+            (rank, card)
+        })
+        .collect();
+    // Stable: equal ranks (every provider out of scope) keep the reported order.
+    cards.sort_by_key(|(rank, _)| rank.unwrap_or(usize::MAX));
+    cards.into_iter().map(|(_, card)| card).collect()
 }
 
 /// What the Subscription tab should do when the owning session changes, given
@@ -244,6 +263,7 @@ fn rpc_usage_state(
     not_ready: bool,
     pending: bool,
     providers: &[RpcProviderUsage],
+    scope: &[String],
     error: Option<String>,
     now: i64,
 ) -> UsageState {
@@ -251,7 +271,7 @@ fn rpc_usage_state(
         UsageState::Loading
     } else if !providers.is_empty() {
         UsageState::Loaded {
-            cards: rpc_cards(providers, now),
+            cards: rpc_cards(providers, scope, now),
             others: Vec::new(),
             empty: UsageEmpty::Reported,
         }
@@ -332,7 +352,7 @@ impl UsageView {
     fn usage_mode(&self, cx: &App) -> UsageMode {
         match &self.session {
             Some(session) => {
-                if session.read(cx).subscription_snapshot().legacy {
+                if session.read(cx).subscription_snapshot(cx).legacy {
                     UsageMode::Legacy
                 } else {
                     UsageMode::Rpc
@@ -378,7 +398,7 @@ impl UsageView {
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         self.shell_stats_changed(cx);
         let legacy = match &self.session {
-            Some(session) => session.read(cx).subscription_snapshot().legacy,
+            Some(session) => session.read(cx).subscription_snapshot(cx).legacy,
             None => true,
         };
         match usage_action(self.mode, legacy) {
@@ -405,11 +425,13 @@ impl UsageView {
         let Some(session) = &self.session else {
             return;
         };
-        let snapshot = session.read(cx).subscription_snapshot();
+        let session = session.read(cx);
+        let snapshot = session.subscription_snapshot(cx);
         self.usage = rpc_usage_state(
             snapshot.not_ready,
             snapshot.pending,
             &snapshot.providers,
+            &session.usage_scope(),
             snapshot.error.clone(),
             now_ms(),
         );
@@ -423,11 +445,16 @@ impl UsageView {
         self.usage = UsageState::Loading;
         cx.notify();
         let auth_path = pi_rpc::resolve_homes().agent.join("auth.json");
+        // Resolved here: the read and the fetches run off this thread.
+        let words = Words::read(cx);
         self._usage_task = cx.spawn(async move |this, cx| {
             let now = now_ms();
+            let auth_words = words.clone();
             let discovery = cx
                 .background_executor()
-                .spawn(async move { read_auth(&auth_path).map(|auth| discover(&auth, now)) })
+                .spawn(async move {
+                    read_auth(&auth_path, &auth_words).map(|auth| discover(&auth, now))
+                })
                 .await;
             let discovery = match discovery {
                 Ok(discovery) => discovery,
@@ -444,10 +471,11 @@ impl UsageView {
             for (card, fetch) in discovery.cards {
                 if let Some(fetch) = fetch {
                     let id = card.id.clone();
+                    let fetch_words = words.clone();
                     pending.push((
                         id,
                         cx.background_executor()
-                            .spawn(async move { run_fetch(fetch, now) }),
+                            .spawn(async move { run_fetch(fetch, now, &fetch_words) }),
                     ));
                 }
                 cards.push(card);
@@ -725,6 +753,14 @@ mod tests {
 
     const NOW: i64 = 1_762_400_000_000;
 
+    /// The English the app draws for `key`: what a user reads before any
+    /// translation, so these tests keep checking the copy itself.
+    fn english(key: &str) -> String {
+        gentle_core::locale::Catalog::builtin()
+            .text("en", key)
+            .to_string()
+    }
+
     /// Decode one provider through the adapter's own parser, so the mapping
     /// tests stay on the real wire shape.
     fn provider(
@@ -768,9 +804,11 @@ mod tests {
         // the same Claude plan, but the card says which path served them.
         assert_eq!(rpc_provider_title("claude-bridge"), "Claude Code · bridge");
         assert_eq!(rpc_provider_title("nan"), "NaN Cloud");
-        // A provider the app has no title for shows its own id, not a blank
-        // "Provider" (DeepSeek, Copilot, …).
-        assert_eq!(rpc_provider_title("deepseek"), "deepseek");
+        // A provider the app has no title for (a third-party usage source,
+        // DeepSeek, Copilot, …) reads as its humanized id, not a blank
+        // "Provider" nor the raw id.
+        assert_eq!(rpc_provider_title("deepseek"), "DeepSeek");
+        assert_eq!(rpc_provider_title("opencode-go"), "OpenCode Go");
     }
 
     #[test]
@@ -823,7 +861,7 @@ mod tests {
                 ],
             }],
         }));
-        let cards = rpc_cards(&usage.providers, NOW);
+        let cards = rpc_cards(&usage.providers, &[], NOW);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].title, "Anthropic · Claude");
         let CardState::Ready(core) = &cards[0].state else {
@@ -846,45 +884,76 @@ mod tests {
         let usage = usage_with(serde_json::json!({
             "provider": "nan", "status": "ok", "refresh": "out_of_scope", "limits": [],
         }));
-        let cards = rpc_cards(&usage.providers, NOW);
+        let cards = rpc_cards(&usage.providers, &[], NOW);
         assert_eq!(cards[0].refresh, Some(UsageRefresh::OutOfScope));
     }
 
     #[test]
+    fn providers_the_session_spends_from_lead_the_one_list_and_are_marked() {
+        let usage = |id: &str| {
+            usage_with(serde_json::json!({ "provider": id, "status": "ok", "limits": [] }))
+                .providers
+                .remove(0)
+        };
+        let providers = [
+            usage("nan"),
+            usage("openai-codex"),
+            usage("opencode-go"),
+            usage("anthropic"),
+        ];
+        let scope = ["claude-bridge".to_string(), "opencode-go".to_string()];
+        let cards: Vec<(String, bool)> = rpc_cards(&providers, &scope, NOW)
+            .into_iter()
+            .map(|card| (card.id, card.in_use))
+            .collect();
+        assert_eq!(
+            cards,
+            [
+                ("anthropic".to_string(), true),
+                ("opencode-go".to_string(), true),
+                ("nan".to_string(), false),
+                ("openai-codex".to_string(), false),
+            ],
+            "in scope order, then every other provider as reported"
+        );
+    }
+
+    #[test]
     fn rpc_empty_state_uses_reported_copy_not_sign_in() {
-        let state = rpc_usage_state(false, false, &[], None, NOW);
+        let state = rpc_usage_state(false, false, &[], &[], None, NOW);
         match state {
             UsageState::Loaded { cards, empty, .. } => {
                 assert!(cards.is_empty());
                 assert_eq!(empty, UsageEmpty::Reported);
-                assert!(empty.message().contains("has not reported"));
-                assert!(!empty.message().contains("signed in"));
+                let reported = empty.key();
+                assert!(!english(reported).contains("signed in"));
+                assert_ne!(reported, UsageEmpty::SignedIn.key());
             }
             other => panic!("expected a loaded empty state, got {other:?}"),
         }
 
         // Loading and failure states are unchanged.
         assert!(matches!(
-            rpc_usage_state(true, false, &[], None, NOW),
+            rpc_usage_state(true, false, &[], &[], None, NOW),
             UsageState::Loading
         ));
         assert!(matches!(
-            rpc_usage_state(false, true, &[], None, NOW),
+            rpc_usage_state(false, true, &[], &[], None, NOW),
             UsageState::Loading
         ));
         assert!(matches!(
-            rpc_usage_state(false, false, &[], Some("boom".into()), NOW),
+            rpc_usage_state(false, false, &[], &[], Some("boom".into()), NOW),
             UsageState::Failed(_)
         ));
     }
 
     #[test]
     fn empty_copy_keeps_the_legacy_sign_in_only_on_the_legacy_path() {
-        let sign_in = UsageEmpty::SignedIn.message();
+        let sign_in = english(UsageEmpty::SignedIn.key());
         assert!(sign_in.contains("signed in"));
         assert!(sign_in.contains("Sign in"));
 
-        let reported = UsageEmpty::Reported.message();
+        let reported = english(UsageEmpty::Reported.key());
         assert_ne!(reported, sign_in);
         assert!(!reported.contains("signed in"));
         assert!(!reported.contains("Sign in"));

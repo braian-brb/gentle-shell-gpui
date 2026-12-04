@@ -344,8 +344,23 @@ impl Profile {
         }
     }
 
-    /// What the card's menu calls it, and the kind beside it.
-    pub fn label(&self) -> (String, &'static str) {
+    /// The app's name for this kind of store. A store the user named is
+    /// still a profile; what they called it is [`Profile::name_part`].
+    pub fn label_key(&self) -> &'static str {
+        match self {
+            Profile::Shared => "browser.profile.shared",
+            Profile::Agent => "browser.profile.agent",
+            Profile::Private => "browser.profile.private",
+            Profile::Repository(_) => "browser.profile.repository",
+            Profile::Session(_) => "browser.profile.session",
+            Profile::Named(_) => "browser.profile.named",
+        }
+    }
+
+    /// The part of the name the user owns: a repository's folder, a
+    /// session's id, the name they gave a profile. `None` for the kinds the
+    /// app names itself.
+    pub fn name_part(&self) -> Option<String> {
         let leaf = |path: &str| {
             path.trim_end_matches(['/', '\\'])
                 .rsplit(['/', '\\'])
@@ -354,12 +369,10 @@ impl Profile {
                 .to_string()
         };
         match self {
-            Profile::Shared => ("Shared".into(), ""),
-            Profile::Agent => ("Agent".into(), ""),
-            Profile::Private => ("Private".into(), ""),
-            Profile::Repository(path) => (leaf(path), "Repository"),
-            Profile::Session(id) => (id.chars().take(8).collect(), "Session"),
-            Profile::Named(name) => (name.clone(), "Profile"),
+            Profile::Shared | Profile::Agent | Profile::Private => None,
+            Profile::Repository(path) => Some(leaf(path)),
+            Profile::Session(id) => Some(id.chars().take(8).collect()),
+            Profile::Named(name) => Some(name.clone()),
         }
     }
 
@@ -774,10 +787,9 @@ mod tests {
         ] {
             assert_eq!(Profile::parse(&profile.key()), profile);
         }
-        assert_eq!(
-            Profile::Repository("/Users/me/code/app".into()).label(),
-            ("app".to_string(), "Repository")
-        );
+        let repository = Profile::Repository("/Users/me/code/app".into());
+        assert_eq!(repository.name_part().as_deref(), Some("app"));
+        assert_eq!(repository.label_key(), "browser.profile.repository");
         let folder = Profile::Repository("/Users/Me/code/app".into()).folder();
         assert!(folder.starts_with("repo_users_me_code_app-"), "{folder}");
         // Names that read the same still get stores of their own.

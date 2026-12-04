@@ -403,9 +403,9 @@ impl Workspace {
         let agents = self.rail_agents(index);
         let lead = rail_lead(&agents);
         let tip: SharedString = match lead.map(|i| agents[i].who) {
-            Some(Who::Claude) => format!("{} · Claude", space.tooltip()).into(),
-            Some(Who::Pi) => format!("{} · Pi", space.tooltip()).into(),
-            _ => space.tooltip(),
+            Some(Who::Claude) => format!("{} · Claude", space.tooltip(cx)).into(),
+            Some(Who::Pi) => format!("{} · Pi", space.tooltip(cx)).into(),
+            _ => space.tooltip(cx),
         };
         let chip = rail_chip(index + 1, space.current, &agents, lead, cx.reduce_motion());
 

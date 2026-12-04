@@ -25,6 +25,7 @@ use gpui_kit::*;
 
 use crate::features::git::{self, Commit, Graph, History, Scope};
 use crate::platform::ides;
+use crate::shared::language;
 
 /// Commits read at first, and how many more "Earlier history" adds.
 const PAGE: usize = 200;
@@ -73,11 +74,12 @@ enum GraphMode {
 impl GraphMode {
     const ALL: [Self; 3] = [Self::Smart, Self::FirstParent, Self::Full];
 
-    fn label(self) -> &'static str {
+    /// The text key its button and menu rows show.
+    fn label_key(self) -> &'static str {
         match self {
-            Self::Smart => "Smart",
-            Self::FirstParent => "First Parent",
-            Self::Full => "Full Graph",
+            Self::Smart => "history.mode.smart",
+            Self::FirstParent => "history.mode.first_parent",
+            Self::Full => "history.mode.full",
         }
     }
 }
@@ -117,6 +119,8 @@ pub struct HistoryView {
     /// Wall clock of the last read, Unix ms, for relative times.
     now_ms: i64,
     scroll: UniformListScrollHandle,
+    /// The selected commit's detail card, under its own scrollbar.
+    detail_scroll: ScrollHandle,
     /// The pane's width in the last frame: narrow panes drop columns.
     width: Rc<Cell<f32>>,
     /// Lane count measured from the last painted viewport, not the full log.
@@ -129,7 +133,8 @@ pub struct HistoryView {
     filter: Entity<InputState>,
     query: String,
     pull_mode: PullMode,
-    /// The action running, as the footer says it ("Pulling…").
+    /// The action running, as the footer says it: the text key of
+    /// [`language::text`]'s name for it ("history.op.pulling").
     busy: Option<&'static str>,
     outcome: Option<Outcome>,
     prompt: Option<ops::Prompt>,
@@ -184,7 +189,10 @@ impl HistoryView {
     }
 
     fn with_mode(cwd: PathBuf, docked: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commits"));
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "history.filter.placeholder"))
+        });
         let subscriptions = vec![
             cx.subscribe(&filter, |this, input, event, cx| {
                 if let InputEvent::Change = event {
@@ -195,6 +203,11 @@ impl HistoryView {
             }),
             // A picture arrived: the rows showing its author redraw.
             cx.observe_global::<avatars::Avatars>(|_, cx| cx.notify()),
+            // A language chosen later: the filter keeps the prompt it was made
+            // with until it is given the new one.
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholder(window, cx)
+            }),
         ];
         let mut this = Self {
             toplevel: cwd.clone(),
@@ -215,6 +228,7 @@ impl HistoryView {
             loading: false,
             now_ms: 0,
             scroll: UniformListScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
             width: Rc::default(),
             visible_lanes: Rc::new(Cell::new(1)),
             dock_lanes: vec![0],
@@ -257,6 +271,16 @@ impl HistoryView {
         })
         .detach();
         this
+    }
+
+    /// A language chosen later: the filter keeps the prompt it was made with
+    /// until it is given the new one.
+    fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = language::text(cx, "history.filter.placeholder");
+        self.filter.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        cx.notify();
     }
 
     /// The tab and pane label: `Git · <repository>`.
@@ -323,13 +347,21 @@ impl HistoryView {
     fn read_github(&mut self, cx: &mut Context<Self>) {
         let cwd = self.toplevel.clone();
         let github = self.read().and_then(|h| h.github.clone());
+        // The read runs off the UI thread: its errors carry these words.
+        let words = contributions::Words {
+            no_account: language::text(cx, "history.error.no_github_account"),
+            no_calendar_prefix: language::text(cx, "history.error.no_calendar_prefix"),
+            no_account_prefix: language::text(cx, "history.error.no_account_prefix"),
+            rate_limited: language::text(cx, "history.error.rate_limited"),
+            offline: language::text(cx, "history.error.offline"),
+        };
         self.github_loading = true;
         self._github = cx.spawn(async move |this, cx| {
             let read = cx
                 .background_executor()
                 .spawn(async move {
                     let top = git::toplevel(&cwd).unwrap_or(cwd);
-                    contributions::read(&top, github)
+                    contributions::read(&top, github, &words)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

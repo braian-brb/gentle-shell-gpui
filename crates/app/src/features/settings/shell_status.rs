@@ -82,59 +82,78 @@ pub(super) fn warns(status: &ShellStatus) -> bool {
     status.severity == StatusSeverity::Warning
 }
 
-/// The status rows, in `/gentle:status`'s order.
-pub(super) fn status_rows(status: &ShellStatus) -> Vec<(&'static str, String)> {
+/// The status rows, in `/gentle:status`'s order. `text` is the interface
+/// language's text for a key.
+pub(super) fn status_rows(
+    status: &ShellStatus,
+    text: &dyn Fn(&'static str) -> String,
+) -> Vec<(String, String)> {
     let dev_binary = match (status.dev_binary.state, &status.dev_binary.sha256_prefix) {
-        (DevBinaryState::Inactive, _) => "not overridden".to_string(),
-        (DevBinaryState::Active, Some(prefix)) => format!("override in use (sha256 {prefix}…)"),
-        (DevBinaryState::Active, None) => "override in use".to_string(),
-        (DevBinaryState::Invalid, _) => "override declared but unusable".to_string(),
+        (DevBinaryState::Inactive, _) => text("settings.general.status.dev_not_overridden"),
+        (DevBinaryState::Active, Some(prefix)) => format!(
+            "{} (sha256 {prefix}…)",
+            text("settings.general.status.dev_override")
+        ),
+        (DevBinaryState::Active, None) => text("settings.general.status.dev_override"),
+        (DevBinaryState::Invalid, _) => text("settings.general.status.dev_unusable"),
     };
     let models = format!(
         "models.json {} · routing {}",
         match status.model_config.global {
-            ModelConfigPresence::Present => "present",
-            ModelConfigPresence::Missing => "missing",
+            ModelConfigPresence::Present => text("settings.general.status.present"),
+            ModelConfigPresence::Missing => text("settings.general.status.missing"),
         },
         match status.model_config.routing {
-            RoutingState::Valid => "valid",
-            RoutingState::Invalid => "invalid",
-            RoutingState::Missing => "not saved",
+            RoutingState::Valid => text("settings.general.status.valid"),
+            RoutingState::Invalid => text("settings.general.status.invalid"),
+            RoutingState::Missing => text("settings.general.status.not_saved"),
         }
     );
     vec![
-        ("Persona", status.persona.clone()),
-        ("Dev binary", dev_binary),
         (
-            "Delegation assets",
-            assets("delegation", &status.assets.delegation),
+            text("settings.general.status.persona"),
+            status.persona.clone(),
         ),
-        ("Review assets", assets("review", &status.assets.review)),
-        ("Models", models),
+        (text("settings.general.status.dev_binary"), dev_binary),
+        (
+            text("settings.general.status.delegation_assets"),
+            assets("delegation", &status.assets.delegation, text),
+        ),
+        (
+            text("settings.general.status.review_assets"),
+            assets("review", &status.assets.review, text),
+        ),
+        (text("settings.general.status.models"), models),
     ]
 }
 
 /// One owner's assets: what drifted (and how to refresh it), what the user
 /// replaced, and agents that shadow the package's.
-fn assets(owner: &str, asset: &AssetStatus) -> String {
+fn assets(owner: &str, asset: &AssetStatus, text: &dyn Fn(&'static str) -> String) -> String {
     let mut parts = Vec::new();
     if asset.stale > 0 {
         parts.push(format!(
-            "{} stale (/gentle:install-{owner} --force)",
-            asset.stale
+            "{} {} (/gentle:install-{owner} --force)",
+            asset.stale,
+            text("settings.general.status.stale")
         ));
     }
     if asset.user_overrides > 0 {
-        parts.push(format!("{} replaced by you", asset.user_overrides));
+        parts.push(format!(
+            "{} {}",
+            asset.user_overrides,
+            text("settings.general.status.replaced")
+        ));
     }
     if asset.active_agent_overrides > 0 {
         parts.push(format!(
-            "{} shadowed by your agents",
-            asset.active_agent_overrides
+            "{} {}",
+            asset.active_agent_overrides,
+            text("settings.general.status.shadowed")
         ));
     }
     if parts.is_empty() {
-        "up to date".to_string()
+        text("settings.general.status.up_to_date")
     } else {
         parts.join(" · ")
     }
@@ -145,6 +164,12 @@ mod tests {
     use pi_rpc::desktop_rpc::{DesktopRecord, SCHEMA, ShellStatus, decode_payload};
 
     use super::{status_rows, warns};
+
+    /// The text every row is drawn with in English.
+    fn english() -> impl Fn(&'static str) -> String {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        move |key| catalog.text("en", key).to_string()
+    }
 
     /// Decode through the adapter's own parser, on the real wire shape.
     fn status(data: serde_json::Value) -> ShellStatus {
@@ -174,13 +199,19 @@ mod tests {
         }));
         assert!(!warns(&status));
         assert_eq!(
-            status_rows(&status),
+            status_rows(&status, &english()),
             [
-                ("Persona", "gentleman".to_string()),
-                ("Dev binary", "not overridden".to_string()),
-                ("Delegation assets", "1 replaced by you".to_string()),
-                ("Review assets", "up to date".to_string()),
-                ("Models", "models.json present · routing valid".to_string()),
+                ("Persona".to_string(), "gentleman".to_string()),
+                ("Dev binary".to_string(), "not overridden".to_string()),
+                (
+                    "Delegation assets".to_string(),
+                    "1 replaced by you".to_string()
+                ),
+                ("Review assets".to_string(), "up to date".to_string()),
+                (
+                    "Models".to_string(),
+                    "models.json present · routing valid".to_string()
+                ),
             ]
         );
     }
@@ -198,7 +229,7 @@ mod tests {
             "severity": "warning"
         }));
         assert!(warns(&status));
-        let rows = status_rows(&status);
+        let rows = status_rows(&status, &english());
         assert_eq!(rows[1].1, "override in use (sha256 0123456789abcdef…)");
         assert_eq!(rows[2].1, "2 stale (/gentle:install-delegation --force)");
         assert_eq!(rows[3].1, "1 shadowed by your agents");

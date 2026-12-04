@@ -13,8 +13,9 @@ pub(super) fn rows() -> Vec<Row> {
         title,
         meta: String::new(),
         detail,
-        group: "Gentle Shell",
+        group: "Gentle Shell".to_string(),
         action,
+        pending: false,
         workspace: None,
         current: false,
     };

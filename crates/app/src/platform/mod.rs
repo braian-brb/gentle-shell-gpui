@@ -1,9 +1,11 @@
 //! OS integration: the single-instance guard, the agents' command shims,
 //! the user's `gsd` command, the Dock/window icons, the installed code
 //! editors and web browsers, the window's display server on Linux, the power
-//! state and whether a terminal's shell is idle.
+//! state, whether a terminal's shell is idle and the system's trash.
 
 pub mod browsers;
+#[cfg(any(target_os = "linux", test))]
+pub mod desktop_entry;
 pub mod display;
 pub mod font_metadata;
 pub mod gsd;
@@ -13,3 +15,4 @@ pub mod instance;
 pub mod power;
 pub mod shell_idle;
 pub mod shims;
+pub mod trash;

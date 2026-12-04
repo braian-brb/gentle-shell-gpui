@@ -3,17 +3,22 @@
 
 use std::path::PathBuf;
 
+use gentle_core::list_nav;
+use gentle_core::login_options::default_option;
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
-use pi_rpc::{AuthEvent, AuthPrompt, LoginHelper, LoginMessage, ProviderInfo};
+use pi_rpc::{AuthEvent, AuthPrompt, LoginHelper, LoginMessage, PromptOption, ProviderInfo};
+
+use crate::features::workspace::CloseOverlay;
 
 use super::{Flow, ProvidersEvent, ProvidersView};
+use crate::shared::language;
 
 impl ProvidersView {
     /// Resolving the launcher can wait on the login-shell PATH probe, and
     /// spawning starts Node: both run on the background executor.
-    pub(super) fn start(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
-        self._io = cx.spawn(async move |this, cx| {
+    pub(super) fn start(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self._io = cx.spawn_in(window, async move |this, cx| {
             let spawned = cx
                 .background_executor()
                 .spawn(async move {
@@ -38,7 +43,7 @@ impl ProvidersView {
             let Ok(Some(rx)) = rx else { return };
             while let Ok(message) = rx.recv().await {
                 if this
-                    .update(cx, |this, cx| this.handle(message, cx))
+                    .update_in(cx, |this, window, cx| this.handle(message, window, cx))
                     .is_err()
                 {
                     break;
@@ -47,12 +52,17 @@ impl ProvidersView {
         });
     }
 
-    fn handle(&mut self, message: LoginMessage, cx: &mut Context<Self>) {
+    fn handle(&mut self, message: LoginMessage, window: &mut Window, cx: &mut Context<Self>) {
         match message {
             LoginMessage::Ready => {}
             LoginMessage::Providers(list) => self.providers = list,
             LoginMessage::Prompt { id, prompt } => {
                 if let Some(flow) = &mut self.flow {
+                    if let AuthPrompt::Select { options, .. } = &prompt {
+                        self.option_cursor =
+                            default_option(options.iter().map(|o| o.label.as_str())).unwrap_or(0);
+                        self.focus.focus(window, cx);
+                    }
                     flow.prompt = Some((id, prompt));
                 }
             }
@@ -106,7 +116,7 @@ impl ProvidersView {
             LoginMessage::Exited => {
                 self.helper = None;
                 if self.error.is_none() {
-                    self.error = Some("The sign-in helper stopped.".into());
+                    self.error = Some(language::text(cx, "providers.error.helper_stopped"));
                 }
             }
         }
@@ -182,6 +192,62 @@ impl ProvidersView {
         let _ = helper.answer(id, &value);
         self.clear_inputs(window, cx);
         cx.notify();
+    }
+
+    fn select_options(&self) -> Option<&[PromptOption]> {
+        match self.flow.as_ref()?.prompt.as_ref()? {
+            (_, AuthPrompt::Select { options, .. }) if !options.is_empty() => Some(options),
+            _ => None,
+        }
+    }
+
+    /// ↑/↓, Enter and 1–9 in a sign-in choice, as in the extension dialogs.
+    pub(super) fn on_option_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let m = &event.keystroke.modifiers;
+        if m.platform || m.control || m.alt {
+            return;
+        }
+        let Some(options) = self.select_options() else {
+            return;
+        };
+        let n = options.len();
+        let cursor = self.option_cursor.min(n - 1);
+        let chosen = match event.keystroke.key.as_str() {
+            "up" | "down" => {
+                self.option_cursor = list_nav::cycle(cursor, n, event.keystroke.key == "down");
+                None
+            }
+            "enter" => Some(options[cursor].id.clone()),
+            digit => match digit.parse::<usize>() {
+                Ok(d) if (1..=9).contains(&d) && d <= n => Some(options[d - 1].id.clone()),
+                _ => return,
+            },
+        };
+        cx.stop_propagation();
+        match chosen {
+            Some(id) => self.respond(id, window, cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// Esc while a sign-in choice is shown cancels the sign-in and goes back
+    /// to the providers; otherwise it closes the screen as usual.
+    pub(super) fn on_close_overlay(
+        &mut self,
+        _: &CloseOverlay,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.select_options().is_some() {
+            self.cancel_flow(cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     pub(super) fn cancel_flow(&mut self, cx: &mut Context<Self>) {

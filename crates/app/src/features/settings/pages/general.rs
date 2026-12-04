@@ -1,5 +1,5 @@
-//! Environment details, Gentle Shell's own status and the existing
-//! onboarding checklist.
+//! Environment details, Gentle Shell's own status, the anonymous-usage-
+//! telemetry consent and the existing onboarding checklist.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -10,11 +10,11 @@ use pi_rpc::desktop_rpc::ShellStatus;
 
 use super::super::{
     SettingsView,
-    layout::{row, section},
+    layout::{pending_row, row, section},
     shell_status::{status_rows, warns},
     snapshot::Snapshot,
 };
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 pub(super) fn render(
     view: &SettingsView,
@@ -27,36 +27,70 @@ pub(super) fn render(
         .child(view.diagnostics_section(cx))
         .child(gentle_shell_section(
             snapshot,
+            view.load.probed(),
             view.shell_status.status.as_ref(),
+            cx,
         ))
+        .child(view.telemetry_section(cx))
         .child(view.runs_on_section(cx))
         .child(view.workspaces_section(cx))
-        .child(section(IconName::CircleCheck, "Setup & requirements").child(view.setup.clone()))
+        .child(
+            section(
+                IconName::CircleCheck,
+                language::text(cx, "settings.general.setup.section"),
+            )
+            .child(view.setup.clone()),
+        )
 }
 
 /// The homes and launcher, then, when the active agent tab's Shell offers
 /// `get_status`, what `/gentle:status` reports and whether it warns.
-fn gentle_shell_section(snapshot: &Snapshot, status: Option<&ShellStatus>) -> Div {
+/// Until the launcher's probe answers, its rows say they are checking.
+fn gentle_shell_section(
+    snapshot: &Snapshot,
+    probed: bool,
+    status: Option<&ShellStatus>,
+    cx: &App,
+) -> Div {
+    let probing = |label| {
+        pending_row(label, language::text(cx, "settings.general.shell.checking")).into_any_element()
+    };
     section(IconName::SquareTerminal, "Gentle Shell")
+        .child(if probed {
+            row(
+                language::text(cx, "settings.general.shell.home"),
+                if snapshot.home_mode.is_empty() {
+                    snapshot.agent.display().to_string()
+                } else {
+                    snapshot.home_mode.clone()
+                },
+            )
+            .into_any_element()
+        } else {
+            probing(language::text(cx, "settings.general.shell.home"))
+        })
         .child(row(
-            "Home",
-            if snapshot.home_mode.is_empty() {
-                snapshot.agent.display().to_string()
-            } else {
-                snapshot.home_mode.clone()
-            },
+            language::text(cx, "settings.general.shell.agent_dir"),
+            snapshot.agent.display().to_string(),
         ))
-        .child(row("Agent dir", snapshot.agent.display().to_string()))
-        .child(row("Config dir", snapshot.config.display().to_string()))
         .child(row(
-            "Launcher",
-            snapshot
-                .launcher
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "not found".into()),
+            language::text(cx, "settings.general.shell.config_dir"),
+            snapshot.config.display().to_string(),
         ))
-        .children(status.map(status_block))
+        .child(if probed {
+            row(
+                language::text(cx, "settings.general.shell.launcher"),
+                snapshot
+                    .launcher
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| language::text(cx, "settings.general.shell.not_found")),
+            )
+            .into_any_element()
+        } else {
+            probing(language::text(cx, "settings.general.shell.launcher"))
+        })
+        .children(status.map(|status| status_block(status, cx)))
         .child(
             h_flex()
                 .pt_2()
@@ -68,7 +102,7 @@ fn gentle_shell_section(snapshot: &Snapshot, status: Option<&ShellStatus>) -> Di
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::FolderOpen))
-                        .label("Open agent dir")
+                        .label(language::text(cx, "settings.general.shell.open_agent_dir"))
                         .on_click(move |_, _, cx| cx.open_url(&format!("file://{}", dir.display())))
                 })
                 .child({
@@ -77,7 +111,7 @@ fn gentle_shell_section(snapshot: &Snapshot, status: Option<&ShellStatus>) -> Di
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::FolderOpen))
-                        .label("Open config dir")
+                        .label(language::text(cx, "settings.general.shell.open_config_dir"))
                         .on_click(move |_, _, cx| cx.open_url(&format!("file://{}", dir.display())))
                 }),
         )
@@ -85,7 +119,7 @@ fn gentle_shell_section(snapshot: &Snapshot, status: Option<&ShellStatus>) -> Di
 
 /// `/gentle:status`'s facts: a chip with its severity, then one row each.
 /// A warning points at `/gentle:doctor`, which repairs from a session.
-fn status_block(status: &ShellStatus) -> Div {
+fn status_block(status: &ShellStatus, cx: &App) -> Div {
     let warning = warns(status);
     v_flex()
         .child(
@@ -93,21 +127,30 @@ fn status_block(status: &ShellStatus) -> Div {
                 .pt_3()
                 .pb_1()
                 .gap_2()
-                .child(ui::section_label("Status"))
+                .child(ui::section_label(language::text(
+                    cx,
+                    "settings.general.status.section",
+                )))
                 .child(if warning {
-                    ui::chip("Needs attention", ui::warning())
+                    ui::chip(
+                        language::text(cx, "settings.general.status.needs_attention"),
+                        ui::warning(),
+                    )
                 } else {
-                    ui::chip("OK", ui::success())
+                    ui::chip(
+                        language::text(cx, "settings.general.status.ok"),
+                        ui::success(),
+                    )
                 })
                 .children(warning.then(|| {
                     div()
                         .text_xs()
                         .text_color(ui::muted())
-                        .child("Run /gentle:doctor in a session to repair it.")
+                        .child(language::text(cx, "settings.general.status.doctor_hint"))
                 })),
         )
         .children(
-            status_rows(status)
+            status_rows(status, &|key| language::text(cx, key))
                 .into_iter()
                 .map(|(label, value)| row(label, value)),
         )

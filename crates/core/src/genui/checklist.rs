@@ -750,7 +750,7 @@ impl Editable for Checklist {
                     format!(
                         "removed {} (and its {})",
                         name(item),
-                        plural(subs, "sub-item")
+                        plural(subs, "sub-item", "sub-items")
                     )
                 }
             }

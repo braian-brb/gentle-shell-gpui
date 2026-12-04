@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -24,7 +25,7 @@ use gpui_kit::*;
 use crate::features::files::{file_icon, list_dir};
 use crate::features::palette::{MAX_FILES, walk_files};
 use crate::features::session::SessionView;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 use gentle_core::fuzzy::{FileEntry, Needle, rank_files};
 use gentle_core::markdown::paths;
 
@@ -586,64 +587,76 @@ impl SessionView {
                             .px_2()
                             .pt_1()
                             .pb_1()
-                            .child(ui::section_label("Files"))
+                            .child(ui::section_label(language::text(
+                                cx,
+                                "session.paths.section",
+                            )))
                             .child(
                                 div()
                                     .text_size(rems(10. / 16.))
                                     .text_color(ui::faint())
-                                    .child("↵ insert · tab folders"),
+                                    .child(language::text(cx, "session.paths.hint")),
                             ),
                     )
                     .child(
-                        v_flex()
-                            .id("path-list")
-                            .max_h(rems(MENU_H / 16.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.path_menu.scroll)
-                            .children(rows.into_iter().enumerate().map(|(i, row)| {
-                                let (icon, tint) = file_icon(&row.name);
-                                let path = row.path.clone();
-                                let drawn_in = drawn_in.clone();
-                                h_flex()
-                                    .id(("path-row", i))
-                                    .debug_selector(move || format!("path-row-{i}"))
-                                    .w_full()
-                                    .px_2()
-                                    .py_1p5()
-                                    .gap_2()
-                                    .rounded_lg()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(ui::surface_hover()))
-                                    .when(i == cursor, |s| s.bg(ui::surface_hover()))
-                                    .child(Icon::new(icon).xsmall().text_color(tint))
-                                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                v_flex()
+                                    .id("path-list")
+                                    .max_h(rems(MENU_H / 16.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.path_menu.scroll)
+                                    .children(rows.into_iter().enumerate().map(|(i, row)| {
+                                        let (icon, tint) = file_icon(&row.name);
+                                        let path = row.path.clone();
+                                        let drawn_in = drawn_in.clone();
                                         h_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .font_family(ui::mono())
-                                            .text_size(ui::code_rems(12.))
-                                            .when(!row.folder.is_empty(), |line| {
-                                                line.child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_color(ui::faint())
-                                                        .child(SharedString::from(row.folder)),
-                                                )
-                                            })
+                                            .id(("path-row", i))
+                                            .debug_selector(move || format!("path-row-{i}"))
+                                            .w_full()
+                                            .px_2()
+                                            .py_1p5()
+                                            .gap_2()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(ui::surface_hover()))
+                                            .when(i == cursor, |s| s.bg(ui::surface_hover()))
+                                            .child(Icon::new(icon).xsmall().text_color(tint))
                                             .child(
-                                                div()
-                                                    .flex_none()
-                                                    .text_color(ui::fg())
-                                                    .child(SharedString::from(row.name)),
-                                            ),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.choose_path(at, end, &path, &drawn_in, window, cx)
-                                    }))
-                            })),
+                                                h_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .font_family(ui::mono())
+                                                    .text_size(ui::code_rems(12.))
+                                                    .when(!row.folder.is_empty(), |line| {
+                                                        line.child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .text_color(ui::faint())
+                                                                .child(SharedString::from(
+                                                                    row.folder,
+                                                                )),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .flex_none()
+                                                            .text_color(ui::fg())
+                                                            .child(SharedString::from(row.name)),
+                                                    ),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.choose_path(
+                                                    at, end, &path, &drawn_in, window, cx,
+                                                )
+                                            }))
+                                    })),
+                            )
+                            .vertical_scrollbar(&self.path_menu.scroll),
                     ),
             )
             .into_any_element(),

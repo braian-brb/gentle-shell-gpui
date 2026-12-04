@@ -4,7 +4,7 @@
 //! dead keys and IMEs compose); everything else — named keys, Ctrl chords and
 //! Alt-as-Meta — is encoded here.
 
-use gpui_kit::{Action, App, KeyBinding, Keystroke, actions};
+use gpui_kit::{Action, Keystroke, actions};
 
 const ESC: u8 = 0x1b;
 
@@ -17,7 +17,7 @@ pub(crate) const BACK_TAB: &[u8] = b"\x1b[Z";
 /// here; the window's Root binds them to focus traversal.
 pub(crate) const CONTEXT: &str = "Terminal";
 
-actions!(terminal, [Complete, BackTab]);
+actions!(terminal, [Complete, BackTab, Copy, Paste]);
 
 /// A keystroke the terminal sends to the shell as if it were typed, through
 /// the same encoding as its other keys: the leader pressed twice delivers the
@@ -26,20 +26,31 @@ actions!(terminal, [Complete, BackTab]);
 #[action(namespace = terminal, no_json)]
 pub(crate) struct SendKeystroke(pub Keystroke);
 
-/// The terminal's key bindings: the two keys the Root would otherwise use to
-/// move focus away from the shell.
-pub(crate) fn bindings() -> [KeyBinding; 2] {
-    [
-        KeyBinding::new("tab", Complete, Some(CONTEXT)),
-        KeyBinding::new("shift-tab", BackTab, Some(CONTEXT)),
-    ]
-}
-
-/// Registers [`bindings`] from the app's defaults, like every other feature's
-/// `bind_keys`; a keymap reload binds them again instead of relying on the
-/// first terminal to install them once.
-pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys(bindings());
+// The terminal's key bindings, registered from the app's defaults like every
+// other feature's `bind_keys`: a keymap reload binds them again instead of
+// relying on the first terminal to install them once.
+crate::app::shortcuts::define_shortcuts! {
+    bind_keys, shortcut_catalog;
+    // Plain Tab and Shift+Tab: the two keys the Root would otherwise use to
+    // move focus away from the shell.
+    ("Terminal", "", "tab", Complete, Some(CONTEXT)),
+    ("Terminal", "", "shift-tab", BackTab, Some(CONTEXT)),
+    // Bound in the terminal's context, so they outrank the Root's Copy (which
+    // would copy text selected elsewhere in the window instead).
+    ("Terminal", "Copy selection", if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-shift-c" }, Copy, Some(CONTEXT)),
+    ("Terminal", "Paste", if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" }, Paste, Some(CONTEXT)),
+    #[cfg(not(target_os = "macos"))]
+    ("Terminal", "Copy selection (alternative)", "ctrl-insert", Copy, Some(CONTEXT)),
+    #[cfg(not(target_os = "macos"))]
+    ("Terminal", "Paste (alternative)", "shift-insert", Paste, Some(CONTEXT)),
+    // Windows terminals also paste on a plain Ctrl+V; elsewhere it stays the
+    // shell's (^V, quoted insert).
+    #[cfg(windows)]
+    ("Terminal", "Paste (Windows)", "ctrl-v", Paste, Some(CONTEXT)),
+    // Off macOS the Root binds Ctrl+C to Copy; in a terminal it is the
+    // shell's interrupt, even while text is selected elsewhere in the window.
+    #[cfg(not(target_os = "macos"))]
+    ("Terminal", "", "ctrl-c", gpui_kit::NoAction, Some(CONTEXT)),
 }
 
 /// Whether this keystroke is ordinary text that the platform input handler
@@ -247,12 +258,12 @@ mod tests {
     use gpui_kit::{KeyContext, Keystroke, Modifiers, TestAppContext};
 
     /// The action the app's key map routes `key` to while `contexts` (the
-    /// window's Root, then the focused view's) apply.
-    fn routed_action(
+    /// window's Root, then the focused view's) apply, if any.
+    fn route(
         cx: &mut TestAppContext,
         key: &'static str,
         contexts: &[&str],
-    ) -> &'static str {
+    ) -> Option<&'static str> {
         let contexts: Vec<KeyContext> = contexts
             .iter()
             .map(|context| KeyContext::parse(context).unwrap())
@@ -262,8 +273,16 @@ mod tests {
             .borrow()
             .bindings_for_input(&[Keystroke::parse(key).unwrap()], &contexts);
         assert!(!pending, "{key} starts a longer binding sequence");
-        assert!(!route.is_empty(), "{key} is not bound in {contexts:?}");
-        route[0].action().name()
+        route.first().map(|binding| binding.action().name())
+    }
+
+    /// [`route`] for a key that must be bound.
+    fn routed_action(
+        cx: &mut TestAppContext,
+        key: &'static str,
+        contexts: &[&str],
+    ) -> &'static str {
+        route(cx, key, contexts).unwrap_or_else(|| panic!("{key} is not bound in {contexts:?}"))
     }
 
     /// Plain Tab in a focused terminal is the shell's: it resolves to the
@@ -302,6 +321,65 @@ mod tests {
             routed_action(cx, "shift-tab", &["Root", "Session"]),
             "root::TabPrev"
         );
+    }
+
+    /// A focused terminal's copy and paste keys copy its own selection and
+    /// paste to the shell: they outrank the Root's Copy (text selected
+    /// elsewhere in the window) and the app's Ctrl+Insert / Shift+Insert for
+    /// text fields. Linux keeps Ctrl+V for the shell.
+    #[gpui::test]
+    fn clipboard_keys_in_a_focused_terminal_are_its_own(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(crate::app::bind_app_shortcuts);
+        cx.update(super::bind_keys);
+        let (copy, paste): (&[&'static str], &[&'static str]) = if cfg!(target_os = "macos") {
+            (&["cmd-c"], &["cmd-v"])
+        } else if cfg!(windows) {
+            (
+                &["ctrl-shift-c", "ctrl-insert"],
+                &["ctrl-shift-v", "shift-insert", "ctrl-v"],
+            )
+        } else {
+            (
+                &["ctrl-shift-c", "ctrl-insert"],
+                &["ctrl-shift-v", "shift-insert"],
+            )
+        };
+        for &key in copy {
+            assert_eq!(
+                routed_action(cx, key, &["Root", "Terminal"]),
+                "terminal::Copy",
+                "{key}"
+            );
+        }
+        for &key in paste {
+            assert_eq!(
+                routed_action(cx, key, &["Root", "Terminal"]),
+                "terminal::Paste",
+                "{key}"
+            );
+        }
+        if cfg!(target_os = "linux") {
+            assert_eq!(route(cx, "ctrl-v", &["Root", "Terminal"]), None);
+        }
+    }
+
+    /// Ctrl+C in a focused terminal always reaches the key handler as the
+    /// shell's interrupt. Off macOS the Root binds it to Copy, which would
+    /// take it while text is selected elsewhere in the window.
+    #[gpui::test]
+    fn ctrl_c_in_a_focused_terminal_is_never_copy(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(super::bind_keys);
+        assert_eq!(route(cx, "ctrl-c", &["Root", "Terminal"]), None);
+        assert!(is_interrupt(&Keystroke::parse("ctrl-c").unwrap()));
+        if !cfg!(target_os = "macos") {
+            assert_eq!(
+                route(cx, "ctrl-c", &["Root", "Session"]),
+                Some("input::Copy"),
+                "outside a terminal Ctrl+C still copies"
+            );
+        }
     }
 
     /// AltGr+2 (`@`) and AltGr+E (`€`) are text when the platform flags

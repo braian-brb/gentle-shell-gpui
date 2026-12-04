@@ -7,14 +7,24 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::shortcuts::{self, Shortcut};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 use super::super::{SettingsView, layout::section};
 
 pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
     let query = view.shortcut_search.read(cx).value().to_string();
     let rows = shortcuts::catalog();
-    let matches: Vec<_> = rows.into_iter().filter(|row| row.matches(&query)).collect();
+    let matches: Vec<_> = rows
+        .into_iter()
+        .filter(|row| row.matches_titled(&row.title(cx), &query))
+        .collect();
+    let platform = if cfg!(target_os = "macos") {
+        "macOS"
+    } else if cfg!(target_os = "windows") {
+        "Windows"
+    } else {
+        "Linux"
+    };
     let mut body = v_flex()
         .gap_3()
         .child(
@@ -36,16 +46,17 @@ pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
                         .min_w_0()
                         .text_xs()
                         .text_color(ui::muted())
-                        .child(if cfg!(target_os = "macos") {
-                            "macOS · Default shortcuts"
-                        } else if cfg!(target_os = "windows") {
-                            "Windows · Default shortcuts"
-                        } else {
-                            "Linux · Default shortcuts"
-                        }),
+                        .child(format!(
+                            "{platform} · {}",
+                            language::text(cx, "settings.hotkeys.defaults")
+                        )),
                 )
                 .child(ui::chip(
-                    format!("{} shortcuts", matches.len()),
+                    format!(
+                        "{} {}",
+                        matches.len(),
+                        language::text(cx, "settings.hotkeys.shortcuts")
+                    ),
                     ui::muted(),
                 )),
         );
@@ -55,17 +66,37 @@ pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
                 .py_6()
                 .text_sm()
                 .text_color(ui::muted())
-                .child("No matching shortcuts."),
+                .child(language::text(cx, "settings.hotkeys.no_match")),
         );
     }
-    for (group, icon) in [
-        ("Workspaces & tabs", IconName::Layers),
-        ("Agents", IconName::Bot),
-        ("Navigation", IconName::Command),
-        ("Interface", IconName::Settings),
-        ("File explorer", IconName::Folder),
-        ("File editor", IconName::FileText),
-        ("Canvas", IconName::PenTool),
+    for (group, icon, title) in [
+        (
+            "Workspaces & tabs",
+            IconName::Layers,
+            "settings.hotkeys.group.workspaces",
+        ),
+        ("Agents", IconName::Bot, "settings.hotkeys.group.agents"),
+        (
+            "Navigation",
+            IconName::Command,
+            "settings.hotkeys.group.navigation",
+        ),
+        (
+            "Interface",
+            IconName::Settings,
+            "settings.hotkeys.group.interface",
+        ),
+        (
+            "File explorer",
+            IconName::Folder,
+            "settings.hotkeys.group.file_explorer",
+        ),
+        (
+            "File editor",
+            IconName::FileText,
+            "settings.hotkeys.group.file_editor",
+        ),
+        ("Canvas", IconName::PenTool, "settings.hotkeys.group.canvas"),
     ] {
         let group_rows: Vec<_> = matches
             .iter()
@@ -73,18 +104,22 @@ pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
             .filter(|row| row.group == group)
             .collect();
         if !group_rows.is_empty() {
-            body =
-                body.child(section(icon, group).children(group_rows.into_iter().map(shortcut_row)));
+            body = body.child(
+                section(icon, language::text(cx, title))
+                    .children(group_rows.into_iter().map(|row| shortcut_row(row, cx))),
+            );
         }
     }
     body.child(
-        div().text_xs().text_color(ui::muted()).whitespace_normal().child(
-            "Shortcuts depend on the focused view. On Windows and Linux, some Ctrl combinations belong to the terminal while it has focus. This reference lists the Desktop's default bindings, before keymap.json changes them, not the terminal application's own shortcuts.",
-        ),
+        div()
+            .text_xs()
+            .text_color(ui::muted())
+            .whitespace_normal()
+            .child(language::text(cx, "settings.hotkeys.note")),
     )
 }
 
-fn shortcut_row(shortcut: Shortcut) -> Div {
+fn shortcut_row(shortcut: Shortcut, cx: &App) -> Div {
     h_flex()
         .min_w_0()
         .gap_2()
@@ -98,7 +133,7 @@ fn shortcut_row(shortcut: Shortcut) -> Div {
                 .text_sm()
                 .text_color(ui::fg())
                 .whitespace_normal()
-                .child(shortcut.label),
+                .child(shortcut.title(cx)),
         )
         .child(
             div()

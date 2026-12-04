@@ -32,7 +32,7 @@ use crate::features::profiles::{ModelChoice, ProfilesEvent, ProfilesView};
 use crate::features::providers::{ProvidersEvent, ProvidersView};
 use crate::features::review::{ReviewEvent, ReviewView};
 use crate::features::session::{AgentsTab, ForkEvent, ForkView, SessionEvent, SessionView};
-use crate::features::sessions::{SessionsEvent, SessionsView};
+use crate::features::sessions::{OpenTab, SessionsEvent, SessionsView};
 use crate::features::settings::{SettingsEvent, SettingsView};
 use crate::features::tower::TowerView;
 use crate::features::usage::{UsageEvent, UsageView};
@@ -41,6 +41,7 @@ use crate::features::workspaces::{
     self, Badge, LayoutPreset, LayoutProfiles, LayoutTool, SavedPane, SavedState, SavedTab,
     SavedWorkspace, TabLayout, ToolPlacement,
 };
+use crate::shared::language;
 use crate::shared::pane::{
     AskAgent, CloseViewer, OpenCommitDiff, OpenTerminalAt, PaneDirection, PaneFactories, PaneId,
     PaneItem, PaneKind, PaneTree, ShowInPane, SplitAxis,
@@ -70,12 +71,13 @@ mod responsive;
 mod right_sidebar;
 mod shell_watch;
 mod sidebar_motion;
-mod sidebars;
+pub mod sidebars;
 mod spaces;
 mod stages;
 mod tab_panel;
 mod tabs;
 mod view;
+mod which_key;
 pub mod zterm_keys; // zanagsu: zterm's keys
 mod zterm_link; // zanagsu: zterm's spaces and tabs in the sidebar // zanagsu: live reload when the binary is rebuilt
 
@@ -107,6 +109,8 @@ actions!(
         FocusNextPane,
         FocusPrevPane,
         ToggleSidebar,
+        ToggleCompactSidebar,
+        BrowseTabs,
         // zanagsu: chat or terminal for a zterm pane
         ToggleZtermChat,
         OpenProviders,
@@ -221,6 +225,8 @@ struct Pane {
     /// zanagsu: an agent that runs Claude Code through its bridge (Alt+A),
     /// kept here like `running` so the rail never reads the session to draw.
     direct: bool,
+    /// Its agent's task list, for the ring on its tab.
+    todo: Option<crate::features::session::TodoBrief>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -228,19 +234,21 @@ impl Pane {
     /// Re-read the title and activity; whether any changed.
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);
-        let (running, needs_you, direct) =
-            self.session.as_ref().map_or((false, false, false), |s| {
+        let (running, needs_you, direct, todo) =
+            self.session.as_ref().map_or((false, false, false, None), |s| {
                 let s = s.read(cx);
-                (s.is_running(), s.needs_you(), s.is_claude_direct())
+                (s.is_running(), s.needs_you(), s.is_claude_direct(), s.todo_brief(cx))
             });
         let changed = title != self.title
             || running != self.running
             || needs_you != self.needs_you
-            || direct != self.direct;
+            || direct != self.direct
+            || todo != self.todo;
         self.direct = direct;
         self.title = title;
         self.running = running;
         self.needs_you = needs_you;
+        self.todo = todo;
         changed
     }
 }
@@ -528,6 +536,9 @@ pub struct Workspace {
     /// focused pane's folder rests meanwhile.
     window_hidden: bool,
     sidebar: Option<Entity<FileTreeView>>,
+    /// The focused tab's folder [`Self::sidebar`]'s Changes and Branches
+    /// last followed (see `sync_sidebar_cwd`).
+    sidebar_cwd: Option<PathBuf>,
     sidebar_memory_active: bool,
     sidebar_memory: Option<(Entity<MemoryView>, Subscription)>,
     /// The right sidebar shows the docked Agents panel.
@@ -607,6 +618,11 @@ pub struct Workspace {
     pane_mode_focus: FocusHandle,
     /// The leader guide, pending until a choice, from whatever focus opened it.
     leader: Option<(Option<FocusHandle>, LeaderSelection)>,
+    /// The which-key panel for a sequence GPUI holds pending (`gg`); the
+    /// leader and pane mode draw their own.
+    which_key: Option<which_key::WhichKey>,
+    /// The tab sidebar while it is browsed from the keyboard.
+    tab_list: sidebars::TabList,
     /// Panes and tabs closed, most recent last, to reopen.
     closed: Vec<closed::Closed>,
     /// Folders last opened or closed as workspaces (canonical), most recent
@@ -632,6 +648,10 @@ pub struct Workspace {
     /// zanagsu: the agent the next new agent pane runs instead of the
     /// profile's (Alt+A sets it right before it opens one).
     next_agent: Option<crate::features::app_profile::AltAgent>,
+    /// Tracks the right sidebar's whole container (docked and floating), so
+    /// hiding it can hand focus back to the active pane whatever view inside
+    /// it held the keyboard.
+    right_sidebar_focus: gpui_kit::FocusHandle,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -670,7 +690,10 @@ impl Workspace {
                 }
             })
             .collect();
-        let tab_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tabs"));
+        let tab_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "workspace.tabs.search_placeholder"))
+        });
         let music = cx.new(|cx| Music::new(window, cx));
         let devices = cx.new(DevicePanel::new);
         let mut lifecycle = vec![
@@ -697,6 +720,14 @@ impl Workspace {
             cx.observe_global::<crate::features::app_update::AppUpdate>(|_, cx| cx.notify()),
             // The water reminder paints over the window while it shows.
             cx.observe_global::<crate::features::hydration::Hydration>(|_, cx| cx.notify()),
+            // A language chosen later is read again where the tab bar kept what
+            // it last read (a title, a brief, the tab search's prompt): the
+            // title poll would get to the titles a second later, and the
+            // prompt it never reaches. The window is here for the prompt,
+            // which is only replaced through one.
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_language(window, cx)
+            }),
             // Keep a multi-stage grid filling the window as it resizes. A
             // lone card keeps whatever size the user gave it.
             cx.observe_window_bounds(window, |this, window, cx| {
@@ -736,6 +767,14 @@ impl Workspace {
             }),
         );
         lifecycle.push(leader::watch_leader_keys(cx.weak_entity(), cx));
+        // The which-key panel follows the window's pending key sequence.
+        lifecycle.push(cx.observe_pending_input(window, |this, window, cx| {
+            let hint = which_key::pending_hint(window, cx);
+            if this.which_key != hint {
+                this.which_key = hint;
+                cx.notify();
+            }
+        }));
         let mut this = Self {
             current: saved.current.min(spaces.len().saturating_sub(1)),
             spaces,
@@ -746,6 +785,7 @@ impl Workspace {
             web_covered: false,
             window_hidden: false,
             sidebar: None,
+            sidebar_cwd: None,
             sidebar_memory_active: presentation.dock == LayoutTool::Engram,
             sidebar_memory: None,
             sidebar_agents_active: presentation.dock == LayoutTool::Agents,
@@ -786,6 +826,8 @@ impl Workspace {
             pane_mode: false,
             pane_mode_focus: cx.focus_handle(),
             leader: None,
+            which_key: None,
+            tab_list: sidebars::TabList::new(cx),
             closed: Vec::new(),
             recent_folders: saved.recent_folders,
             music,
@@ -795,6 +837,7 @@ impl Workspace {
             zoom: None,       // zanagsu: Alt+A fills the tab; nothing to fill yet
             next_agent: None, // zanagsu: what Alt+A opens next
             zterm_link: Default::default(), // zanagsu: the profile's zterm session
+            right_sidebar_focus: cx.focus_handle(),
             _surge_end: None,
             _title_poll: cx.spawn(async move |this, cx| {
                 loop {
@@ -839,6 +882,7 @@ impl Workspace {
         if crate::features::setup::first_run() {
             this.open_welcome(None, window, cx);
         } else {
+            let words = crate::features::setup::Words::read(cx);
             cx.spawn_in(window, async move |this, cx| {
                 // Not while the first agent's backend boots: on a cold disk the
                 // checks (`gentle-shell --version` is another Node start) slow
@@ -868,7 +912,10 @@ impl Workspace {
                     }
                     cx.background_executor().timer(POLL).await;
                 }
-                let probe = cx.background_executor().spawn(async { Probe::run() }).await;
+                let probe = cx
+                    .background_executor()
+                    .spawn(async move { Probe::run(&words) })
+                    .await;
                 if !probe.needs_onboarding() {
                     return;
                 }
@@ -954,6 +1001,7 @@ impl Workspace {
             tree.set_visible(visible, cx);
         });
         self.sidebar = Some(view);
+        self.sidebar_cwd = None;
         self.sidebar_memory = None;
         self.sidebar_history = None;
         if self.sidebar_memory_active {
@@ -964,6 +1012,23 @@ impl Workspace {
             self.ensure_sidebar_agents(window, cx);
         }
         cx.notify();
+    }
+
+    /// Point the sidebar's Changes and Branches at the focused tab's folder
+    /// when it moved (another tab, pane or workspace, or a tab's folder
+    /// changed): a tab working in another worktree of the root's repository
+    /// shows that worktree. Runs on render, which every focus change brings;
+    /// git only runs once the folder differs.
+    pub(super) fn sync_sidebar_cwd(&mut self, cx: &mut App) {
+        let Some(sidebar) = self.sidebar.clone() else {
+            return;
+        };
+        let cwd = self.active_cwd(cx);
+        if self.sidebar_cwd.as_ref() == Some(&cwd) {
+            return;
+        }
+        self.sidebar_cwd = Some(cwd.clone());
+        sidebar.update(cx, |tree, cx| tree.follow_cwd(cwd, cx));
     }
 
     /// The shown workspace's root folder; the launch folder (where the

@@ -19,7 +19,7 @@ use gpui_kit::*;
 
 use crate::features::git::{self, RefEntry, RefsSnapshot, StashAction, Worktree};
 use crate::features::workspace::Workspace;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 const POLL: Duration = Duration::from_secs(5);
 const ROW_HEIGHT: f32 = 26.;
@@ -45,15 +45,18 @@ enum Section {
 }
 
 impl Section {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Branches => "Branches",
-            Self::Remotes => "Remotes",
-            Self::Tags => "Tags",
-            Self::Stashes => "Stashes",
-            Self::Worktrees => "Worktrees",
-            Self::Submodules => "Submodules",
-        }
+    fn label(self, cx: &App) -> String {
+        language::text(
+            cx,
+            match self {
+                Self::Branches => "files.refs.section.branches",
+                Self::Remotes => "files.refs.section.remotes",
+                Self::Tags => "files.refs.section.tags",
+                Self::Stashes => "files.refs.section.stashes",
+                Self::Worktrees => "files.refs.section.worktrees",
+                Self::Submodules => "files.refs.section.submodules",
+            },
+        )
     }
 }
 
@@ -91,6 +94,10 @@ pub struct RefsView {
     root: PathBuf,
     /// `None` until the first read, `Some(None)` outside a git work tree.
     repo: Option<Option<Repo>>,
+    /// The work tree shown once the sidebar picked it from the focused tab
+    /// ([`Self::show_worktree`]); until then the root's, found by the first
+    /// read.
+    worktree: Option<PathBuf>,
     filter: Entity<InputState>,
     collapsed: HashSet<Section>,
     /// The list's rows, rebuilt when the refs, filter or collapsed sections change.
@@ -112,16 +119,27 @@ impl EventEmitter<RefsEvent> for RefsView {}
 
 impl RefsView {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter refs"));
-        let subscriptions = vec![cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                this.relayout(cx);
-                cx.notify();
-            }
-        })];
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "files.refs.filter_placeholder"))
+        });
+        let subscriptions = vec![
+            cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    this.relayout(cx);
+                    cx.notify();
+                }
+            }),
+            // A language chosen later: the filter keeps the prompt it was made
+            // with until it is given the new one.
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholder(window, cx)
+            }),
+        ];
         let mut this = Self {
             root,
             repo: None,
+            worktree: None,
             filter,
             collapsed: HashSet::new(),
             lines: Rc::new(Vec::new()),
@@ -154,6 +172,16 @@ impl RefsView {
         this
     }
 
+    /// A language chosen later: the filter keeps the prompt it was made with
+    /// until it is given the new one.
+    fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = language::text(cx, "files.refs.filter_placeholder");
+        self.filter.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        cx.notify();
+    }
+
     /// Pause polling while hidden; showing the tab re-reads the refs.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         let shown = visible && !self.visible;
@@ -167,6 +195,19 @@ impl RefsView {
         self.repo.as_ref()?.as_ref()
     }
 
+    /// Show the work tree at `toplevel`: the root's, or another worktree of
+    /// its repository the focused tab works in.
+    pub fn show_worktree(&mut self, toplevel: PathBuf, cx: &mut Context<Self>) {
+        if self.worktree.as_ref() == Some(&toplevel) {
+            return;
+        }
+        let moved = self.snapshot().is_none_or(|repo| repo.toplevel != toplevel);
+        self.worktree = Some(toplevel);
+        if moved && self.visible {
+            self.refresh(cx);
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let job = self.refs_job();
         cx.spawn(async move |this, cx| {
@@ -178,7 +219,10 @@ impl RefsView {
 
     fn refs_job(&self) -> impl Future<Output = Option<Repo>> + Send + 'static + use<> {
         let root = self.root.clone();
-        let known = self.snapshot().map(|repo| repo.toplevel.clone());
+        let known = self
+            .worktree
+            .clone()
+            .or_else(|| self.snapshot().map(|repo| repo.toplevel.clone()));
         async move {
             let toplevel = known.or_else(|| git::toplevel(&root))?;
             let refs = git::refs_snapshot(&toplevel)?;
@@ -195,9 +239,16 @@ impl RefsView {
         }
     }
 
-    /// Adopt a snapshot; whether it differed from the one shown.
+    /// Adopt a snapshot; whether it differed from the one shown. A read of
+    /// a work tree no longer shown ([`Self::show_worktree`]) is dropped.
     fn apply(&mut self, repo: Option<Repo>, cx: &mut Context<Self>) -> bool {
-        if self.repo.as_ref() == Some(&repo) {
+        if self.repo.as_ref() == Some(&repo)
+            || repo.as_ref().is_some_and(|repo| {
+                self.worktree
+                    .as_ref()
+                    .is_some_and(|shown| *shown != repo.toplevel)
+            })
+        {
             return false;
         }
         let first = self.repo.is_none();
@@ -370,14 +421,19 @@ impl RefsView {
             cx.emit(RefsEvent::OpenAgent(tree.path.clone()));
             return;
         }
-        let next = if tree.locked.is_some() {
-            "Bring the folder back, or unlock and forget the worktree from its menu."
-        } else {
-            "Bring the folder back, or forget the worktree from its menu."
-        };
+        let next = language::text(
+            cx,
+            if tree.locked.is_some() {
+                "files.refs.missing_next_locked"
+            } else {
+                "files.refs.missing_next"
+            },
+        );
         self.error = Some(format!(
-            "No agent tab: the worktree's folder {} is missing. {next}",
-            tree.path.display()
+            "{} {} {} {next}",
+            language::text(cx, "files.refs.no_agent_tab_prefix"),
+            tree.path.display(),
+            language::text(cx, "files.refs.is_missing"),
         ));
         cx.notify();
     }
@@ -411,11 +467,7 @@ impl RefsView {
                 this.busy = false;
                 cx.notify();
                 let note = contents.map_or_else(
-                    || {
-                        "Its ignored files, such as .env, go with it. git refuses while it \
-                         has modified or untracked files."
-                            .to_string()
-                    },
+                    || language::text(cx, "files.refs.remove_note"),
                     |contents| contents.removal_note(),
                 );
                 let workspace = this.workspace.clone();
@@ -431,20 +483,36 @@ impl RefsView {
                     .join(", ");
                 let tabs_note = match tabs.len() {
                     0 => String::new(),
-                    1 => format!(" The tab working in it, {names}, closes first."),
-                    n => format!(" The {n} tabs working in it close first: {names}."),
+                    1 => format!(
+                        " {} {names}{}",
+                        language::text(cx, "files.refs.remove_tabs_one_prefix"),
+                        language::text(cx, "files.refs.remove_tabs_one_suffix")
+                    ),
+                    n => format!(
+                        " {} {n} {} {names}.",
+                        language::text(cx, "files.refs.remove_tabs_other_prefix"),
+                        language::text(cx, "files.refs.remove_tabs_other_suffix")
+                    ),
                 };
                 let description = format!(
-                    "Its folder {} is deleted; the branch stays. {note}{tabs_note}",
-                    path.display()
+                    "{} {} {} {note}{tabs_note}",
+                    language::text(cx, "files.refs.remove_why_prefix"),
+                    path.display(),
+                    language::text(cx, "files.refs.remove_why_middle")
                 );
                 let this = cx.entity().downgrade();
+                let title = format!(
+                    "{} \u{201c}{title}\u{201d} {}",
+                    language::text(cx, "files.refs.remove_title_prefix"),
+                    language::text(cx, "files.refs.remove_title_suffix")
+                );
+                let ok = language::text(cx, "files.refs.remove_ok");
                 window.open_alert_dialog(cx, move |alert, _, _| {
                     let (this, path, workspace) = (this.clone(), path.clone(), workspace.clone());
                     alert
-                        .title(format!("Remove the \u{201c}{title}\u{201d} worktree?"))
+                        .title(title.clone())
                         .description(description.clone())
-                        .ok_text("Remove")
+                        .ok_text(ok.clone())
                         .ok_variant(ButtonVariant::Danger)
                         .show_cancel(true)
                         .on_ok(move |_, window, cx| {
@@ -493,17 +561,19 @@ impl RefsView {
             );
             return;
         }
-        let title = format!("Switch to \u{201c}{branch}\u{201d}?");
+        let title = format!(
+            "{} \u{201c}{branch}\u{201d}?",
+            language::text(cx, "files.refs.switch_title")
+        );
+        let why = language::text(cx, "files.refs.switch_why");
+        let ok = language::text(cx, "files.refs.switch_ok");
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, branch) = (this.clone(), branch.clone());
             alert
                 .title(title.clone())
-                .description(
-                    "You have uncommitted changes. They come along to the other branch; \
-                     git refuses the switch if they conflict.",
-                )
-                .ok_text("Switch")
+                .description(why.clone())
+                .ok_text(ok.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let branch = branch.clone();
@@ -525,15 +595,16 @@ impl RefsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let title = language::text(cx, "files.refs.drop_title");
+        let why = language::text(cx, "files.refs.drop_why");
+        let ok = language::text(cx, "files.refs.drop_ok");
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, name) = (this.clone(), name.clone());
             alert
-                .title(format!("Drop {name}?"))
-                .description(format!(
-                    "\u{201c}{message}\u{201d} is deleted. This can't be undone."
-                ))
-                .ok_text("Drop")
+                .title(format!("{title} {name}?"))
+                .description(format!("\u{201c}{message}\u{201d} {why}"))
+                .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
@@ -555,6 +626,7 @@ impl RefsView {
         collapsed: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let label = section.label(cx);
         h_flex()
             .id(SharedString::from(format!("refs-section-{section:?}")))
             .h(rems(ROW_HEIGHT / 16.))
@@ -579,7 +651,7 @@ impl RefsView {
                     .text_size(rems(12.5 / 16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui::muted())
-                    .child(section.label()),
+                    .child(label),
             )
             .child(
                 div()
@@ -644,9 +716,18 @@ impl RefsView {
                 Section::Submodules => {
                     let s = refs.submodules.get(ix)?;
                     let state = match s.state {
-                        '-' => Some(ui::chip("not initialized", ui::muted())),
-                        '+' => Some(ui::chip("moved", ui::warning())),
-                        'U' => Some(ui::chip("conflict", ui::danger())),
+                        '-' => Some(ui::chip(
+                            language::text(cx, "files.refs.submodule.not_initialized"),
+                            ui::muted(),
+                        )),
+                        '+' => Some(ui::chip(
+                            language::text(cx, "files.refs.submodule.moved"),
+                            ui::warning(),
+                        )),
+                        'U' => Some(ui::chip(
+                            language::text(cx, "files.refs.submodule.conflict"),
+                            ui::danger(),
+                        )),
                         _ => None,
                     };
                     row(
@@ -675,10 +756,10 @@ impl RefsView {
             ui::fg(),
             None,
         )
-        .context_menu(move |menu, _, _| {
+        .context_menu(move |menu, _, cx| {
             let (weak, name) = (weak.clone(), name.clone());
             menu.item(
-                PopupMenuItem::new("Check out as local branch")
+                PopupMenuItem::new(language::text(cx, "files.refs.checkout_remote"))
                     .icon(Icon::new(IconName::GitBranch))
                     .on_click(move |_, _, cx| {
                         let name = name.clone();
@@ -710,8 +791,8 @@ impl RefsView {
                     .into_any_element(),
             ),
         )
-        .context_menu(move |menu, _, _| {
-            let action = |label: &'static str, icon: IconName, action: StashAction| {
+        .context_menu(move |menu, _, cx| {
+            let action = |label: String, icon: IconName, action: StashAction| {
                 let (weak, name) = (weak.clone(), name.clone());
                 PopupMenuItem::new(label)
                     .icon(Icon::new(icon))
@@ -730,14 +811,22 @@ impl RefsView {
                         weak.update(cx, |this, cx| this.confirm_drop(name, message, window, cx));
                 }
             };
-            menu.item(action("Apply", IconName::Check, StashAction::Apply))
-                .item(action("Pop", IconName::ArrowUp, StashAction::Pop))
-                .separator()
-                .item(
-                    PopupMenuItem::new("Drop…")
-                        .icon(Icon::new(IconName::Trash))
-                        .on_click(drop),
-                )
+            menu.item(action(
+                language::text(cx, "files.refs.stash_apply"),
+                IconName::Check,
+                StashAction::Apply,
+            ))
+            .item(action(
+                language::text(cx, "files.refs.stash_pop"),
+                IconName::ArrowUp,
+                StashAction::Pop,
+            ))
+            .separator()
+            .item(
+                PopupMenuItem::new(language::text(cx, "files.refs.stash_drop"))
+                    .icon(Icon::new(IconName::Trash))
+                    .on_click(drop),
+            )
         })
         .into_any_element()
     }
@@ -750,28 +839,48 @@ impl RefsView {
         let title = match (&w.branch, &w.head) {
             (Some(branch), _) => branch.clone(),
             // The commit first: it survives the title's truncation.
-            (None, Some(head)) => format!("{} (detached)", &head[..head.len().min(7)]),
-            (None, None) => "bare".to_string(),
+            (None, Some(head)) => format!(
+                "{} {}",
+                &head[..head.len().min(7)],
+                language::text(cx, "files.refs.detached")
+            ),
+            (None, None) => language::text(cx, "files.refs.bare"),
         };
         let mut chips: Vec<AnyElement> = Vec::new();
         if w.main {
-            chips.push(ui::chip("main worktree", ui::muted()).into_any_element());
+            chips.push(
+                ui::chip(language::text(cx, "files.refs.main_worktree"), ui::muted())
+                    .into_any_element(),
+            );
         }
         if w.missing {
-            chips.push(ui::chip("missing", ui::warning()).into_any_element());
+            chips.push(
+                ui::chip(language::text(cx, "files.refs.chip.missing"), ui::warning())
+                    .into_any_element(),
+            );
         } else if w.prunable {
-            chips.push(ui::chip("prunable", ui::warning()).into_any_element());
+            chips.push(
+                ui::chip(
+                    language::text(cx, "files.refs.chip.prunable"),
+                    ui::warning(),
+                )
+                .into_any_element(),
+            );
         }
         if w.locked.is_some() {
-            chips.push(ui::chip("locked", ui::muted()).into_any_element());
+            chips.push(
+                ui::chip(language::text(cx, "files.refs.chip.locked"), ui::muted())
+                    .into_any_element(),
+            );
         }
         let mut tip = w.path.display().to_string();
         if w.missing {
-            tip.push_str("\nThe folder is missing.");
+            tip.push('\n');
+            tip.push_str(&language::text(cx, "files.refs.missing_folder"));
         }
         if let Some(reason) = &w.locked {
             tip.push('\n');
-            tip.push_str(&lock_label(reason));
+            tip.push_str(&lock_label(reason, cx));
         }
         let tree = w.clone();
         let weak = cx.entity().downgrade();
@@ -789,7 +898,7 @@ impl RefsView {
             let tree = tree.clone();
             move |this, _, _, cx| this.open_worktree(&tree, cx)
         }))
-        .context_menu(move |menu, _, _| {
+        .context_menu(move |menu, _, cx| {
             let open = {
                 let (weak, tree) = (weak.clone(), tree.clone());
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -815,9 +924,9 @@ impl RefsView {
             let locked = tree.locked.is_some();
             let menu = match &tree.locked {
                 Some(reason) => menu
-                    .label(lock_label(reason))
+                    .label(lock_label(reason, cx))
                     .item(
-                        PopupMenuItem::new("Unlock")
+                        PopupMenuItem::new(language::text(cx, "files.refs.unlock"))
                             .icon(Icon::new(IconName::LockOpen))
                             .on_click(path_op(git::unlock_worktree)),
                     )
@@ -827,14 +936,14 @@ impl RefsView {
             // A folder that is gone: git forgets just this worktree.
             if tree.missing {
                 return menu.item(
-                    PopupMenuItem::new("Forget worktree")
+                    PopupMenuItem::new(language::text(cx, "files.refs.forget"))
                         .icon(Icon::new(IconName::Trash))
                         .disabled(locked)
                         .on_click(path_op(git::remove_worktree)),
                 );
             }
             let menu = menu.item(
-                PopupMenuItem::new("Open in agent tab")
+                PopupMenuItem::new(language::text(cx, "files.refs.open_agent"))
                     .icon(Icon::new(IconName::Bot))
                     .on_click(open),
             );
@@ -842,7 +951,7 @@ impl RefsView {
                 return menu;
             }
             menu.separator().item(
-                PopupMenuItem::new("Remove worktree…")
+                PopupMenuItem::new(language::text(cx, "files.refs.remove_menu"))
                     .icon(Icon::new(IconName::Trash))
                     .disabled(locked)
                     .on_click(remove),
@@ -857,7 +966,13 @@ impl RefsView {
     fn render_new_worktree(&self, cx: &mut Context<Self>) -> AnyElement {
         let name = self.filter.read(cx).value().trim().to_string();
         let branch = name.clone();
-        let tip = format!("New worktree on branch \u{201c}{name}\u{201d}, from HEAD");
+        let tip = format!(
+            "{} \u{201c}{name}\u{201d}{}",
+            language::text(cx, "files.refs.new_worktree_tip_prefix"),
+            language::text(cx, "files.refs.new_worktree_tip_suffix")
+        );
+        let new_worktree = language::text(cx, "files.refs.new_worktree");
+        let from_head = language::text(cx, "files.refs.from_head");
         h_flex()
             .id("refs-new-worktree")
             .w_full()
@@ -870,7 +985,7 @@ impl RefsView {
             .text_size(rems(13. / 16.))
             .text_color(ui::fg())
             .child(Icon::new(IconName::Plus).xsmall().text_color(ui::accent()))
-            .child(div().flex_none().child("New worktree"))
+            .child(div().flex_none().child(new_worktree))
             .child(
                 div()
                     .min_w_0()
@@ -884,7 +999,7 @@ impl RefsView {
                     .truncate()
                     .text_size(rems(11.5 / 16.))
                     .text_color(ui::faint())
-                    .child("from HEAD"),
+                    .child(from_head),
             )
             .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
             .cursor_pointer()
@@ -896,15 +1011,21 @@ impl RefsView {
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.repo {
-            None => return note("Reading refs…").into_any_element(),
-            Some(None) => return note("Not a git repository").into_any_element(),
+            None => return note(language::text(cx, "files.refs.reading")).into_any_element(),
+            Some(None) => {
+                return note(language::text(cx, "files.not_a_git_repo")).into_any_element();
+            }
             Some(Some(_)) => {}
         }
         // Unfiltered, Stashes always has a header: only a filter empties the list.
         if self.lines.is_empty() {
             let value = self.filter.read(cx).value();
-            return note(format!("No refs match \u{201c}{}\u{201d}", value.trim()))
-                .into_any_element();
+            return note(format!(
+                "{} \u{201c}{}\u{201d}",
+                language::text(cx, "files.refs.no_match_prefix"),
+                value.trim()
+            ))
+            .into_any_element();
         }
         div()
             .relative()
@@ -935,7 +1056,7 @@ impl RefsView {
     /// instead, and a click opens an agent tab there.
     fn render_branch(&self, branch: &RefEntry, cx: &mut Context<Self>) -> AnyElement {
         let trailing = if branch.gone {
-            Some(ui::chip("gone", ui::warning()).into_any_element())
+            Some(ui::chip(language::text(cx, "files.refs.gone"), ui::warning()).into_any_element())
         } else if branch.ahead > 0 || branch.behind > 0 {
             Some(ahead_behind(branch.ahead, branch.behind).into_any_element())
         } else if branch.current {
@@ -976,7 +1097,7 @@ impl RefsView {
         .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
         .when(!current, |d| d.cursor_pointer())
         .on_click(cx.listener(move |this, _, window, cx| this.checkout(name.clone(), window, cx)))
-        .context_menu(move |menu, _, _| {
+        .context_menu(move |menu, _, cx| {
             let checkout = {
                 let (weak, name) = (weak.clone(), menu_name.clone());
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -992,13 +1113,13 @@ impl RefsView {
                 }
             };
             menu.item(
-                PopupMenuItem::new("Check out")
+                PopupMenuItem::new(language::text(cx, "files.refs.check_out"))
                     .icon(Icon::new(IconName::GitBranch))
                     .disabled(current)
                     .on_click(checkout),
             )
             .item(
-                PopupMenuItem::new("New worktree")
+                PopupMenuItem::new(language::text(cx, "files.refs.new_worktree"))
                     .icon(Icon::new(IconName::FolderPlus))
                     .disabled(current)
                     .on_click(worktree),
@@ -1016,18 +1137,25 @@ impl RefsView {
     ) -> AnyElement {
         let mut chips: Vec<AnyElement> = Vec::new();
         if tree.missing {
-            chips.push(ui::chip("missing", ui::warning()).into_any_element());
+            chips.push(
+                ui::chip(language::text(cx, "files.refs.chip.missing"), ui::warning())
+                    .into_any_element(),
+            );
         }
         chips.extend(trailing);
         let tip = if tree.missing {
             format!(
-                "Checked out in the worktree at {}, whose folder is missing.",
-                tree.path.display()
+                "{} {}, {}",
+                language::text(cx, "files.refs.in_worktree_prefix"),
+                tree.path.display(),
+                language::text(cx, "files.refs.in_worktree_missing")
             )
         } else {
             format!(
-                "Checked out in the worktree at {}: click to open an agent tab there.",
-                tree.path.display()
+                "{} {}: {}",
+                language::text(cx, "files.refs.in_worktree_prefix"),
+                tree.path.display(),
+                language::text(cx, "files.refs.in_worktree_open")
             )
         };
         let tree = tree.clone();
@@ -1046,17 +1174,17 @@ impl RefsView {
             let tree = tree.clone();
             move |this, _, _, cx| this.open_worktree(&tree, cx)
         }))
-        .context_menu(move |menu, _, _| {
+        .context_menu(move |menu, _, cx| {
             let (weak, tree) = (weak.clone(), tree.clone());
             menu.item(
-                PopupMenuItem::new("Open its worktree in agent tab")
+                PopupMenuItem::new(language::text(cx, "files.refs.open_worktree_agent"))
                     .icon(Icon::new(IconName::Bot))
                     .on_click(move |_, _, cx| {
                         let _ = weak.update(cx, |this, cx| this.open_worktree(&tree, cx));
                     }),
             )
             .item(
-                PopupMenuItem::new("New worktree")
+                PopupMenuItem::new(language::text(cx, "files.refs.new_worktree"))
                     .icon(Icon::new(IconName::FolderPlus))
                     .disabled(true),
             )
@@ -1070,22 +1198,26 @@ impl RefsView {
         let toplevel = repo.toplevel.clone();
         let title = match (&head.branch, &head.sha) {
             (Some(branch), _) => branch.clone(),
-            (None, Some(sha)) => format!("Detached at {sha}"),
-            (None, None) => "No commits yet".to_string(),
+            (None, Some(sha)) => format!("{} {sha}", language::text(cx, "files.refs.detached_at")),
+            (None, None) => language::text(cx, "files.refs.no_commits"),
         };
         let upstream = head
             .upstream
             .clone()
-            .unwrap_or_else(|| "No upstream".into());
+            .unwrap_or_else(|| language::text(cx, "files.refs.no_upstream"));
         let commits = format!(
             "{} {}",
             head.commits,
-            if head.commits == 1 {
-                "commit"
-            } else {
-                "commits"
-            }
+            language::text(
+                cx,
+                if head.commits == 1 {
+                    "files.refs.commit_one"
+                } else {
+                    "files.refs.commit_other"
+                }
+            )
         );
+        let open_history = language::text(cx, "files.refs.open_history");
         Some(
             v_flex()
                 .flex_none()
@@ -1116,7 +1248,7 @@ impl RefsView {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::GitGraph))
-                                .tooltip("Open in the Git pane")
+                                .tooltip(open_history)
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(RefsEvent::OpenHistory(toplevel.clone()))
                                 })),
@@ -1250,11 +1382,12 @@ fn path_row(
 }
 
 /// A locked worktree's reason, as its menu and tooltip say it.
-fn lock_label(reason: &str) -> String {
+fn lock_label(reason: &str, cx: &App) -> String {
+    let locked = language::text(cx, "files.refs.locked");
     if reason.is_empty() {
-        "Locked".to_string()
+        locked
     } else {
-        format!("Locked: {reason}")
+        format!("{locked}: {reason}")
     }
 }
 

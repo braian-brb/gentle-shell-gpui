@@ -16,6 +16,7 @@ use pi_rpc::desktop_rpc::{
 
 use super::SettingsView;
 use crate::features::profiles::{ConfigFailure, ConfigOutcome, ConfigSupport, ConfigTicket};
+use crate::shared::language;
 
 /// The stores this screen reads and writes.
 pub(super) const SETTINGS_STORES: [ConfigStore; 3] = [
@@ -83,6 +84,8 @@ enum Landed {
     ReadFailed,
     /// A write was refused or lost.
     WriteFailed(String),
+    /// A write got an answer that says nothing about it.
+    WriteAnsweredSomethingElse,
 }
 
 /// The store a settings write names goes to Gentle Shell only when its
@@ -114,7 +117,7 @@ fn land(shell: &mut ShellConfig, ticket: ConfigTicket, outcome: ConfigOutcome) -
             }),
         ) => Landed::Conflict(store),
         (Asked::Write(_), ConfigOutcome::Failed(failure)) => Landed::WriteFailed(failure.message()),
-        (Asked::Write(_), _) => Landed::WriteFailed("Gentle Shell answered something else.".into()),
+        (Asked::Write(_), _) => Landed::WriteAnsweredSomethingElse,
         (Asked::Read(_), _) => Landed::ReadFailed,
     }
 }
@@ -250,10 +253,8 @@ impl SettingsView {
                 Landed::Adopted => {
                     adopted = true;
                     if persona_write {
-                        self.shell_config.persona_note = Some(
-                            "Saved. Reload or start a new session for the persona to take effect."
-                                .into(),
-                        );
+                        self.shell_config.persona_note =
+                            Some(language::text(cx, "settings.agents.persona.saved"));
                     } else {
                         self.notifications.note = None;
                     }
@@ -261,11 +262,12 @@ impl SettingsView {
                 Landed::Files(_) => {
                     adopted = true;
                     if persona_write {
-                        self.shell_config.persona_note = Some("This backend does not support saving persona here; use its command instead.".into());
+                        self.shell_config.persona_note =
+                            Some(language::text(cx, "settings.agents.persona.unsupported"));
                     }
                 }
                 Landed::Conflict(store) => {
-                    let message = "Not saved: configuration changed in Gentle Shell meanwhile. Showing the latest; choose again.".to_string();
+                    let message = language::text(cx, "settings.agents.persona.conflict");
                     if persona_write {
                         self.shell_config.persona_note = Some(message);
                     } else {
@@ -274,10 +276,23 @@ impl SettingsView {
                     reread.push(store);
                 }
                 Landed::WriteFailed(message) => {
+                    let message = format!("{} {message}", language::text(cx, "settings.not_saved"));
                     if persona_write {
-                        self.shell_config.persona_note = Some(format!("Not saved: {message}"));
+                        self.shell_config.persona_note = Some(message);
                     } else {
-                        self.notifications.note = Some(format!("Not saved: {message}"));
+                        self.notifications.note = Some(message);
+                    }
+                }
+                Landed::WriteAnsweredSomethingElse => {
+                    let message = format!(
+                        "{} {}",
+                        language::text(cx, "settings.not_saved"),
+                        language::text(cx, "settings.agents.persona.answered_else")
+                    );
+                    if persona_write {
+                        self.shell_config.persona_note = Some(message);
+                    } else {
+                        self.notifications.note = Some(message);
                     }
                 }
             }
@@ -317,7 +332,7 @@ impl SettingsView {
             .map(str::to_string)
         else {
             self.shell_config.persona_note =
-                Some("Gentle Shell offered no way to save this.".into());
+                Some(language::text(cx, "settings.agents.persona.no_write"));
             cx.notify();
             return;
         };
@@ -331,7 +346,11 @@ impl SettingsView {
                 self.shell_config.persona_note = None;
             }
             Err(error) => {
-                self.shell_config.persona_note = Some(format!("Not saved: {}", error.message()))
+                self.shell_config.persona_note = Some(format!(
+                    "{} {}",
+                    language::text(cx, "settings.not_saved"),
+                    error.message()
+                ))
             }
         }
         cx.notify();
@@ -357,9 +376,12 @@ impl SettingsView {
         let store = ConfigStore::Notifications;
         let (Some(session), Some(state)) = (self.session.clone(), self.shell_config.state(store))
         else {
-            self.notifications.note = crate::features::alerts::apply(change)
-                .err()
-                .map(|e| format!("Could not write notifications.json: {e}"));
+            self.notifications.note = crate::features::alerts::apply(change).err().map(|e| {
+                format!(
+                    "{} {e}",
+                    language::text(cx, "settings.notifications.write_failed")
+                )
+            });
             cx.notify();
             return;
         };
@@ -367,7 +389,7 @@ impl SettingsView {
             return;
         }
         let Some(revision) = state.write_revision(ConfigWriteTarget::Global) else {
-            self.notifications.note = Some("Gentle Shell offered no way to save this.".into());
+            self.notifications.note = Some(language::text(cx, "settings.agents.persona.no_write"));
             cx.notify();
             return;
         };
@@ -389,7 +411,12 @@ impl SettingsView {
                     .insert(ticket, Asked::Write(store));
                 self.notifications.note = None;
             }
-            Err(message) => self.notifications.note = Some(format!("Not saved: {message}")),
+            Err(message) => {
+                self.notifications.note = Some(format!(
+                    "{} {message}",
+                    language::text(cx, "settings.not_saved")
+                ))
+            }
         }
         cx.notify();
     }

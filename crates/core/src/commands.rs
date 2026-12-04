@@ -3,6 +3,8 @@
 //! "requires TUI mode". The app routes the ones it has a native screen for and
 //! marks unavailable user commands SOON in both menus.
 
+use crate::skill_source::SkillSource;
+
 /// A native screen a slash command opens instead of reaching the backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -108,23 +110,34 @@ pub fn hidden(name: &str) -> bool {
     )
 }
 
-/// Known commands without a Desktop implementation, also on older peers.
+/// Known commands without a Desktop implementation, also on older peers, and
+/// the key their description is drawn from (`crates/core/locales`): both menus
+/// show the row as SOON and word it in the interface language, like the
+/// built-ins the app runs.
 const SOON: &[(&str, &str)] = &[
-    ("tree", "Navigate session tree (switch branches)"),
-    ("scoped-models", "Enable or disable models for cycling"),
-    ("import", "Import a JSONL session"),
-    ("share", "Share a session"),
-    ("trust", "Save project trust decision"),
-    ("gentle:voice", "Local voice dictation"),
-    ("gentle:images", "List cached draft image paths"),
+    ("tree", "session.soon.tree"),
+    ("scoped-models", "session.soon.scoped_models"),
+    ("import", "session.soon.import"),
+    ("share", "session.soon.share"),
+    ("trust", "session.soon.trust"),
+    ("gentle:voice", "session.soon.voice"),
+    ("gentle:images", "session.soon.images"),
     (
         "gentle:review-session-permission",
-        "Manage terminal review session permission",
+        "session.soon.review_session_permission",
     ),
 ];
 
 pub fn soon(name: &str) -> bool {
     SOON.iter().any(|(pending, _)| *pending == name)
+}
+
+/// The key `name`'s description is drawn from, when it is one of the known
+/// commands still without a Desktop implementation.
+pub fn soon_key(name: &str) -> Option<&'static str> {
+    SOON.iter()
+        .find(|(pending, _)| *pending == name)
+        .map(|(_, key)| *key)
 }
 
 /// Some older or incomplete declarations omit working handlers. Keep the
@@ -145,11 +158,15 @@ pub fn extension_pending(name: &str, rpc: Option<bool>) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlashCommand {
     pub name: String,
+    /// The sentence the row is drawn with, or the key of its text when the app
+    /// owns it (both menus read it through `builtins::description_key`).
     pub description: String,
     /// Raw terminal flag for Pi built-ins.
     pub terminal: bool,
     /// The backend or native catalog identifies this command as unavailable.
     pub pending: bool,
+    /// Where a skill comes from (`skill:` rows); `None` for anything else.
+    pub source: Option<SkillSource>,
 }
 
 impl SlashCommand {
@@ -180,6 +197,7 @@ pub fn menu(
             description: (*description).into(),
             terminal: false,
             pending: false,
+            source: None,
         });
     }
     for command in pi {
@@ -191,12 +209,13 @@ pub fn menu(
         }
         push(command);
     }
-    for (name, description) in SOON {
+    for (name, key) in SOON {
         push(SlashCommand {
             name: (*name).into(),
-            description: (*description).into(),
+            description: (*key).into(),
             terminal: true,
             pending: true,
+            source: None,
         });
     }
     for (name, description) in backend {
@@ -209,6 +228,7 @@ pub fn menu(
                 description: description.clone(),
                 terminal: false,
                 pending: false,
+                source: None,
             });
         if !description.is_empty() {
             command.description = description.clone();
@@ -252,6 +272,7 @@ mod tests {
             description: format!("{name} (Pi)"),
             terminal,
             pending: false,
+            source: None,
         }
     }
 
@@ -314,6 +335,24 @@ mod tests {
         }
     }
 
+    /// A pending command's sentence is the app's own text, so every key names
+    /// one in every language instead of being drawn as a key.
+    #[test]
+    fn every_pending_command_is_worded_in_every_language() {
+        let catalog = crate::locale::Catalog::builtin();
+        for language in crate::locale::LANGUAGES {
+            for (name, key) in SOON {
+                assert_eq!(soon_key(name), Some(*key));
+                assert_ne!(
+                    catalog.text(language.code(), key),
+                    *key,
+                    "{name} is described in {}",
+                    language.code()
+                );
+            }
+        }
+    }
+
     #[test]
     fn rpc_capabilities_and_native_routes_determine_availability() {
         let extensions = [
@@ -335,6 +374,7 @@ mod tests {
             description: String::new(),
             terminal: false,
             pending: extension_pending(name, rpc),
+            source: None,
         });
         let backend = vec![("future:terminal".into(), "Registered".into())];
         let rows = menu(&[], &[pi("future-builtin", false)], &extensions, &backend);

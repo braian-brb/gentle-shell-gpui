@@ -7,7 +7,7 @@
 
 use gentle_core::genui::chart::Chart;
 use gentle_core::genui::checklist::Checklist;
-use gentle_core::genui::edits::{Editable as _, plural};
+use gentle_core::genui::edits::{Editable as _, Words, counted};
 use gentle_core::genui::form::Form;
 use gentle_core::genui::kanban::{self, Board, card_count};
 use gentle_core::genui::live::Live;
@@ -36,7 +36,7 @@ use super::sequence::SequenceState;
 use super::states::MachineState;
 use super::table::TableState;
 use super::timeline::TimelineState;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// Header and footer heights (px at 100 %), for the card's height.
 pub(super) const CHROME: f32 = 38. + 38.;
@@ -44,18 +44,46 @@ pub(super) const CHROME: f32 = 38. + 38.;
 /// scrolls inside, or opens expanded.
 pub(super) const MAX_HEIGHT: f32 = 480.;
 
-/// Wire kind, default title, header icon.
-const KINDS: [(&str, &str, IconName); 10] = [
-    ("table", "Table", IconName::Table),
-    ("form", "Form", IconName::ClipboardList),
-    ("checklist", "Checklist", IconName::ListChecks),
-    ("kanban", "Board", IconName::SquareKanban),
-    ("chart", "Chart", IconName::ChartColumn),
-    ("review", "Review", IconName::GitCompare),
-    ("sequence", "Sequence", IconName::ArrowLeftRight),
-    ("erd", "Data model", IconName::Database),
-    ("state", "State machine", IconName::CircleDot),
-    ("timeline", "Timeline", IconName::ChartGantt),
+/// The words a table's header counts are drawn with.
+const ROWS: Words = Words {
+    one: "genui.table.counts.rows.one",
+    other: "genui.table.counts.rows.other",
+};
+
+const COLUMNS: Words = Words {
+    one: "genui.table.counts.columns.one",
+    other: "genui.table.counts.columns.other",
+};
+
+const SELECTED: Words = Words {
+    one: "genui.table.counts.selected.one",
+    other: "genui.table.counts.selected.other",
+};
+
+/// Wire kind, header icon, and the key the title is drawn from.
+const KINDS: [(&str, IconName, &str); 10] = [
+    ("table", IconName::Table, "genui.panel.title.table"),
+    ("form", IconName::ClipboardList, "genui.panel.title.form"),
+    (
+        "checklist",
+        IconName::ListChecks,
+        "genui.panel.title.checklist",
+    ),
+    ("kanban", IconName::SquareKanban, "genui.panel.title.kanban"),
+    ("chart", IconName::ChartColumn, "genui.panel.title.chart"),
+    ("review", IconName::GitCompare, "genui.panel.title.review"),
+    (
+        "sequence",
+        IconName::ArrowLeftRight,
+        "genui.panel.title.sequence",
+    ),
+    ("erd", IconName::Database, "genui.panel.title.erd"),
+    ("state", IconName::CircleDot, "genui.panel.title.state"),
+    (
+        "timeline",
+        IconName::ChartGantt,
+        "genui.panel.title.timeline",
+    ),
 ];
 
 /// Whether `kind` is drawn by a [`PanelView`].
@@ -64,18 +92,23 @@ pub(super) fn handles(kind: &str) -> bool {
 }
 
 /// The title a surface of `kind` gets when the agent gives none.
-pub(super) fn default_title(kind: &str) -> &'static str {
+pub(super) fn default_title(kind: &str, cx: &App) -> String {
+    language::text(cx, title_key(kind))
+}
+
+/// The key the header draws that title from.
+fn title_key(kind: &str) -> &'static str {
     KINDS
         .iter()
         .find(|(k, ..)| *k == kind)
-        .map_or("Diagram", |(_, title, _)| title)
+        .map_or("genui.panel.title.diagram", |(.., key)| *key)
 }
 
 fn icon(kind: &str) -> IconName {
     KINDS
         .iter()
         .find(|(k, ..)| *k == kind)
-        .map_or(IconName::Workflow, |(.., icon)| *icon)
+        .map_or(IconName::Workflow, |(_, icon, _)| *icon)
 }
 
 /// The kind's state: what the agent sent, the user's edits and the view's
@@ -180,7 +213,7 @@ macro_rules! edits {
 }
 
 impl Body {
-    fn parse(kind: &str, spec: &Value) -> Result<Body, Vec<String>> {
+    fn parse(kind: &str, spec: &Value, cx: &App) -> Result<Body, Vec<String>> {
         Ok(match kind {
             "table" => Body::Table(TableState::new(Table::parse(spec)?)),
             "form" => Body::Form(FormState::new(Form::parse(spec)?)),
@@ -192,7 +225,12 @@ impl Body {
             "erd" => Body::Erd(ErdState::new(erd::Erd::parse(spec)?)),
             "state" => Body::State(MachineState::new(states::Machine::parse(spec)?)),
             "timeline" => Body::Timeline(TimelineState::new(timeline::Timeline::parse(spec)?)),
-            other => return Err(vec![format!("unknown kind \"{other}\"")]),
+            other => {
+                return Err(vec![format!(
+                    "{} \"{other}\"",
+                    language::text(cx, "genui.panel.unknown_kind")
+                )]);
+            }
         })
     }
 
@@ -325,63 +363,67 @@ impl Body {
     }
 
     /// The header's counts.
-    fn stats(&self) -> String {
+    fn stats(&self, cx: &App) -> String {
+        let read = |key: &'static str| language::text(cx, key);
         match self {
             Body::Table(s) => {
                 let t = s.edits.working();
                 let mut text = format!(
                     "{} · {}",
-                    plural(t.rows.len(), "row"),
-                    plural(t.columns.len(), "column")
+                    counted(t.rows.len(), ROWS, &read),
+                    counted(t.columns.len(), COLUMNS, &read)
                 );
                 if !t.selection.is_empty() {
-                    text.push_str(&format!(" · {} selected", t.selection.len()));
+                    text.push_str(&format!(
+                        " · {} {}",
+                        t.selection.len(),
+                        SELECTED.text(t.selection.len(), &read)
+                    ));
                 }
                 text
             }
-            Body::Form(s) => gentle_core::genui::form::field_count(s.edits.working()),
+            Body::Form(s) => gentle_core::genui::form::field_count(s.edits.working(), &read),
             Body::Checklist(s) => {
                 let c = s.edits.working();
-                format!("{} of {} done", c.done(), c.count())
+                format!(
+                    "{} {} {} {}",
+                    c.done(),
+                    language::text(cx, "genui.panel.stats.of"),
+                    c.count(),
+                    language::text(cx, "genui.panel.stats.done")
+                )
             }
-            Body::Kanban(s) => card_count(s.edits.working()),
-            Body::Chart(s) => format!("{} · {} series", s.chart.kind.name(), s.chart.series.len()),
-            Body::Review(s) => s.edits.working().stats(),
-            Body::Sequence(s) => sequence::counts(s.edits.working()),
-            Body::Erd(s) => erd::counts(s.edits.working()),
-            Body::State(s) => states::counts(s.edits.working()),
-            Body::Timeline(s) => timeline::counts(s.edits.working()),
+            Body::Kanban(s) => card_count(s.edits.working(), &read),
+            Body::Chart(s) => format!(
+                "{} · {} {}",
+                s.chart.kind.name(),
+                s.chart.series.len(),
+                language::text(cx, "genui.panel.stats.series")
+            ),
+            Body::Review(s) => s.edits.working().stats(&read),
+            Body::Sequence(s) => sequence::counts(s.edits.working(), &read),
+            Body::Erd(s) => erd::counts(s.edits.working(), &read),
+            Body::State(s) => states::counts(s.edits.working(), &read),
+            Body::Timeline(s) => timeline::counts(s.edits.working(), &read),
         }
     }
 
     /// The footer's hint while nothing is pending.
-    fn hint(&self) -> &'static str {
+    fn hint(&self, cx: &App) -> String {
         match self {
             Body::Table(s) if s.edits.working().editable => {
-                "Click a header to sort · check rows to select · double-click a cell to edit"
+                language::text(cx, "genui.panel.hint.table_edit")
             }
-            Body::Table(_) => "Click a header to sort · filter · select rows to send them",
-            Body::Form(_) => "Fill in and submit; the agent gets every answer at once",
-            Body::Checklist(_) => {
-                "Click to check · double-click to rename · drag ⋮⋮ to reorder · Tab to indent"
-            }
-            Body::Kanban(_) => "Drag cards between columns · click one for its details",
-            Body::Chart(_) => "Hover for values · click one to ask about it",
-            Body::Review(_) => {
-                "j/k to move · a accept · r reject · c comment · Shift-A/R the whole file"
-            }
-            Body::Sequence(_) => {
-                "Drag a lifeline to another to add a message · drag messages and participants to reorder · double-click to rename"
-            }
-            Body::Erd(_) => {
-                "Drag tables to move · drag ● from a column to another to relate them · double-click to rename"
-            }
-            Body::State(_) => {
-                "Drag states to move · drag ● to add a transition · double-click to rename"
-            }
-            Body::Timeline(_) => {
-                "Drag a bar to move it, its ends to resize · drag ● to another task to link · double-click to rename"
-            }
+            Body::Table(_) => language::text(cx, "genui.panel.hint.table_filter"),
+            Body::Form(_) => language::text(cx, "genui.panel.hint.form"),
+            Body::Checklist(_) => language::text(cx, "genui.panel.hint.checklist"),
+            Body::Kanban(_) => language::text(cx, "genui.panel.hint.kanban"),
+            Body::Chart(_) => language::text(cx, "genui.panel.hint.chart"),
+            Body::Review(_) => language::text(cx, "genui.panel.hint.review"),
+            Body::Sequence(_) => language::text(cx, "genui.panel.hint.sequence"),
+            Body::Erd(_) => language::text(cx, "genui.panel.hint.erd"),
+            Body::State(_) => language::text(cx, "genui.panel.hint.state"),
+            Body::Timeline(_) => language::text(cx, "genui.panel.hint.timeline"),
         }
     }
 
@@ -432,7 +474,7 @@ impl EventEmitter<DiagramEvent> for PanelView {}
 
 impl PanelView {
     pub fn new(snapshot: &Snapshot, cx: &mut Context<Self>) -> Self {
-        let (body, error) = match Body::parse(&snapshot.kind, &snapshot.spec) {
+        let (body, error) = match Body::parse(&snapshot.kind, &snapshot.spec, cx) {
             Ok(body) => (Some(body), None),
             Err(errors) => (None, Some(errors.join("\n"))),
         };
@@ -464,7 +506,7 @@ impl PanelView {
             id: id.to_string(),
             version: 0,
             kind: "checklist".into(),
-            title: "Todos".into(),
+            title: language::text(cx, "genui.panel.title.todos"),
             spec: serde_json::json!({"items": [], "live": "todo"}),
             closed: false,
         };
@@ -506,7 +548,7 @@ impl PanelView {
         self.title = snapshot.title.clone();
         let result = match &mut self.body {
             Some(body) => body.rebase(&snapshot.spec),
-            None => Body::parse(&self.kind, &snapshot.spec).map(|body| self.body = Some(body)),
+            None => Body::parse(&self.kind, &snapshot.spec, cx).map(|body| self.body = Some(body)),
         };
         self.error = result.err().map(|errors| errors.join("\n"));
         self.sync_live(cx);
@@ -670,9 +712,8 @@ impl PanelView {
 
     fn note_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.note.is_none() {
-            self.note = Some(cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Add a note for the agent (optional)")
-            }));
+            let placeholder = language::text(cx, "genui.panel.note_placeholder");
+            self.note = Some(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
         }
     }
 
@@ -713,7 +754,7 @@ impl PanelView {
     // ── Chrome ─────────────────────────────────────────────────────────────
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tool = |id: &'static str, icon: IconName, tip: &'static str| {
+        let tool = |id: &'static str, icon: IconName, tip: String| {
             Button::new(id)
                 .ghost()
                 .xsmall()
@@ -724,12 +765,12 @@ impl PanelView {
         let locked = self.locked();
         let editable = !locked && !matches!(self.body, Some(Body::Chart(_)) | None);
         let add = match &self.body {
-            Some(Body::Checklist(_)) if !locked => Some("Add item"),
-            Some(Body::Kanban(_)) => Some("Add card"),
-            Some(Body::Sequence(_)) => Some("Add participant"),
-            Some(Body::Erd(_)) => Some("Add table"),
-            Some(Body::State(_)) => Some("Add state"),
-            Some(Body::Timeline(_)) => Some("Add task"),
+            Some(Body::Checklist(_)) if !locked => Some(language::text(cx, "genui.panel.add_item")),
+            Some(Body::Kanban(_)) => Some(language::text(cx, "genui.panel.add_card")),
+            Some(Body::Sequence(_)) => Some(language::text(cx, "genui.panel.add_participant")),
+            Some(Body::Erd(_)) => Some(language::text(cx, "genui.panel.add_table")),
+            Some(Body::State(_)) => Some(language::text(cx, "genui.panel.add_state")),
+            Some(Body::Timeline(_)) => Some(language::text(cx, "genui.panel.add_task")),
             _ => None,
         };
         // A checklist the agent wrote can become a plan the user runs.
@@ -737,6 +778,25 @@ impl PanelView {
             Some(Body::Checklist(s)) if !locked => Some(s.edits.working().run.is_some()),
             _ => None,
         };
+        let run_plan_tip = language::text(
+            cx,
+            if run_mode == Some(true) {
+                "genui.panel.run_plan_on"
+            } else {
+                "genui.panel.run_plan_off"
+            },
+        );
+        let accept_all_tip = language::text(cx, "genui.panel.accept_all");
+        let reject_all_tip = language::text(cx, "genui.panel.reject_all");
+        let undo_tip = language::text(cx, "genui.panel.undo");
+        let expand_tip = language::text(
+            cx,
+            if self.expanded {
+                "genui.panel.back_to_conversation"
+            } else {
+                "genui.panel.expand"
+            },
+        );
         h_flex()
             .px_3()
             .py_1p5()
@@ -752,7 +812,7 @@ impl PanelView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui::champagne())
                     .child(if self.title.is_empty() {
-                        default_title(&self.kind).to_string()
+                        language::text(cx, title_key(&self.kind))
                     } else {
                         self.title.clone()
                     }),
@@ -766,7 +826,7 @@ impl PanelView {
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(12.))
                     .text_color(ui::muted())
-                    .children(self.body.as_ref().map(Body::stats)),
+                    .children(self.body.as_ref().map(|body| body.stats(cx))),
             )
             .children(self.render_live_chip(cx))
             .child(
@@ -776,17 +836,11 @@ impl PanelView {
                     .when_some(run_mode, |d, on| {
                         d.child(
                             div().debug_selector(|| "genui-run-plan".into()).child(
-                                tool(
-                                    "genui-run-plan",
-                                    IconName::ListChecks,
-                                    if on {
-                                        "Turn off Run plan"
-                                    } else {
-                                        "Run plan: drive the agent through these steps"
-                                    },
-                                )
-                                .when(on, |b| b.text_color(ui::accent()))
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_run_mode(cx))),
+                                tool("genui-run-plan", IconName::ListChecks, run_plan_tip)
+                                    .when(on, |b| b.text_color(ui::accent()))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_run_mode(cx)),
+                                    ),
                             ),
                         )
                     })
@@ -807,7 +861,7 @@ impl PanelView {
                                     tool(
                                         "genui-review-accept-all",
                                         IconName::CheckCheck,
-                                        "Accept all",
+                                        accept_all_tip,
                                     )
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
@@ -817,7 +871,7 @@ impl PanelView {
                                 ),
                         )
                         .child(
-                            tool("genui-review-reject-all", IconName::X, "Reject all").on_click(
+                            tool("genui-review-reject-all", IconName::X, reject_all_tip).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.decide_all(None, Decision::Rejected, cx)
                                 }),
@@ -826,7 +880,7 @@ impl PanelView {
                     })
                     .when(editable, |d| {
                         d.child(
-                            tool("genui-panel-undo", IconName::Undo2, "Undo")
+                            tool("genui-panel-undo", IconName::Undo2, undo_tip)
                                 .disabled(!self.body.as_ref().is_some_and(Body::can_undo))
                                 .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
                         )
@@ -849,11 +903,7 @@ impl PanelView {
                             } else {
                                 IconName::Maximize2
                             },
-                            if self.expanded {
-                                "Back to the conversation"
-                            } else {
-                                "Expand"
-                            },
+                            expand_tip,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.emit(if this.expanded {
@@ -895,12 +945,12 @@ impl PanelView {
         }
     }
 
-    fn render_error(&self) -> Option<AnyElement> {
+    fn render_error(&self, cx: &App) -> Option<AnyElement> {
         let error = self.error.as_ref()?;
         let title = if self.body.is_some() {
-            "The agent's latest version can't be drawn"
+            language::text(cx, "genui.panel.error_stale")
         } else {
-            "This can't be drawn"
+            language::text(cx, "genui.panel.error_undrawable")
         };
         Some(
             div()
@@ -958,8 +1008,24 @@ impl PanelView {
         let pending = self.pending();
         if pending > 0 {
             let (count, send) = match &self.body {
-                Some(Body::Review(s)) => (s.edits.working().progress(), "Send decisions"),
-                _ => (plural(pending, "change"), "Send to agent"),
+                Some(Body::Review(s)) => (
+                    s.edits.working().progress(&|key| language::text(cx, key)),
+                    language::text(cx, "genui.panel.send_decisions"),
+                ),
+                _ => {
+                    let unit = language::text(
+                        cx,
+                        if pending == 1 {
+                            "genui.panel.changes.one"
+                        } else {
+                            "genui.panel.changes.other"
+                        },
+                    );
+                    (
+                        format!("{pending} {unit}"),
+                        language::text(cx, "genui.panel.send"),
+                    )
+                }
             };
             return self
                 .pending_footer(footer, count, send, cx)
@@ -969,11 +1035,11 @@ impl PanelView {
             SendState::Sent => footer
                 .text_color(ui::success())
                 .child(Icon::new(IconName::CircleCheck).xsmall())
-                .child("Sent to the agent")
+                .child(language::text(cx, "genui.panel.sent"))
                 .into_any_element(),
             _ => footer
                 .text_color(ui::faint())
-                .child(div().flex_1().min_w_0().truncate().child(self.hint()))
+                .child(div().flex_1().min_w_0().truncate().child(self.hint(cx)))
                 .into_any_element(),
         }
     }
@@ -984,11 +1050,18 @@ impl PanelView {
         &self,
         footer: Div,
         count: String,
-        send_label: &'static str,
+        send_label: String,
         cx: &mut Context<Self>,
     ) -> Div {
         let sending = matches!(self.send, SendState::Sending { .. });
         let retry = matches!(self.send, SendState::Failed(_));
+        let note_placeholder = language::text(cx, "genui.panel.add_note");
+        let discard = language::text(cx, "genui.panel.discard");
+        let label = if retry {
+            language::text(cx, "genui.panel.retry")
+        } else {
+            send_label
+        };
         footer
             .child(ui::chip(count, ui::accent()))
             .child(match &self.note {
@@ -1006,7 +1079,7 @@ impl PanelView {
                     .cursor_pointer()
                     .text_color(ui::faint())
                     .hover(|d| d.text_color(ui::muted()))
-                    .child("Add a note…")
+                    .child(note_placeholder)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.note_input(window, cx);
                         if let Some(note) = &this.note {
@@ -1036,7 +1109,7 @@ impl PanelView {
                 Button::new("genui-panel-discard")
                     .ghost()
                     .xsmall()
-                    .label("Discard")
+                    .label(discard)
                     .disabled(sending)
                     .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
             )
@@ -1050,7 +1123,7 @@ impl PanelView {
                         } else {
                             IconName::Send
                         }))
-                        .label(if retry { "Retry" } else { send_label })
+                        .label(label)
                         .loading(sending)
                         .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                 ),
@@ -1058,20 +1131,22 @@ impl PanelView {
     }
 
     /// The footer's hint while nothing is pending.
-    fn hint(&self) -> &'static str {
+    fn hint(&self, cx: &App) -> String {
         match &self.body {
             Some(Body::Checklist(_)) if self.read_only => {
-                "The agent's todo list, live · read-only · Ask about an item from its row"
+                language::text(cx, "genui.panel.hint.todo")
             }
-            Some(Body::Checklist(_)) if self.locked() => "Live items · read-only",
+            Some(Body::Checklist(_)) if self.locked() => {
+                language::text(cx, "genui.panel.hint.live")
+            }
             Some(Body::Checklist(s)) if s.edits.working().run.is_some() => {
-                "Skip or reorder steps, then Run (all) or Run next · the agent reports each step"
+                language::text(cx, "genui.panel.hint.run_plan")
             }
             Some(Body::Kanban(s)) if s.edits.working().columns.iter().any(|c| c.starts) => {
-                "Drag a card into a column marked with a bot: the agent starts a subagent on it"
+                language::text(cx, "genui.panel.hint.kanban_bot")
             }
-            Some(body) => body.hint(),
-            None => "",
+            Some(body) => body.hint(cx),
+            None => String::new(),
         }
     }
 }
@@ -1099,7 +1174,7 @@ impl Render for PanelView {
                     .flex()
                     .flex_col()
                     .child(body)
-                    .children(self.render_error())
+                    .children(self.render_error(cx))
                     .children(self.render_consent(cx)),
             )
             .child(self.render_footer(cx))

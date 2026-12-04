@@ -104,7 +104,8 @@ pub fn limit_tone(percent: f64) -> LimitTone {
 /// `claude-bridge` (Claude Code's subscription through the bridge, whose
 /// 5h/7d windows Gentle Shell files under the provider that served the
 /// response), so either side of a model-provider → subscription-provider
-/// match uses this; anything else has no subscription windows to match.
+/// match uses this; anything else matches only its own id
+/// ([`same_subscription`]).
 pub fn provider_alias(provider: &str) -> Option<&'static str> {
     // zanagsu: Claude direct's catalog says `Anthropic`.
     match provider.to_ascii_lowercase().as_str() {
@@ -113,6 +114,55 @@ pub fn provider_alias(provider: &str) -> Option<&'static str> {
         "openai" => Some("openai"),
         "nan" => Some("nan"),
         _ => None,
+    }
+}
+
+/// Words a provider id spells in lower case that read with their own
+/// casing: acronyms and the camel-cased names providers write themselves.
+const PROVIDER_WORDS: &[&str] = &[
+    "AI",
+    "API",
+    "AWS",
+    "GCP",
+    "GLM",
+    "GPT",
+    "LLM",
+    "xAI",
+    "DeepSeek",
+    "GitHub",
+    "OpenAI",
+    "OpenCode",
+    "OpenRouter",
+];
+
+/// A readable title for a provider id the app has no title of its own for
+/// (a third-party usage source such as `opencode-go` → "OpenCode Go"): the
+/// id split on `-`/`_`, each word title-cased unless [`PROVIDER_WORDS`]
+/// knows its casing. An id with no words stays as it is.
+pub fn humanize_provider_id(id: &str) -> String {
+    let mut title = String::with_capacity(id.len());
+    for word in id.split(['-', '_']).filter(|word| !word.is_empty()) {
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        match PROVIDER_WORDS
+            .iter()
+            .find(|known| known.eq_ignore_ascii_case(word))
+        {
+            Some(known) => title.push_str(known),
+            None => {
+                let mut chars = word.chars();
+                if let Some(first) = chars.next() {
+                    title.extend(first.to_uppercase());
+                    title.push_str(chars.as_str());
+                }
+            }
+        }
+    }
+    if title.is_empty() {
+        id.to_string()
+    } else {
+        title
     }
 }
 
@@ -126,6 +176,90 @@ pub fn windows_most_used(limits: &[UsageLimit]) -> Vec<UsageWindow> {
         .collect();
     windows.sort_by(|a, b| b.used_percent.total_cmp(&a.used_percent));
     windows
+}
+
+/// Whether a model's provider and a reporting provider draw on the same
+/// subscription: the same [`provider_alias`] when both have one, the same id
+/// when neither does (a provider Gentle Shell reports under its own name,
+/// like a third-party usage source, matches only itself).
+pub fn same_subscription(a: &str, b: &str) -> bool {
+    match (provider_alias(a), provider_alias(b)) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => a == b,
+        _ => false,
+    }
+}
+
+/// The providers a session spends from (Gentle Shell's
+/// `usageScopeProviders`): its own model's provider first, then each
+/// provider its profile's routes name (orchestrator and agents), in
+/// first-seen order and one per subscription. A `provider/id` route names
+/// its provider; a bare id names one only through `resolve_bare` (the model
+/// catalog, when exactly one provider offers it), so `inherit` (the
+/// session's own model) or an ambiguous id adds nothing.
+pub fn usage_scope<'a>(
+    session_provider: Option<&str>,
+    routes: impl IntoIterator<Item = &'a str>,
+    resolve_bare: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    fn add(scope: &mut Vec<String>, provider: &str) {
+        if !provider.is_empty() && !scope.iter().any(|seen| same_subscription(seen, provider)) {
+            scope.push(provider.to_string());
+        }
+    }
+    let mut scope = Vec::new();
+    if let Some(provider) = session_provider {
+        add(&mut scope, provider);
+    }
+    for route in routes {
+        let route = route.trim();
+        match route.split_once('/') {
+            Some((provider, id)) if !provider.is_empty() && !id.is_empty() => {
+                add(&mut scope, provider)
+            }
+            _ if !route.is_empty() => {
+                if let Some(provider) = resolve_bare(route) {
+                    add(&mut scope, &provider);
+                }
+            }
+            _ => {}
+        }
+    }
+    scope
+}
+
+/// One provider of a session's plan limits: its index in the reported
+/// list, and its most-used window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopeUsage {
+    pub index: usize,
+    pub most_used: UsageWindow,
+}
+
+/// The plan limits a session's [`usage_scope`] shows: for each scope
+/// provider, the first reported provider of the same subscription, with its
+/// most-used window, the most pressing first. Ties keep the scope's order,
+/// so the session's own provider leads; a scope provider that reports no
+/// windows is left out.
+pub fn scope_usage(scope: &[String], usages: &[ProviderUsage]) -> Vec<ScopeUsage> {
+    let mut entries: Vec<ScopeUsage> = scope
+        .iter()
+        .filter_map(|provider| {
+            let index = usages
+                .iter()
+                .position(|usage| same_subscription(provider, &usage.provider))?;
+            let most_used = windows_most_used(&usages[index].limits)
+                .into_iter()
+                .next()?;
+            Some(ScopeUsage { index, most_used })
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.most_used
+            .used_percent
+            .total_cmp(&a.most_used.used_percent)
+    });
+    entries
 }
 
 /// A provider's windows flattened across its limits, shortest first (the
@@ -165,8 +299,9 @@ pub fn window_display_label(window: &UsageWindow) -> String {
     if window.label.is_empty() {
         return "period".into();
     }
+    // Exactly a week: a longer window (OpenCode Go's month) is not weekly.
     let week =
-        window.label == "week" || window.label == "7d" || window.window_seconds >= WEEK as f64;
+        window.label == "week" || window.label == "7d" || window.window_seconds == WEEK as f64;
     let five_hours = window.label == "5h"
         || (window.window_seconds > 0.0 && window.window_seconds == 5.0 * HOUR as f64);
     if week {
@@ -474,8 +609,9 @@ pub fn account_id_from_token(token: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        LimitTone, UsageLimit, UsageWindow, group_usage_limits, limit_tone, parse_codex_usage,
-        parse_nan_quota, provider_alias, reset_clock_label, window_display_label,
+        LimitTone, ProviderUsage, UsageLimit, UsageWindow, group_usage_limits,
+        humanize_provider_id, limit_tone, parse_codex_usage, parse_nan_quota, provider_alias,
+        reset_clock_label, same_subscription, scope_usage, usage_scope, window_display_label,
         windows_by_length, windows_most_used,
     };
     use crate::usage::time::{DAY, HOUR, MINUTE, WEEK, days_from_civil, parse_iso_ms};
@@ -525,6 +661,16 @@ mod tests {
         assert_eq!(provider_alias("nan"), Some("nan"));
         assert_eq!(provider_alias("deepseek"), None);
         assert_eq!(provider_alias(""), None);
+    }
+
+    #[test]
+    fn provider_ids_without_a_title_read_as_words() {
+        assert_eq!(humanize_provider_id("opencode-go"), "OpenCode Go");
+        assert_eq!(humanize_provider_id("github_copilot"), "GitHub Copilot");
+        assert_eq!(humanize_provider_id("zai-glm-api"), "Zai GLM API");
+        assert_eq!(humanize_provider_id("deepseek"), "DeepSeek");
+        assert_eq!(humanize_provider_id("acme--quota"), "Acme Quota");
+        assert_eq!(humanize_provider_id("-"), "-");
     }
 
     #[test]
@@ -669,6 +815,15 @@ mod tests {
             ..window("", 0.0)
         };
         assert_eq!(window_display_label(&five_hours_left), "period");
+        // A month is not a week, however long its window.
+        assert_eq!(
+            window_display_label(&window_len("month", 0.0, 30.0 * DAY as f64)),
+            "month"
+        );
+        assert_eq!(
+            window_display_label(&window_len("168h", 0.0, WEEK as f64)),
+            "Weekly · all models"
+        );
     }
 
     #[test]
@@ -771,5 +926,122 @@ mod tests {
         // Grouping: kimi (100%) family before glm (25%).
         let grouped = group_usage_limits(&usage.limits);
         assert_eq!(grouped[0].name, "kimi-k2");
+    }
+
+    fn usage(provider: &str, windows: Vec<UsageWindow>) -> ProviderUsage {
+        ProviderUsage {
+            provider: provider.into(),
+            plan: None,
+            limits: vec![UsageLimit {
+                name: provider.into(),
+                windows,
+                limit_reached: false,
+            }],
+            fetched_at: NOW,
+        }
+    }
+
+    #[test]
+    fn a_mixed_profile_scopes_every_routed_provider_once() {
+        let catalog = |id: &str| (id == "gpt-5").then(|| "openai-codex".to_string());
+        let scope = usage_scope(
+            Some("claude-bridge"),
+            [
+                "claude-bridge/claude-opus",
+                "opencode-go/glm-5",
+                // The session's own model: nothing more.
+                "inherit",
+                // The same Claude plan under another name.
+                "anthropic/claude-sonnet",
+                // A bare id the catalog names exactly one provider for.
+                "gpt-5",
+                "opencode-go/kimi-k2",
+            ],
+            catalog,
+        );
+        assert_eq!(scope, ["claude-bridge", "opencode-go", "openai-codex"]);
+
+        // A single-provider profile scopes only the session's provider.
+        let single = usage_scope(
+            Some("anthropic"),
+            [
+                "claude-bridge/claude-opus",
+                "inherit",
+                "claude/claude-haiku",
+            ],
+            |_| None,
+        );
+        assert_eq!(single, ["anthropic"]);
+        // No model yet and no profile: nothing to show.
+        assert!(usage_scope(None, [], |_| None).is_empty());
+    }
+
+    #[test]
+    fn providers_match_by_alias_or_by_their_own_id() {
+        assert!(same_subscription("claude-bridge", "anthropic"));
+        assert!(same_subscription("openai-codex", "codex"));
+        assert!(same_subscription("opencode-go", "opencode-go"));
+        assert!(!same_subscription("opencode-go", "opencode"));
+        assert!(!same_subscription("codex", "openai"));
+    }
+
+    #[test]
+    fn scope_usage_puts_the_most_pressing_provider_first() {
+        let usages = [
+            usage("nan", vec![window("4h", 99.0)]),
+            usage(
+                "opencode-go",
+                vec![
+                    window("5h", 4.0),
+                    window("week", 11.0),
+                    window("month", 61.0),
+                ],
+            ),
+            usage("anthropic", vec![window("5h", 24.0), window("week", 5.0)]),
+        ];
+        let scope = ["claude-bridge".to_string(), "opencode-go".to_string()];
+        let entries = scope_usage(&scope, &usages);
+        // Only scope providers: NaN reports, but the profile never routes there.
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (
+                    usages[entry.index].provider.as_str(),
+                    entry.most_used.label.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [("opencode-go", "month"), ("anthropic", "5h")]
+        );
+
+        // On a tie the session's own provider (first in scope) leads.
+        let tied = [
+            usage("opencode-go", vec![window("5h", 24.0)]),
+            usage("anthropic", vec![window("5h", 24.0)]),
+        ];
+        let entries = scope_usage(&scope, &tied);
+        assert_eq!(tied[entries[0].index].provider, "anthropic");
+
+        // A single-provider scope is one entry, as before.
+        let entries = scope_usage(&scope[..1], &usages);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].most_used.used_percent, 24.0);
+    }
+
+    #[test]
+    fn scope_providers_without_windows_are_left_out() {
+        let scope = [
+            "claude-bridge".to_string(),
+            "opencode-go".to_string(),
+            "openai-codex".to_string(),
+        ];
+        // opencode-go reports no windows; Codex reports nothing at all.
+        let usages = [
+            usage("opencode-go", Vec::new()),
+            usage("claude", vec![window("5h", 30.0)]),
+        ];
+        let entries = scope_usage(&scope, &usages);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(usages[entries[0].index].provider, "claude");
+        assert!(scope_usage(&scope, &[]).is_empty());
     }
 }

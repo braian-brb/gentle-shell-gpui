@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::release::{Release, hex, parse_release};
-use super::{Phase, Problem, SUMS, fail};
+use super::{Phase, Problem, Words, fail};
 
 const LATEST_API: &str =
     "https://api.github.com/repos/Gentleman-Programming/gentle-shell-gpui/releases/latest";
@@ -15,7 +15,7 @@ const USER_AGENT: &str = concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION")
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn agent(download: bool) -> ureq::Agent {
-    let config = ureq::Agent::config_builder().http_status_as_error(false);
+    let config = crate::shared::http::config().http_status_as_error(false);
     let config = if download {
         config
             .timeout_connect(Some(Duration::from_secs(20)))
@@ -26,46 +26,46 @@ fn agent(download: bool) -> ureq::Agent {
     config.build().into()
 }
 
-fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, Problem> {
+fn get(
+    agent: &ureq::Agent,
+    url: &str,
+    words: &Words,
+) -> Result<ureq::http::Response<ureq::Body>, Problem> {
     let response = agent
         .get(url)
         .header("User-Agent", USER_AGENT)
         .call()
-        .map_err(|e| Problem::new(format!("Couldn't reach GitHub: {e}")))?;
+        .map_err(|e| Problem::new(format!("{} {e}", words.reach_github)))?;
     let status = response.status().as_u16();
     if (200..300).contains(&status) {
         Ok(response)
     } else {
         Err(Problem::new(format!(
-            "GitHub answered HTTP {status} for {url}"
+            "{} {status} {} {url}",
+            words.http, words.for_url
         )))
     }
 }
 
-pub(super) fn fetch_release() -> Result<Release, Problem> {
+pub(super) fn fetch_release(words: &Words) -> Result<Release, Problem> {
     let mut response = agent(false)
         .get(LATEST_API)
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call()
-        .map_err(|e| Problem::new(format!("Couldn't reach GitHub: {e}")))?;
+        .map_err(|e| Problem::new(format!("{} {e}", words.reach_github)))?;
     match response.status().as_u16() {
         200..=299 => {}
-        404 => return Err(Problem::new("No release has been published yet.")),
-        403 | 429 => {
-            return Err(Problem::new(
-                "GitHub's rate limit was hit; try again in a while.",
-            ));
-        }
-        status => return Err(Problem::new(format!("GitHub answered HTTP {status}."))),
+        404 => return Err(Problem::new(words.no_release.clone())),
+        403 | 429 => return Err(Problem::new(words.rate_limit.clone())),
+        status => return Err(Problem::new(format!("{} {status}.", words.http))),
     }
     let body = response
         .body_mut()
         .read_to_string()
-        .map_err(|e| Problem::new(format!("Couldn't read GitHub's answer: {e}")))?;
-    parse_release(&body)
-        .ok_or_else(|| Problem::new("GitHub's latest release is not a stable vX.Y.Z release."))
+        .map_err(|e| Problem::new(format!("{} {e}", words.read_answer)))?;
+    parse_release(&body).ok_or_else(|| Problem::new(words.not_stable.clone()))
 }
 
 /// Stream `url` into `dest`, hashing on the way; returns the sha256 hex.
@@ -74,15 +74,16 @@ pub(super) fn download(
     dest: &Path,
     size: u64,
     progress: &mut dyn FnMut(Phase),
+    words: &Words,
 ) -> Result<String, Problem> {
     use sha2::{Digest as _, Sha256};
-    let mut response = get(&agent(true), url)?;
+    let mut response = get(&agent(true), url, words)?;
     let total = response
         .body()
         .content_length()
         .or((size > 0).then_some(size));
     let mut reader = response.body_mut().as_reader();
-    let mut file = fs::File::create(dest).map_err(fail("Couldn't create the download file"))?;
+    let mut file = fs::File::create(dest).map_err(fail(words.create_download.clone()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let (mut done, mut reported) = (0u64, 0u64);
@@ -90,33 +91,31 @@ pub(super) fn download(
     loop {
         let n = reader
             .read(&mut buf)
-            .map_err(|e| Problem::new(format!("The download was interrupted: {e}")))?;
+            .map_err(|e| Problem::new(format!("{} {e}", words.interrupted)))?;
         if n == 0 {
             break;
         }
         done += n as u64;
         if total.is_some_and(|t| done > t) {
-            return Err(Problem::new(
-                "The download is larger than announced; stopped.",
-            ));
+            return Err(Problem::new(words.too_large.clone()));
         }
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n])
-            .map_err(fail("Couldn't write the download"))?;
+            .map_err(fail(words.write_download.clone()))?;
         if done - reported >= 256 * 1024 {
             reported = done;
             progress(Phase::Downloading(done, total));
         }
     }
     file.sync_all()
-        .map_err(fail("Couldn't write the download"))?;
+        .map_err(fail(words.write_download.clone()))?;
     progress(Phase::Downloading(done, total));
     Ok(hex(&hasher.finalize()))
 }
 
-pub(super) fn fetch_text(url: &str) -> Result<String, Problem> {
-    get(&agent(false), url)?
+pub(super) fn fetch_text(url: &str, words: &Words) -> Result<String, Problem> {
+    get(&agent(false), url, words)?
         .body_mut()
         .read_to_string()
-        .map_err(|e| Problem::new(format!("Couldn't read {SUMS}: {e}")))
+        .map_err(|e| Problem::new(format!("{} {e}", words.read_sums)))
 }

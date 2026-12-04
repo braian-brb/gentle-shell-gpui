@@ -82,24 +82,25 @@ impl Color {
         if light { on_light } else { dark }
     }
 
-    pub fn name(self) -> &'static str {
+    /// The color's name in the style panel's tooltip.
+    pub fn label_key(self) -> &'static str {
         match self {
-            Color::Ink => "Ink",
-            Color::Red => "Red",
-            Color::Orange => "Orange",
-            Color::Yellow => "Yellow",
-            Color::Green => "Green",
-            Color::Emerald => "Emerald",
-            Color::Cyan => "Cyan",
-            Color::Sky => "Sky",
-            Color::Blue => "Blue",
-            Color::Violet => "Violet",
-            Color::Pink => "Pink",
-            Color::Indigo => "Indigo",
-            Color::Slate => "Slate",
-            Color::LightSlate => "Light slate",
-            Color::PaleSlate => "Pale slate",
-            Color::Paper => "Paper",
+            Color::Ink => "canvas.style.color.ink",
+            Color::Red => "canvas.style.color.red",
+            Color::Orange => "canvas.style.color.orange",
+            Color::Yellow => "canvas.style.color.yellow",
+            Color::Green => "canvas.style.color.green",
+            Color::Emerald => "canvas.style.color.emerald",
+            Color::Cyan => "canvas.style.color.cyan",
+            Color::Sky => "canvas.style.color.sky",
+            Color::Blue => "canvas.style.color.blue",
+            Color::Violet => "canvas.style.color.violet",
+            Color::Pink => "canvas.style.color.pink",
+            Color::Indigo => "canvas.style.color.indigo",
+            Color::Slate => "canvas.style.color.slate",
+            Color::LightSlate => "canvas.style.color.light_slate",
+            Color::PaleSlate => "canvas.style.color.pale_slate",
+            Color::Paper => "canvas.style.color.paper",
         }
     }
 }
@@ -137,20 +138,21 @@ pub enum Pen {
 impl Pen {
     pub const ALL: [Pen; 3] = [Pen::Pen, Pen::Monoline, Pen::Fountain];
 
-    pub fn name(self) -> &'static str {
+    /// The pen's name in the style panel's tooltip.
+    pub fn name_key(self) -> &'static str {
         match self {
-            Pen::Pen => "Pen",
-            Pen::Monoline => "Monoline",
-            Pen::Fountain => "Fountain pen",
+            Pen::Pen => "canvas.style.pen.pen",
+            Pen::Monoline => "canvas.style.pen.monoline",
+            Pen::Fountain => "canvas.style.pen.fountain",
         }
     }
 
     /// What the pen does, in a few words.
-    pub fn hint(self) -> &'static str {
+    pub fn hint_key(self) -> &'static str {
         match self {
-            Pen::Pen => "width follows speed",
-            Pen::Monoline => "one even width",
-            Pen::Fountain => "hairlines when fast, full swells when slow, tapered end",
+            Pen::Pen => "canvas.style.pen.pen_hint",
+            Pen::Monoline => "canvas.style.pen.monoline_hint",
+            Pen::Fountain => "canvas.style.pen.fountain_hint",
         }
     }
 }

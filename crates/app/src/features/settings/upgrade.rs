@@ -17,7 +17,7 @@ use super::{SettingsEvent, SettingsView};
 use crate::features::session::{ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket};
 use crate::features::updates::UpdateOffer;
 use crate::features::updates::status::offer_from_status;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// How long "Waiting for the agent tab to start…" shows. A tab whose probe
 /// never answers stays undecided, so the section then shows what the npm
@@ -358,14 +358,14 @@ impl SettingsView {
     }
 
     /// The shell upgrade on `channel` runs: its button shows the spinner.
-    fn upgrading_on(&self, channel: UpgradeChannel) -> Option<String> {
+    fn upgrading_on(&self, channel: UpgradeChannel, cx: &App) -> Option<String> {
         (self
             .shell_update
             .upgrading
             .as_ref()
             .map(UpgradeTarget::channel)
             == Some(channel))
-        .then(|| self.busy_label("Updating…"))
+        .then(|| self.busy_label(&language::text(cx, "settings.updates.updating")))
     }
 
     fn shell_job_running(&self) -> bool {
@@ -437,7 +437,10 @@ impl SettingsView {
 
     fn skip_update(&mut self, version: String, cx: &mut Context<Self>) {
         if let Err(error) = crate::features::updates::skip(&version) {
-            self.shell_update.skip_error = Some(format!("Could not remember the skip: {error}"));
+            self.shell_update.skip_error = Some(format!(
+                "{} {error}",
+                language::text(cx, "settings.updates.skip_error")
+            ));
         }
         self.reload(cx);
     }
@@ -452,14 +455,25 @@ impl SettingsView {
         let target = offer.clone();
         let skipped = offer.latest.clone();
         let upgrading = self.shell_update.upgrading.is_some();
-        let busy = self.upgrading_on(UpgradeChannel::Default);
+        let busy = self.upgrading_on(UpgradeChannel::Default, cx);
         let running = busy.is_some();
+        let title = format!(
+            "{tool} {version} {available}",
+            tool = "Gentle Shell",
+            version = offer.latest,
+            available = language::text(cx, "settings.updates.card.available")
+        );
+        let update_now = language::text(cx, "settings.updates.update_now");
+        let wait_note = language::text(cx, "settings.updates.card.wait");
+        let release_notes = language::text(cx, "settings.updates.release_notes");
+        let skip = language::text(cx, "settings.updates.card.skip");
         update_card(
             "update",
-            "Gentle Shell",
-            "Runs gentle-shell upgrade. Open agent tabs then restart on the new version and keep their conversations; a tab mid-turn switches when the turn ends.",
+            title,
+            language::text(cx, "settings.updates.shell.what_it_does"),
+            language::text(cx, "settings.updates.card.you_have"),
             &offer,
-            update_now_button("update", busy)
+            update_now_button("update", busy, update_now)
                 .disabled(!running && self.shell_job_running())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.run_upgrade(UpgradeTarget::Default(target.clone()), cx)
@@ -467,29 +481,37 @@ impl SettingsView {
             upgrading,
             cx.listener(move |this, _, _, cx| this.skip_update(skipped.clone(), cx)),
             self.shell_update.skip_error.clone(),
+            &release_notes,
+            &skip,
         )
-        .when(running, |card| card.child(upgrade_wait_note()))
+        .when(running, |card| card.child(upgrade_wait_note(&wait_note)))
     }
 
     pub(super) fn render_main_update(&self, commit: &str, cx: &mut Context<Self>) -> Div {
         let target = commit.to_string();
-        let busy = self.upgrading_on(UpgradeChannel::Main);
+        let busy = self.upgrading_on(UpgradeChannel::Main, cx);
         let running = busy.is_some();
+        let update_now = language::text(cx, "settings.updates.update_now");
+        let wait_note = language::text(cx, "settings.updates.card.wait");
         update_card_body(
-            format!("Gentle Shell main has a newer commit {commit}"),
+            format!(
+                "{} {commit}",
+                language::text(cx, "settings.updates.main.title")
+            ),
             None,
-            "Runs gentle-shell upgrade --channel main. Open agent tabs then restart on the new build and keep their conversations; a tab mid-turn switches when the turn ends.",
+            language::text(cx, "settings.updates.card.you_have"),
+            language::text(cx, "settings.updates.main.what_it_does"),
         )
         .child(
             h_flex().child(
-                update_now_button("update-main", busy)
+                update_now_button("update-main", busy, update_now)
                     .disabled(!running && self.shell_job_running())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run_upgrade(UpgradeTarget::Main(target.clone()), cx)
                     })),
             ),
         )
-        .when(running, |card| card.child(upgrade_wait_note()))
+        .when(running, |card| card.child(upgrade_wait_note(&wait_note)))
     }
 
     fn run_pi_update(&mut self, cx: &mut Context<Self>) {
@@ -513,9 +535,9 @@ impl SettingsView {
                 let mut lines = last_output_lines(&text);
                 if lines.is_empty() {
                     lines.push(if failed {
-                        "The Pi update didn't finish.".into()
+                        language::text(cx, "settings.updates.pi.failed")
                     } else {
-                        "The Pi update finished.".into()
+                        language::text(cx, "settings.updates.pi.finished")
                     });
                 }
                 this.shell_update.pi_running = false;
@@ -535,6 +557,11 @@ impl SettingsView {
         if !show_button && output.is_none() {
             return None;
         }
+        let label = if running {
+            self.busy_label(&language::text(cx, "settings.updates.updating_pi"))
+        } else {
+            language::text(cx, "settings.updates.update_pi")
+        };
         Some(
             v_flex()
                 .when(show_button, |d| {
@@ -544,11 +571,7 @@ impl SettingsView {
                                 .xsmall()
                                 .ghost()
                                 .icon(Icon::new(IconName::ArrowUp))
-                                .label(if running {
-                                    self.busy_label("Updating Pi…")
-                                } else {
-                                    "Update Pi".to_string()
-                                })
+                                .label(label)
                                 .tooltip("gentle-shell update")
                                 .loading(running)
                                 .disabled(!running && self.shell_job_running())
@@ -562,7 +585,7 @@ impl SettingsView {
                             .pt_1()
                             .text_xs()
                             .text_color(ui::muted())
-                            .child("This can take several minutes."),
+                            .child(language::text(cx, "settings.updates.card.several_minutes")),
                     )
                 })
                 .children(output.map(|(lines, failed)| upgrade_output(lines.clone(), *failed))),
@@ -576,10 +599,11 @@ impl SettingsView {
         }
         self.engram.upgrading = true;
         self.engram.result = None;
+        let words = crate::features::setup::Words::read(cx);
         self.engram._job = cx.spawn(async move |this, cx| {
             let (result, lines) = cx
                 .background_executor()
-                .spawn(async move { super::services::updates::upgrade_engram() })
+                .spawn(async move { super::services::updates::upgrade_engram(&words) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.engram.upgrading = false;
@@ -587,7 +611,10 @@ impl SettingsView {
                 let failed = result.is_err();
                 shown.push(match result {
                     Ok(version) => format!(
-                        "Engram {version} is installed. An Engram server that's already running keeps the old version until it restarts."
+                        "{tool} {version} {installed} {server}",
+                        tool = "Engram",
+                        installed = language::text(cx, "settings.updates.engram.installed"),
+                        server = language::text(cx, "settings.updates.engram.server_stays")
                     ),
                     Err(error) => error,
                 });
@@ -601,7 +628,10 @@ impl SettingsView {
 
     fn skip_engram(&mut self, version: String, cx: &mut Context<Self>) {
         if let Err(error) = crate::features::updates::engram::skip(&version) {
-            self.engram.skip_error = Some(format!("Could not remember the skip: {error}"));
+            self.engram.skip_error = Some(format!(
+                "{} {error}",
+                language::text(cx, "settings.updates.skip_error")
+            ));
         }
         self.reload(cx);
     }
@@ -612,21 +642,34 @@ impl SettingsView {
         offer: Option<crate::features::updates::UpdateOffer>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let updating = language::text(cx, "settings.updates.updating");
+        let update_now = language::text(cx, "settings.updates.update_now");
+        let release_notes = language::text(cx, "settings.updates.release_notes");
+        let skip = language::text(cx, "settings.updates.card.skip");
         let card = offer.map(|offer| {
             let skipped = offer.latest.clone();
             update_card(
                 "engram-update",
-                "Engram",
-                "Updates Engram the way it was installed (Homebrew, or the release the app downloaded). Your memories stay.",
+                format!(
+                    "{tool} {version} {available}",
+                    tool = "Engram",
+                    version = offer.latest,
+                    available = language::text(cx, "settings.updates.card.available")
+                ),
+                language::text(cx, "settings.updates.engram.what_it_does"),
+                language::text(cx, "settings.updates.card.you_have"),
                 &offer,
                 update_now_button(
                     "engram-update",
-                    self.engram.upgrading.then(|| "Updating…".to_string()),
+                    self.engram.upgrading.then(|| updating.clone()),
+                    update_now.clone(),
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.run_engram_upgrade(cx))),
                 self.engram.upgrading,
                 cx.listener(move |this, _, _, cx| this.skip_engram(skipped.clone(), cx)),
                 self.engram.skip_error.clone(),
+                &release_notes,
+                &skip,
             )
         });
         div().children(card).children(
@@ -662,67 +705,71 @@ impl Default for EngramUpdate {
 #[allow(clippy::too_many_arguments)]
 fn update_card(
     id: &'static str,
-    tool: &str,
-    what_it_does: &'static str,
+    title: String,
+    what_it_does: String,
+    you_have: String,
     offer: &crate::features::updates::UpdateOffer,
     update_button: Button,
     busy: bool,
     on_skip: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     error: Option<String>,
+    release_notes: &str,
+    skip: &str,
 ) -> Div {
     let notes = offer.notes_url.clone();
-    update_card_body(
-        format!("{tool} {} is available", offer.latest),
-        Some(&offer.current),
-        what_it_does,
-    )
-    .child(
-        h_flex()
-            .gap_2()
-            .child(update_button)
-            .child(
-                Button::new((id, 1usize))
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::ExternalLink))
-                    .label("Release notes")
-                    .on_click(move |_, _, cx| cx.open_url(&notes)),
-            )
-            .child(
-                Button::new((id, 2usize))
-                    .ghost()
-                    .small()
-                    .label("Skip this version")
-                    .disabled(busy)
-                    .on_click(on_skip),
-            ),
-    )
-    .children(error.map(|error| upgrade_output(vec![error], true)))
+    update_card_body(title, Some(&offer.current), you_have, what_it_does)
+        .child(
+            h_flex()
+                .gap_2()
+                .child(update_button)
+                .child(
+                    Button::new((id, 1usize))
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .label(release_notes.to_string())
+                        .on_click(move |_, _, cx| cx.open_url(&notes)),
+                )
+                .child(
+                    Button::new((id, 2usize))
+                        .ghost()
+                        .small()
+                        .label(skip.to_string())
+                        .disabled(busy)
+                        .on_click(on_skip),
+                ),
+        )
+        .children(error.map(|error| upgrade_output(vec![error], true)))
 }
 
 /// "Update now", or `busy` with a spinner while the update runs. A loading
 /// button is already inert, so it stays enabled: disabled would dim the
 /// spinner.
-fn update_now_button(id: &'static str, busy: Option<String>) -> Button {
+fn update_now_button(id: &'static str, busy: Option<String>, label: String) -> Button {
     let loading = busy.is_some();
     Button::new((id, 0usize))
         .primary()
         .small()
         // `loading` draws its spinner in the icon slot.
         .when(loading, |button| button.icon(Icon::new(IconName::ArrowUp)))
-        .label(busy.unwrap_or_else(|| "Update now".to_string()))
+        .label(busy.unwrap_or(label))
         .loading(loading)
 }
 
 /// Shown while Gentle Shell upgrades: it prints nothing until it ends.
-fn upgrade_wait_note() -> Div {
+fn upgrade_wait_note(note: &str) -> Div {
     div()
         .text_xs()
         .text_color(ui::muted())
-        .child("This can take several minutes. Open agent tabs restart when it ends.")
+        .child(note.to_string())
 }
 
-fn update_card_body(title: String, current: Option<&str>, what_it_does: &'static str) -> Div {
+fn update_card_body(
+    title: String,
+    current: Option<&str>,
+    you_have: String,
+    what_it_does: String,
+) -> Div {
     v_flex()
         .mt_2()
         .p_3()
@@ -748,7 +795,7 @@ fn update_card_body(title: String, current: Option<&str>, what_it_does: &'static
                     div()
                         .text_xs()
                         .text_color(ui::muted())
-                        .child(format!("you have {version}"))
+                        .child(format!("{you_have} {version}"))
                 })),
         )
         .child(div().text_xs().text_color(ui::muted()).child(what_it_does))
@@ -756,38 +803,50 @@ fn update_card_body(title: String, current: Option<&str>, what_it_does: &'static
 
 /// The upgrade's result: what happened and what's left to do, then
 /// Gentle Shell's own last lines.
-pub(super) fn upgrade_result(result: &UpgradeResult) -> Div {
+pub(super) fn upgrade_result(result: &UpgradeResult, cx: &App) -> Div {
     let (icon, color, title, line) = match &result.outcome {
         UpgradeOutcome::Installed(version) => (
             IconName::CircleCheck,
             ui::success(),
-            format!("Gentle Shell {version} is installed"),
-            "Open agent tabs restarted on it and kept their conversations. Nothing else to do."
-                .to_string(),
+            format!(
+                "{tool} {version} {installed}",
+                tool = "Gentle Shell",
+                installed = language::text(cx, "settings.updates.result.installed")
+            ),
+            language::text(cx, "settings.updates.result.installed_note"),
         ),
         UpgradeOutcome::Stale { running, launcher } => (
             IconName::TriangleAlert,
             ui::warning(),
             format!(
-                "Gentle Shell {} installed, but the app still runs {running}",
-                result.target
+                "{tool} {target} {installed}, {still_runs} {running}",
+                tool = "Gentle Shell",
+                target = result.target,
+                installed = language::text(cx, "settings.updates.result.installed_word"),
+                still_runs = language::text(cx, "settings.updates.result.still_runs")
             ),
             format!(
-                "{launcher} comes first. Remove the old package with `npm uninstall -g gentle-pi`, then open Configuration again."
+                "{launcher} {comes_first} {rest}",
+                comes_first = language::text(cx, "settings.updates.result.launcher_first"),
+                rest = language::text(cx, "settings.updates.result.remove_old")
             ),
         ),
         UpgradeOutcome::Incomplete(version) => (
             IconName::TriangleAlert,
             ui::warning(),
-            format!("Gentle Shell {version} is installed, but the update didn't finish"),
-            "Open agent tabs restarted on it. Gentle Shell's output below says what is left to do."
-                .to_string(),
+            format!(
+                "{tool} {version} {installed}, {not_finished}",
+                tool = "Gentle Shell",
+                installed = language::text(cx, "settings.updates.result.installed"),
+                not_finished = language::text(cx, "settings.updates.result.not_finished")
+            ),
+            language::text(cx, "settings.updates.result.incomplete_note"),
         ),
         UpgradeOutcome::Failed => (
             IconName::CircleX,
             ui::danger(),
-            "The update didn't finish".to_string(),
-            "Gentle Shell's output is below; the version you had keeps running.".to_string(),
+            language::text(cx, "settings.updates.result.failed"),
+            language::text(cx, "settings.updates.result.failed_note"),
         ),
     };
     let failed = matches!(

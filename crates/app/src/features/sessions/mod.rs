@@ -15,8 +15,13 @@
 //! {sessionPath}`.
 //!
 //! Either way a session from another project opens in a new tab rooted at its
-//! folder; Gentle Shell's listing names projects, not folders, so that one
+//! folder, as does any session when no agent tab is left (the one that ran it
+//! was closed); Gentle Shell's listing names projects, not folders, so that one
 //! file is found by its id.
+//!
+//! Each row also renames or deletes its session the way Pi's `/resume` does
+//! (`manage`), since Gentle Shell's Desktop RPC offers neither for a saved
+//! session.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -29,6 +34,7 @@ use pi_rpc::desktop_rpc::{SessionEntry, SessionsScope};
 use crate::features::session::{ReadTicket, SessionView};
 
 mod discovery;
+mod manage;
 mod render;
 mod summary;
 #[cfg(test)]
@@ -64,7 +70,35 @@ pub enum SessionsEvent {
     },
     /// Start a fresh conversation in this tab (RPC `new_session`).
     NewSession,
+    /// A session was named in its file while tabs that are not running it
+    /// show it (`files`, as those tabs spell them): their titles follow.
+    Renamed {
+        files: Vec<PathBuf>,
+        name: String,
+    },
     Close,
+}
+
+/// A conversation a tab of this window shows: built (`session`, its agent)
+/// or not yet, running or waiting to resume. A rename goes through the agent
+/// that runs it; a delete waits until no tab shows it.
+pub struct OpenTab {
+    pub file: PathBuf,
+    pub session: Option<Entity<SessionView>>,
+}
+
+/// Which row an action is about, from either source.
+#[derive(Clone, PartialEq, Eq)]
+enum RowKey {
+    File(PathBuf),
+    Shell(String),
+}
+
+/// The row whose name is being edited.
+struct Renaming {
+    target: view::Target,
+    input: Entity<InputState>,
+    _subscription: Subscription,
 }
 
 /// Which sessions to list.
@@ -134,7 +168,12 @@ pub struct SessionsView {
     error: Option<String>,
     loading: bool,
     filter: Entity<InputState>,
+    /// Every conversation the window's tabs show, for renames and deletes.
+    open_tabs: Vec<OpenTab>,
+    renaming: Option<Renaming>,
     _load: Task<()>,
+    /// The rename or delete in flight.
+    _manage: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 

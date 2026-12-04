@@ -12,12 +12,12 @@ use super::{SettingsEvent, SettingsView};
 use crate::features::workspaces::{
     LayoutPreset, LayoutProfile, LayoutProfiles, LayoutTool, TabLayout, ToolPlacement,
 };
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 #[derive(Clone, Copy)]
 struct LayoutDrag(LayoutTool);
 
-struct DragLabel(&'static str);
+struct DragLabel(SharedString);
 
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -27,7 +27,7 @@ impl Render for DragLabel {
             .rounded_md()
             .bg(ui::raised())
             .text_sm()
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 
@@ -106,7 +106,7 @@ fn preview_rail(profile: &LayoutProfile, placement: ToolPlacement) -> Div {
 
 /// An intentionally schematic miniature of the workspace. It follows the
 /// same visibility rules as the window and uses only active theme tokens.
-fn layout_preview(profile: &LayoutProfile) -> Div {
+fn layout_preview(profile: &LayoutProfile, cx: &App) -> Div {
     let horizontal = profile.horizontal_tabs();
     let vertical = profile.vertical_tabs();
     let navigation = profile.navigation_visible();
@@ -161,7 +161,10 @@ fn layout_preview(profile: &LayoutProfile) -> Div {
                                 div()
                                     .text_size(rems(9. / 16.))
                                     .text_color(ui::muted())
-                                    .child("Workspace"),
+                                    .child(language::text(
+                                        cx,
+                                        "settings.appearance.layout.preview_workspace",
+                                    )),
                             )
                         }),
                 )
@@ -214,7 +217,10 @@ fn layout_preview(profile: &LayoutProfile) -> Div {
                                         .text_size(rems(8. / 16.))
                                         .text_color(ui::faint())
                                         .truncate()
-                                        .child("Workspaces"),
+                                        .child(language::text(
+                                            cx,
+                                            "settings.appearance.layout.preview_workspaces",
+                                        )),
                                 )
                             })
                             .children((0..4).map(|index| {
@@ -293,7 +299,7 @@ fn layout_preview(profile: &LayoutProfile) -> Div {
                                             .truncate()
                                             .text_size(rems(8. / 16.))
                                             .text_color(ui::muted())
-                                            .child(profile.dock.label()),
+                                            .child(language::text(cx, profile.dock.label_key())),
                                     ),
                             )
                             .when(
@@ -333,10 +339,14 @@ fn preset_card(
     selected: bool,
     cx: &mut Context<SettingsView>,
 ) -> Stateful<Div> {
-    let description = match preset {
-        LayoutPreset::Minimal => "Original workspace",
-        LayoutPreset::Expanded => "Toolbars and navigation",
-    };
+    let description = language::text(
+        cx,
+        match preset {
+            LayoutPreset::Minimal => "settings.appearance.layout.preset_minimal",
+            LayoutPreset::Expanded => "settings.appearance.layout.preset_expanded",
+        },
+    );
+    let default_chip = language::text(cx, "settings.appearance.layout.default");
     div()
         .id(("layout-preset-card", preset as usize))
         .flex()
@@ -353,7 +363,7 @@ fn preset_card(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.edit_presentation(|p| p.active = preset, cx);
         }))
-        .child(layout_preview(profile))
+        .child(layout_preview(profile, cx))
         .child(
             h_flex()
                 .px_1()
@@ -369,7 +379,7 @@ fn preset_card(
                         .child(preset.label()),
                 )
                 .when(preset == LayoutPreset::Minimal, |d| {
-                    d.child(ui::chip("Default", ui::muted()))
+                    d.child(ui::chip(default_chip, ui::muted()))
                 })
                 .when(selected, |d| {
                     d.child(Icon::new(IconName::Check).xsmall().text_color(ui::accent()))
@@ -386,12 +396,18 @@ fn preset_card(
 
 fn visibility_row(
     id: &'static str,
-    label: &'static str,
-    hint: &'static str,
+    label: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
     visible: bool,
     set: impl Fn(&mut LayoutProfile, bool) + 'static,
     cx: &mut Context<SettingsView>,
 ) -> Div {
+    let label = label.into();
+    let hint = hint.into();
+    let toggle = vec![
+        language::text(cx, "settings.toggle.hide"),
+        language::text(cx, "settings.toggle.show"),
+    ];
     h_flex()
         .gap_2()
         .py_2()
@@ -407,7 +423,7 @@ fn visibility_row(
         )
         .child(ui::segmented(
             id,
-            &["Hide", "Show"],
+            &toggle,
             Some(usize::from(visible)),
             cx.listener(move |this, index: &usize, _, cx| {
                 this.edit_presentation(|p| set(p.current_mut(), *index == 1), cx);
@@ -438,62 +454,104 @@ impl SettingsView {
         let profile = self.layout_profiles.current();
         let active = self.layout_profiles.active;
         let tab_index = usize::from(profile.vertical_tabs());
+        let tabs = vec![
+            language::text(cx, "settings.appearance.layout.choice_horizontal"),
+            language::text(cx, "settings.appearance.layout.choice_vertical"),
+        ];
+        let navigator = vec![
+            language::text(cx, "settings.appearance.layout.choice_expanded"),
+            language::text(cx, "settings.appearance.layout.choice_icon_rail"),
+        ];
 
-        let mut settings = section(IconName::PanelLeft, "Workspace layout")
-            .gap_2()
-            .child(div().text_xs().text_color(ui::muted()).child(
-                "Choose a preset. The previews update as you customize it, and each preset remembers its own layout.",
-            ))
-            .child(
-                div().grid().grid_cols(2).gap_2().children(
-                    LayoutPreset::ALL.into_iter().map(|preset| {
-                        preset_card(preset, self.layout_profiles.profile(preset), active == preset, cx)
-                    }),
+        let mut settings = section(
+            IconName::PanelLeft,
+            language::text(cx, "settings.appearance.layout.section"),
+        )
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(language::text(cx, "settings.appearance.layout.description")),
+        )
+        .child(
+            div()
+                .grid()
+                .grid_cols(2)
+                .gap_2()
+                .children(LayoutPreset::ALL.into_iter().map(|preset| {
+                    preset_card(
+                        preset,
+                        self.layout_profiles.profile(preset),
+                        active == preset,
+                        cx,
+                    )
+                })),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(format!(
+                            "{} {} · {}",
+                            language::text(cx, "settings.appearance.layout.editing"),
+                            active.label(),
+                            language::text(cx, "settings.appearance.layout.autosaved"),
+                        )),
+                )
+                .child(
+                    Button::new("layout-reset-preset")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::RefreshCw))
+                        .label(language::text(
+                            cx,
+                            "settings.appearance.layout.reset_preset",
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.edit_presentation(LayoutProfiles::reset, cx);
+                        })),
                 ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(ui::muted())
-                            .child(format!("Editing {} · changes are saved automatically", active.label())),
-                    )
-                    .child(
-                        Button::new("layout-reset-preset")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::RefreshCw))
-                            .label("Reset preset")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.edit_presentation(LayoutProfiles::reset, cx);
-                            })),
-                    ),
-            )
-            .child(div().pt_2().child(ui::section_label("Window layout")))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(ui::border().opacity(0.5))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(div().text_sm().child("Tabs"))
-                            .child(div().text_xs().text_color(ui::muted()).child("Choose where open tabs appear.")),
-                    )
-                    .child(ui::segmented(
-                        "layout-tabs",
-                        &["Horizontal", "Vertical"],
-                        Some(tab_index),
-                        cx.listener(|this, index: &usize, _, cx| {
-                            this.edit_presentation(|p| {
+        )
+        .child(div().pt_2().child(ui::section_label(language::text(
+            cx,
+            "settings.appearance.layout.window_section",
+        ))))
+        .child(
+            h_flex()
+                .gap_2()
+                .py_2()
+                .border_b_1()
+                .border_color(ui::border().opacity(0.5))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(language::text(cx, "settings.appearance.layout.tabs")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(ui::muted())
+                                .child(language::text(cx, "settings.appearance.layout.tabs_hint")),
+                        ),
+                )
+                .child(ui::segmented(
+                    "layout-tabs",
+                    &tabs,
+                    Some(tab_index),
+                    cx.listener(|this, index: &usize, _, cx| {
+                        this.edit_presentation(
+                            |p| {
                                 let p = p.current_mut();
                                 let layout = if *index == 0 {
                                     TabLayout::Horizontal
@@ -506,52 +564,66 @@ impl SettingsView {
                                 }
                                 p.tabs_visible = true;
                                 p.tabs_sidebar_hidden = false;
-                            }, cx);
-                        }),
-                    )),
-            )
-            .when(profile.vertical_tabs(), |d| {
-                d.child(control(
-                    "Navigator style",
-                    false,
-                    ui::segmented(
-                        "layout-navigator-style",
-                        &["Expanded", "Icon rail"],
-                        Some(usize::from(profile.navigation_compact())),
-                        cx.listener(|this, index: &usize, _, cx| {
-                            this.edit_presentation(|p| p.current_mut().workspace_visible = *index == 0, cx);
-                        }),
-                    ),
-                ))
-            })
-            .child(visibility_row(
-                "layout-right-panel",
-                "Right panel",
-                "Show the active Files, Git, History or Engram view.",
-                profile.sidebar_visible,
-                |p, visible| p.sidebar_visible = visible,
-                cx,
+                            },
+                            cx,
+                        );
+                    }),
+                )),
+        )
+        .when(profile.vertical_tabs(), |d| {
+            d.child(control(
+                language::text(cx, "settings.appearance.layout.navigator_style"),
+                false,
+                ui::segmented(
+                    "layout-navigator-style",
+                    &navigator,
+                    Some(usize::from(profile.navigation_compact())),
+                    cx.listener(|this, index: &usize, _, cx| {
+                        this.edit_presentation(
+                            |p| p.current_mut().workspace_visible = *index == 0,
+                            cx,
+                        );
+                    }),
+                ),
             ))
-            .child(visibility_row(
-                "layout-title-utilities",
-                "Title bar utilities",
-                "Pane layout, music, tray and notifications.",
-                profile.title_utilities,
-                |p, visible| p.title_utilities = visible,
-                cx,
-            ))
-            .child(visibility_row(
-                "layout-original-controls",
-                "Original controls",
-                "Configuration menu and original panel switches.",
-                profile.original_controls,
-                |p, visible| p.original_controls = visible,
-                cx,
-            ))
-            .child(div().pt_2().child(ui::section_label("Tool placement")))
-            .child(div().text_xs().text_color(ui::muted()).child(
-                "Choose a location for each shortcut or drag it onto a location below. Drag rows to reorder. Profiles, Providers and Configuration stay at the bottom of vertical rails. Hidden tools remain available in Commands.",
-            ));
+        })
+        .child(visibility_row(
+            "layout-right-panel",
+            language::text(cx, "settings.appearance.layout.right_panel"),
+            language::text(cx, "settings.appearance.layout.right_panel_hint"),
+            profile.sidebar_visible,
+            |p, visible| p.sidebar_visible = visible,
+            cx,
+        ))
+        .child(visibility_row(
+            "layout-title-utilities",
+            language::text(cx, "settings.appearance.layout.title_utilities"),
+            language::text(cx, "settings.appearance.layout.title_utilities_hint"),
+            profile.title_utilities,
+            |p, visible| p.title_utilities = visible,
+            cx,
+        ))
+        .child(visibility_row(
+            "layout-original-controls",
+            language::text(cx, "settings.appearance.layout.original_controls"),
+            language::text(cx, "settings.appearance.layout.original_controls_hint"),
+            profile.original_controls,
+            |p, visible| p.original_controls = visible,
+            cx,
+        ))
+        .child(div().pt_2().child(ui::section_label(language::text(
+            cx,
+            "settings.appearance.layout.tool_placement",
+        ))))
+        .child(
+            div()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(language::text(
+                    cx,
+                    "settings.appearance.layout.tool_placement_hint",
+                )),
+        );
 
         // The four destinations are also drop targets. This makes it possible
         // to move a tool into an entirely empty rail without leaving settings.
@@ -590,7 +662,7 @@ impl SettingsView {
                             .truncate()
                             .text_center()
                             .text_xs()
-                            .child(placement.label()),
+                            .child(language::text(cx, placement.label_key())),
                     )
                     .child(
                         div()
@@ -619,7 +691,8 @@ impl SettingsView {
                     .border_b_1()
                     .border_color(ui::border().opacity(0.5))
                     .on_drag(LayoutDrag(tool), |drag, _, _, cx| {
-                        cx.new(|_| DragLabel(drag.0.label()))
+                        let label = language::text(cx, drag.0.label_key());
+                        cx.new(|_| DragLabel(label.into()))
                     })
                     .drag_over::<LayoutDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
                     .on_drop(cx.listener(move |this, drag: &LayoutDrag, _, cx| {
@@ -636,13 +709,18 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_sm().truncate().child(tool.label()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .truncate()
+                                    .child(language::text(cx, tool.label_key())),
+                            )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(ui::muted())
                                     .truncate()
-                                    .child(selected.label()),
+                                    .child(language::text(cx, selected.label_key())),
                             ),
                     )
                     .child(
@@ -661,7 +739,7 @@ impl SettingsView {
                                 .xsmall()
                                 .selected(selected == placement)
                                 .icon(Icon::new(placement_icon(placement)))
-                                .tooltip(placement.label())
+                                .tooltip(language::text(cx, placement.label_key()))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.edit_presentation(
@@ -680,7 +758,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(ui::muted())
-                        .child("Git History is available inside the Git panel."),
+                        .child(language::text(cx, "settings.appearance.layout.git_history")),
                 )
             })
             .child(rows)

@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
 
 impl SessionView {
@@ -19,10 +20,7 @@ impl SessionView {
         if !self.models.current.as_ref().is_some_and(|m| m.reasoning)
             || self.models.thinking_levels.is_empty()
         {
-            self.note(
-                "The current model does not offer reasoning effort levels.".into(),
-                cx,
-            );
+            self.note(language::text(cx, "session.picker.no_reasoning_levels"), cx);
             return;
         }
         self.set_model_picker(false, window, cx);
@@ -56,12 +54,17 @@ impl SessionView {
         };
         let moves = self.live.effort_moves;
         let weak = cx.entity().downgrade();
+        let effort_tip = format!(
+            "{} {current}. {}",
+            language::text(cx, "session.picker.effort.tooltip.prefix"),
+            language::text(cx, "session.picker.effort.tooltip.suffix"),
+        );
         let trigger = Button::new("thinking")
             .ghost()
             .xsmall()
             .text_color(ui::muted())
             .icon(Icon::new(effort_icon(&current)))
-            .tooltip(format!("Effort: {current}. How long the model thinks"))
+            .tooltip(effort_tip)
             .when(!tiny, |b| b.label(current.clone()));
         let toggle = weak.clone();
         Popover::new("effort-popover")
@@ -95,6 +98,7 @@ impl SessionView {
                     }
                 };
                 let (title, detail) = effort_copy(&current);
+                let (title, detail) = (language::text(cx, title), language::text(cx, detail));
                 let card = v_flex()
                     .p(rems(EFFORT_PAD / 16.))
                     .gap_3()
@@ -106,7 +110,10 @@ impl SessionView {
                                     .small()
                                     .text_color(ui::petal()),
                             )
-                            .child(ui::section_label("Effort"))
+                            .child(ui::section_label(language::text(
+                                cx,
+                                "session.picker.effort",
+                            )))
                             .child(div().flex_1())
                             .child(
                                 div()
@@ -251,26 +258,41 @@ fn effort_fill_w(fraction: f32) -> f32 {
     2. * EFFORT_INSET + EFFORT_KNOB + EFFORT_SPAN * fraction
 }
 
-/// The card's headline and what the level costs.
+/// The card's headline and what the level costs, as their keys.
 fn effort_copy(level: &str) -> (&'static str, &'static str) {
     match level {
         "off" => (
-            "No thinking",
-            "Answers right away: fastest, lightest on limits",
+            "session.picker.effort.off.title",
+            "session.picker.effort.off.detail",
         ),
-        "minimal" => ("A quick glance", "Barely thinks before answering"),
-        "low" => ("Light thinking", "Quick reasoning for simple tasks"),
-        "medium" => ("Balanced", "Thinks it through without dragging"),
+        "minimal" => (
+            "session.picker.effort.minimal.title",
+            "session.picker.effort.minimal.detail",
+        ),
+        "low" => (
+            "session.picker.effort.low.title",
+            "session.picker.effort.low.detail",
+        ),
+        "medium" => (
+            "session.picker.effort.medium.title",
+            "session.picker.effort.medium.detail",
+        ),
         "high" => (
-            "Deep thinking",
-            "Better on hard problems; uses limits faster",
+            "session.picker.effort.high.title",
+            "session.picker.effort.high.detail",
         ),
-        "xhigh" => ("Extra deep", "Long reasoning; consumes usage limits faster"),
+        "xhigh" => (
+            "session.picker.effort.xhigh.title",
+            "session.picker.effort.xhigh.detail",
+        ),
         "max" => (
-            "All in",
-            "Thinks as long as it takes; slowest and costliest",
+            "session.picker.effort.max.title",
+            "session.picker.effort.max.detail",
         ),
-        _ => ("Thinking", "How long the model reasons before answering"),
+        _ => (
+            "session.picker.effort.other.title",
+            "session.picker.effort.other.detail",
+        ),
     }
 }
 

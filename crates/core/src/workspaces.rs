@@ -118,6 +118,17 @@ pub fn pin_state_for_selection(
     Some(selected.iter().any(|&id| !is_pinned(id)))
 }
 
+/// Where a new tab asked to go at `to` lands among `len` tabs whose first
+/// `pinned_count` are pinned: pinned tabs stay ahead of the rest, so it is
+/// kept inside its own group, at the nearest end when `to` is outside it.
+pub fn slot_in_pin_group(to: usize, pinned: bool, pinned_count: usize, len: usize) -> usize {
+    if pinned {
+        to.min(pinned_count)
+    } else {
+        to.clamp(pinned_count, len)
+    }
+}
+
 /// The active tab index after closing tabs at `removed` indices.
 ///
 /// `len` is the original number of tabs; `active` is the original active
@@ -549,6 +560,18 @@ mod tests {
         assert_eq!(pin_state_for_selection(|id| id == 1, &[1, 2]), Some(true));
         assert_eq!(pin_state_for_selection(|_| false, &[1]), Some(true));
         assert_eq!(pin_state_for_selection(|_| true, &[]), None);
+    }
+
+    #[test]
+    fn a_new_tab_lands_inside_its_pin_group() {
+        // Two pinned tabs ahead of three others.
+        assert_eq!(slot_in_pin_group(1, true, 2, 5), 1);
+        assert_eq!(slot_in_pin_group(4, true, 2, 5), 2);
+        assert_eq!(slot_in_pin_group(0, false, 2, 5), 2);
+        assert_eq!(slot_in_pin_group(3, false, 2, 5), 3);
+        assert_eq!(slot_in_pin_group(9, false, 2, 5), 5);
+        // No pins: any slot up to the end.
+        assert_eq!(slot_in_pin_group(0, false, 0, 3), 0);
     }
 
     #[test]

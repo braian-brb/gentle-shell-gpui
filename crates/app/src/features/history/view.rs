@@ -26,6 +26,7 @@ use super::ops::Ask;
 use super::{GitSection, GraphMode, HistoryView, Line, OpenFullHistory, Outcome};
 use crate::features::git::{Scope, ops::Lfs};
 use crate::platform::ides;
+use crate::shared::language;
 use crate::shared::ui;
 
 const ROW_HEIGHT: f32 = 30.;
@@ -71,18 +72,22 @@ fn clip(text: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
-/// `2d ago` → `2d`, `just now` → `now`: the row's time column.
-fn short_time(now_ms: i64, secs: i64) -> String {
-    let text = relative_time(now_ms, secs * 1000);
-    text.strip_suffix(" ago")
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if text == "just now" {
-                "now".into()
-            } else {
-                text
-            }
-        })
+/// `2d ago` → `2d`, `hace 2 d` → `2 d`, `just now` → `now`: the row's time
+/// column. The count is composed once and then the language's word for the
+/// past is taken off the end it sits on, so both placements stay short.
+fn short_time(now_ms: i64, secs: i64, cx: &App) -> String {
+    let read = |key: &'static str| language::text(cx, key);
+    let text = relative_time(now_ms, secs * 1000, &read);
+    if text == read("date.relative.just_now") {
+        return read("date.relative.now");
+    }
+    let word = read("date.relative.ago");
+    let short = if read("date.relative.order") == "ago-count" {
+        text.strip_prefix(word.as_str())
+    } else {
+        text.strip_suffix(word.as_str())
+    };
+    short.unwrap_or(&text).to_string()
 }
 
 /// The author's picture in a circle, else their initials; a petal dot marks
@@ -235,7 +240,7 @@ impl HistoryView {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::X))
-                        .tooltip("Close pane")
+                        .tooltip(language::text(cx, "history.close_pane"))
                         .on_click(move |_, window, cx| {
                             window.dispatch_action(
                                 Box::new(crate::shared::pane::CloseViewer { pane: view }),
@@ -278,7 +283,9 @@ impl HistoryView {
                             .text_color(ui::fg())
                             .child(folder),
                     )
-                    .tooltip(|window, cx| ui::tooltip("Change folder").build(window, cx))
+                    .tooltip(|window, cx| {
+                        ui::tooltip(language::text(cx, "history.change_folder")).build(window, cx)
+                    })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(super::ChooseGitFolder))),
             )
             .child(self.refresh_button(cx))
@@ -290,7 +297,7 @@ impl HistoryView {
             .xsmall()
             .icon(Icon::new(IconName::RefreshCw))
             .loading(self.loading)
-            .tooltip("Refresh")
+            .tooltip(language::text(cx, "history.refresh"))
             .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
     }
 
@@ -301,16 +308,26 @@ impl HistoryView {
             .pb_1p5()
             .gap_1()
             .child(
-                ui::sidebar_section_tab(IconName::Diff, "Changes", 0, false)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(GitSection::Changes))),
+                ui::sidebar_section_tab(
+                    IconName::Diff,
+                    language::text(cx, "files.tree.tab.changes"),
+                    0,
+                    false,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(GitSection::Changes))),
             )
             .child(
-                ui::sidebar_section_tab(IconName::GitBranch, "Branches", 0, false)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(GitSection::Branches))),
+                ui::sidebar_section_tab(
+                    IconName::GitBranch,
+                    language::text(cx, "files.tree.tab.branches"),
+                    0,
+                    false,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(GitSection::Branches))),
             )
             .child(ui::sidebar_section_tab(
                 IconName::GitGraph,
-                "History",
+                language::text(cx, "files.tree.tab.history"),
                 0,
                 true,
             ))
@@ -328,13 +345,13 @@ impl HistoryView {
                 Button::new("git-graph-mode")
                     .ghost()
                     .xsmall()
-                    .label(mode.label())
+                    .label(language::text(cx, mode.label_key()))
                     .dropdown_caret(true)
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu(move |menu, _, cx| {
                         GraphMode::ALL.into_iter().fold(menu, |menu, target| {
                             let weak = weak.clone();
                             menu.item(
-                                PopupMenuItem::new(target.label())
+                                PopupMenuItem::new(language::text(cx, target.label_key()))
                                     .checked(mode == target)
                                     .on_click(move |_, _, cx| {
                                         let _ =
@@ -351,7 +368,7 @@ impl HistoryView {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::Maximize2))
-                        .tooltip("Open full Git history in a tab")
+                        .tooltip(language::text(cx, "history.open_full"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.emit(OpenFullHistory(this.toplevel.clone(), this.scope.clone()));
                         })),
@@ -369,11 +386,11 @@ impl HistoryView {
         let current = history.current.clone();
         let scope = history.scope.clone();
         let label = match &scope {
-            Scope::All => "All branches".to_string(),
+            Scope::All => language::text(cx, "history.scope.all_branches"),
             _ => history
                 .branch()
                 .map(str::to_string)
-                .unwrap_or_else(|| "Detached HEAD".into()),
+                .unwrap_or_else(|| language::text(cx, "history.scope.detached")),
         };
         let branches = history.branches.clone();
         let picker = {
@@ -388,7 +405,7 @@ impl HistoryView {
                     b.label(clip(&label, if wide { 28 } else { 16 }))
                 })
                 .dropdown_caret(true)
-                .dropdown_menu(move |menu, window, _| {
+                .dropdown_menu(move |menu, window, cx| {
                     let show = |label: String, target: Scope, checked: bool| {
                         let weak = weak.clone();
                         PopupMenuItem::new(label)
@@ -400,19 +417,25 @@ impl HistoryView {
                     };
                     let head = match &current {
                         Some(branch) => format!("HEAD · {branch}"),
-                        None => "HEAD (detached)".into(),
+                        None => language::text(cx, "history.scope.head_detached"),
                     };
                     let mut menu = menu
                         .max_h(rems(380. / 16.).to_pixels(window.rem_size()))
                         .scrollable(true)
                         .item(show(head, Scope::Head, scope == Scope::Head))
-                        .item(show("All branches".into(), Scope::All, scope == Scope::All));
+                        .item(show(
+                            language::text(cx, "history.scope.all_branches"),
+                            Scope::All,
+                            scope == Scope::All,
+                        ));
                     let others: Vec<&String> = branches
                         .iter()
                         .filter(|b| Some(*b) != current.as_ref())
                         .collect();
                     if !others.is_empty() {
-                        menu = menu.separator().label("Show branch");
+                        menu = menu
+                            .separator()
+                            .label(language::text(cx, "history.scope.show_branch"));
                         for branch in others {
                             menu = menu.item(show(
                                 branch.clone(),
@@ -465,16 +488,25 @@ impl HistoryView {
         let fetch = tool(
             "git-fetch",
             IconName::CloudDownload,
-            "Fetch".into(),
-            "Fetch all remotes".into(),
+            language::text(cx, "history.tool.fetch"),
+            language::text(cx, "history.tool.fetch_tip"),
         )
         .disabled(busy || !has_remote)
         .on_click(cx.listener(|this, _, _, cx| this.fetch(cx)));
+        let pull_label = format!(
+            "{}{}",
+            language::text(cx, "history.tool.pull"),
+            count(behind, "↓")
+        );
         let pull = tool(
             "git-pull",
             IconName::ArrowDownToLine,
-            format!("Pull{}", count(behind, "↓")),
-            format!("Pull · {}", self.pull_mode.label()),
+            pull_label,
+            format!(
+                "{} {}",
+                language::text(cx, "history.tool.pull_tip_prefix"),
+                language::text(cx, self.pull_mode.label_key())
+            ),
         )
         .disabled(busy || history.upstream.is_none())
         .on_click(cx.listener(|this, _, _, cx| this.pull(cx)));
@@ -485,14 +517,14 @@ impl HistoryView {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::ChevronDown))
-                .tooltip("Pull options")
+                .tooltip(language::text(cx, "history.tool.pull_options"))
                 .disabled(busy)
-                .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.label("Pull integration");
+                .dropdown_menu(move |menu, _, cx| {
+                    let mut menu = menu.label(language::text(cx, "history.tool.pull_integration"));
                     for mode in PullMode::ALL {
                         let weak = weak.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(mode.label())
+                            PopupMenuItem::new(language::text(cx, mode.label_key()))
                                 .checked(mode == chosen)
                                 .on_click(move |_, _, cx| {
                                     let _ =
@@ -502,7 +534,7 @@ impl HistoryView {
                     }
                     let weak = weak.clone();
                     menu.separator().item(
-                        PopupMenuItem::new("Fetch all remotes")
+                        PopupMenuItem::new(language::text(cx, "history.tool.fetch_tip"))
                             .icon(Icon::new(IconName::CloudDownload))
                             .on_click(move |_, _, cx| {
                                 let _ = weak.update(cx, |this, cx| this.fetch(cx));
@@ -513,10 +545,17 @@ impl HistoryView {
         let push = tool(
             "git-push",
             IconName::ArrowUpFromLine,
-            format!("Push{}", count(ahead, "↑")),
+            format!(
+                "{}{}",
+                language::text(cx, "history.tool.push"),
+                count(ahead, "↑")
+            ),
             match &history.upstream {
-                Some((upstream, ..)) => format!("Push to {upstream}"),
-                None => "Push (publishes the branch)".into(),
+                Some((upstream, ..)) => format!(
+                    "{} {upstream}",
+                    language::text(cx, "history.tool.push_tip_prefix")
+                ),
+                None => language::text(cx, "history.tool.push_publish"),
             },
         )
         .disabled(busy || !has_remote)
@@ -528,7 +567,7 @@ impl HistoryView {
                 "git-new-branch",
                 IconName::GitBranchPlus,
                 String::new(),
-                "New branch at HEAD".into(),
+                language::text(cx, "history.tool.new_branch"),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 let ask = Ask::Branch {
@@ -542,7 +581,7 @@ impl HistoryView {
             "git-stash",
             IconName::Archive,
             String::new(),
-            "Stash changes".into(),
+            language::text(cx, "history.tool.stash_tip"),
         )
         .disabled(busy || !history.dirty)
         .on_click(
@@ -552,7 +591,7 @@ impl HistoryView {
             "git-jump-head",
             IconName::LocateFixed,
             String::new(),
-            "Jump to HEAD".into(),
+            language::text(cx, "history.tool.jump_head"),
         )
         .disabled(false)
         .on_click(cx.listener(|this, _, _, cx| this.jump_to_head(cx)));
@@ -565,8 +604,8 @@ impl HistoryView {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::Ellipsis))
-                .tooltip("More actions")
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                .tooltip(language::text(cx, "history.tool.more"))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                     let item = |label: &'static str,
                                 icon: IconName,
                                 enabled: bool,
@@ -576,7 +615,7 @@ impl HistoryView {
                         &mut Context<HistoryView>,
                     )| {
                         let weak = weak.clone();
-                        PopupMenuItem::new(label)
+                        PopupMenuItem::new(language::text(cx, label))
                             .icon(Icon::new(icon))
                             .disabled(!enabled)
                             .on_click(move |_, window, cx| {
@@ -585,13 +624,13 @@ impl HistoryView {
                     };
                     let mut menu = menu
                         .item(item(
-                            "Fetch all remotes",
+                            "history.tool.fetch_tip",
                             IconName::CloudDownload,
                             !busy && has_remote,
                             |this, _, cx| this.fetch(cx),
                         ))
                         .item(item(
-                            "Add remote…",
+                            "history.menu.add_remote",
                             IconName::Globe,
                             !busy,
                             |this, window, cx| this.ask(Ask::Remote, String::new(), window, cx),
@@ -601,7 +640,7 @@ impl HistoryView {
                         for op in Lfs::ALL {
                             let weak = weak.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(op.label())
+                                PopupMenuItem::new(language::text(cx, op.label_key()))
                                     .icon(Icon::new(IconName::Database))
                                     .disabled(busy || (op == Lfs::Push && !has_remote))
                                     .on_click(move |_, _, cx| {
@@ -611,7 +650,7 @@ impl HistoryView {
                         }
                     }
                     menu = menu.separator().item(item(
-                        "Open terminal here",
+                        "history.menu.open_terminal",
                         IconName::SquareTerminal,
                         true,
                         |this, window, cx| this.open_terminal(window, cx),
@@ -619,19 +658,24 @@ impl HistoryView {
                     for ide in ides.iter() {
                         let (ide, root) = (ide.clone(), root.clone());
                         menu = menu.item(
-                            PopupMenuItem::new(format!("Open in {}", ide.name))
-                                .icon(Icon::new(IconName::CodeXml))
-                                .on_click(move |_, window, cx| {
-                                    if let Err(err) = ides::open(&ide, &root) {
-                                        window.push_notification(
-                                            Notification::error(format!(
-                                                "Couldn't open {}: {err}",
-                                                ide.name
-                                            )),
-                                            cx,
-                                        );
-                                    }
-                                }),
+                            PopupMenuItem::new(format!(
+                                "{} {}",
+                                language::text(cx, "history.menu.open_in_prefix"),
+                                ide.name
+                            ))
+                            .icon(Icon::new(IconName::CodeXml))
+                            .on_click(move |_, window, cx| {
+                                if let Err(err) = ides::open(&ide, &root) {
+                                    window.push_notification(
+                                        Notification::error(format!(
+                                            "{} {}: {err}",
+                                            language::text(cx, "history.menu.open_failed_prefix"),
+                                            ide.name
+                                        )),
+                                        cx,
+                                    );
+                                }
+                            }),
                         );
                     }
                     menu
@@ -693,7 +737,7 @@ impl HistoryView {
                         .flex_none()
                         .text_xs()
                         .text_color(ui::muted())
-                        .child(prompt.ask.title()),
+                        .child(prompt.ask.title(cx)),
                 )
                 .child(field(&prompt.first))
                 .when_some(prompt.second.as_ref(), |d, second| d.child(field(second)))
@@ -701,7 +745,7 @@ impl HistoryView {
                     Button::new("git-prompt-ok")
                         .outline()
                         .xsmall()
-                        .label(prompt.ask.confirm())
+                        .label(language::text(cx, prompt.ask.confirm_key()))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.submit_prompt(window, cx)),
                         ),
@@ -710,7 +754,7 @@ impl HistoryView {
                     Button::new("git-prompt-cancel")
                         .ghost()
                         .xsmall()
-                        .label("Cancel")
+                        .label(language::text(cx, "history.prompt.cancel"))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.cancel_prompt(window, cx)),
                         ),
@@ -745,16 +789,16 @@ impl HistoryView {
                                 .text_xs()
                                 .text_color(ui::fg())
                                 .child(format!(
-                                    "{} in progress. Resolve the conflicts and stage them in \
-                                     Changes, then continue.",
-                                    op.label()
+                                    "{} {}",
+                                    language::text(cx, op.label_key()),
+                                    language::text(cx, "history.banner.in_progress_suffix")
                                 )),
                         )
                         .child(
                             Button::new("git-continue")
                                 .outline()
                                 .xsmall()
-                                .label("Continue")
+                                .label(language::text(cx, "history.banner.continue"))
                                 .disabled(busy)
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.finish(op, false, cx)),
@@ -764,7 +808,7 @@ impl HistoryView {
                             Button::new("git-abort")
                                 .ghost()
                                 .xsmall()
-                                .label("Abort…")
+                                .label(language::text(cx, "history.banner.abort"))
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.confirm_abort(op, window, cx)
@@ -819,7 +863,10 @@ impl HistoryView {
                         .truncate()
                         .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
                         .text_color(ui::muted())
-                        .child(format!("Graph lanes {first}–{last} / {count}")),
+                        .child(format!(
+                            "{} {first}–{last} / {count}",
+                            language::text(cx, "history.graph.lanes_prefix")
+                        )),
                 )
                 .child(
                     Button::new("history-graph-left")
@@ -827,7 +874,7 @@ impl HistoryView {
                         .xsmall()
                         .icon(Icon::new(IconName::ChevronLeft))
                         .disabled(pan <= 0.01)
-                        .tooltip("Scroll all graph lanes left")
+                        .tooltip(language::text(cx, "history.graph.left"))
                         .on_click(cx.listener(|this, _, _, cx| this.pan_graph(-1., cx))),
                 )
                 .child(
@@ -836,7 +883,7 @@ impl HistoryView {
                         .xsmall()
                         .icon(Icon::new(IconName::ChevronRight))
                         .disabled(pan >= max_pan - 0.01)
-                        .tooltip("Scroll all graph lanes right")
+                        .tooltip(language::text(cx, "history.graph.right"))
                         .on_click(cx.listener(|this, _, _, cx| this.pan_graph(1., cx))),
                 ),
         )
@@ -942,12 +989,12 @@ impl HistoryView {
                                 d.text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
                             })
                             .text_color(ui::faint())
-                            .child("Uncommitted changes"),
+                            .child(language::text(cx, "history.row.uncommitted")),
                     )
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, _, cx| {
                         let weak = weak.clone();
                         menu.item(
-                            PopupMenuItem::new("Stash changes…")
+                            PopupMenuItem::new(language::text(cx, "history.row.stash_changes"))
                                 .icon(Icon::new(IconName::Archive))
                                 .on_click(move |_, window, cx| {
                                     let _ = weak.update(cx, |this, cx| {
@@ -1004,9 +1051,9 @@ impl HistoryView {
                         })
                         .text_color(ui::faint())
                         .child(if self.docked {
-                            format!("Earlier history ({count})")
+                            format!("{} ({count})", language::text(cx, "history.row.earlier"))
                         } else {
-                            "Earlier history".to_string()
+                            language::text(cx, "history.row.earlier")
                         }),
                 )
                 .when(self.loading, |d| {
@@ -1219,8 +1266,13 @@ impl HistoryView {
                             IconName::ChevronRight
                         }))
                         .tooltip(format!(
-                            "{} {count} loaded merged commits",
-                            if expanded { "Hide" } else { "Show" }
+                            "{} {count} {}",
+                            if expanded {
+                                language::text(cx, "history.row.merges_hide")
+                            } else {
+                                language::text(cx, "history.row.merges_show")
+                            },
+                            language::text(cx, "history.row.merges_suffix")
                         ))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1268,7 +1320,7 @@ impl HistoryView {
                         12.
                     }))
                     .text_color(ui::faint())
-                    .child(short_time(self.now_ms, commit.time)),
+                    .child(short_time(self.now_ms, commit.time, cx)),
             )
             .when(fit == Fit::Wide, |d| {
                 d.child(
@@ -1305,7 +1357,7 @@ impl HistoryView {
         let current = history.and_then(|h| h.current.clone());
         let has_remote = history.is_some_and(|h| !h.remotes.is_empty());
         let commits = self.commits.clone();
-        move |menu, _, _| {
+        move |menu, _, cx| {
             let commit = &commits[index];
             let hash = commit.hash.clone();
             let short = commit.short().to_string();
@@ -1342,14 +1394,14 @@ impl HistoryView {
             };
             let h = hash.clone();
             let mut menu = menu.item(row(
-                "Copy commit SHA".into(),
+                language::text(cx, "history.menu.copy_sha"),
                 IconName::Copy,
                 true,
                 Rc::new(move |this, _, cx| this.copy_hash(&h, cx)),
             ));
             let h = hash.clone();
             menu = menu.item(row(
-                "Copy commit message".into(),
+                language::text(cx, "history.menu.copy_message"),
                 IconName::Copy,
                 true,
                 Rc::new(move |this, _, cx| this.copy_message(h.clone(), cx)),
@@ -1358,7 +1410,10 @@ impl HistoryView {
             for branch in &branches {
                 let b = branch.clone();
                 menu = menu.item(row(
-                    format!("Switch to {branch}"),
+                    format!(
+                        "{} {branch}",
+                        language::text(cx, "history.menu.switch_prefix")
+                    ),
                     IconName::GitBranch,
                     !busy,
                     Rc::new(move |this, _, cx| this.switch(b.clone(), cx)),
@@ -1366,14 +1421,14 @@ impl HistoryView {
             }
             let h = hash.clone();
             menu = menu.item(row(
-                "Check out this commit".into(),
+                language::text(cx, "history.menu.checkout"),
                 IconName::GitCommitHorizontal,
                 !busy,
                 Rc::new(move |this, _, cx| this.checkout_detached(h.clone(), cx)),
             ));
             let (h, s) = (hash.clone(), short.clone());
             menu = menu.item(row(
-                "New branch here…".into(),
+                language::text(cx, "history.menu.new_branch_here"),
                 IconName::GitBranchPlus,
                 !busy,
                 Rc::new(move |this, window, cx| {
@@ -1386,7 +1441,7 @@ impl HistoryView {
             ));
             let (h, s) = (hash.clone(), short.clone());
             menu = menu.item(row(
-                "New tag here…".into(),
+                language::text(cx, "history.menu.new_tag_here"),
                 IconName::Tag,
                 !busy,
                 Rc::new(move |this, window, cx| {
@@ -1400,35 +1455,43 @@ impl HistoryView {
             menu = menu.separator();
             let h = hash.clone();
             menu = menu.item(row(
-                "Cherry-pick".into(),
+                language::text(cx, "history.menu.cherry_pick"),
                 IconName::Cherry,
                 !busy && !head,
                 Rc::new(move |this, _, cx| this.cherry_pick(h.clone(), merge, cx)),
             ));
             let h = hash.clone();
             menu = menu.item(row(
-                "Revert".into(),
+                language::text(cx, "history.menu.revert"),
                 IconName::Undo2,
                 !busy,
                 Rc::new(move |this, _, cx| this.revert(h.clone(), merge, cx)),
             ));
             let h = hash.clone();
             menu = menu.item(row(
-                format!("Reset {target} here, keep changes"),
+                format!(
+                    "{} {target} {}",
+                    language::text(cx, "history.menu.reset_keep_prefix"),
+                    language::text(cx, "history.menu.reset_keep_suffix")
+                ),
                 IconName::RefreshCw,
                 !busy && !head,
                 Rc::new(move |this, _, cx| this.reset(h.clone(), ResetMode::KeepChanges, cx)),
             ));
             let h = hash.clone();
             menu = menu.item(row(
-                format!("Reset {target} here, discard changes…"),
+                format!(
+                    "{} {target} {}",
+                    language::text(cx, "history.menu.reset_discard_prefix"),
+                    language::text(cx, "history.menu.reset_discard_suffix")
+                ),
                 IconName::TriangleAlert,
                 !busy,
                 Rc::new(move |this, window, cx| this.confirm_reset_discard(h.clone(), window, cx)),
             ));
             if head {
                 menu = menu.item(row(
-                    "Edit message…".into(),
+                    language::text(cx, "history.menu.edit_message"),
                     IconName::Pencil,
                     !busy,
                     Rc::new(|this, window, cx| this.reword(window, cx)),
@@ -1439,14 +1502,20 @@ impl HistoryView {
                 for tag in &tags {
                     let t = tag.clone();
                     menu = menu.item(row(
-                        format!("Push tag {tag}"),
+                        format!(
+                            "{} {tag}",
+                            language::text(cx, "history.menu.push_tag_prefix")
+                        ),
                         IconName::ArrowUpFromLine,
                         !busy && has_remote,
                         Rc::new(move |this, _, cx| this.push_tag(t.clone(), cx)),
                     ));
                     let t = tag.clone();
                     menu = menu.item(row(
-                        format!("Delete tag {tag}…"),
+                        format!(
+                            "{} {tag}…",
+                            language::text(cx, "history.menu.delete_tag_prefix")
+                        ),
                         IconName::Trash,
                         !busy,
                         Rc::new(move |this, window, cx| this.delete_tag(t.clone(), window, cx)),
@@ -1455,7 +1524,7 @@ impl HistoryView {
             }
             let (s, subj) = (short.clone(), subject.clone());
             menu.separator().item(row(
-                "Explain with the agent".into(),
+                language::text(cx, "history.menu.explain"),
                 IconName::Sparkles,
                 true,
                 Rc::new(move |this, window, cx| this.explain(&s, &subj, window, cx)),
@@ -1476,7 +1545,7 @@ impl HistoryView {
                     div()
                         .text_sm()
                         .text_color(ui::muted())
-                        .child("No loaded commit matches the filter."),
+                        .child(language::text(cx, "history.list.no_match")),
                 )
                 .into_any_element();
         }
@@ -1531,7 +1600,7 @@ impl HistoryView {
     }
 
     fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let state = |icon: IconName, text: &'static str| {
+        let state = |icon: IconName, text: String| {
             v_flex()
                 .flex_1()
                 .items_center()
@@ -1551,15 +1620,16 @@ impl HistoryView {
                 .text_sm()
                 .text_color(ui::muted())
                 .child(Spinner::new().small().color(ui::muted()))
-                .child("Reading history…")
+                .child(language::text(cx, "history.body.reading"))
                 .into_any_element(),
             Some(None) => state(
                 IconName::FolderGit,
-                "This folder isn't in a Git repository.",
+                language::text(cx, "history.body.not_a_repo"),
             ),
-            Some(Some(_)) if self.commits.is_empty() => {
-                state(IconName::GitCommitHorizontal, "No commits here yet.")
-            }
+            Some(Some(_)) if self.commits.is_empty() => state(
+                IconName::GitCommitHorizontal,
+                language::text(cx, "history.body.no_commits"),
+            ),
             Some(Some(_)) => v_flex()
                 .flex_1()
                 .min_h_0()
@@ -1603,7 +1673,9 @@ impl HistoryView {
                     .flex_none()
                     .text_xs()
                     .text_color(ui::faint())
-                    .child(relative_time(self.now_ms, commit.time * 1000)),
+                    .child(relative_time(self.now_ms, commit.time * 1000, &|key| {
+                        language::text(cx, key)
+                    })),
             )
             .child(div().flex_1())
             .child(
@@ -1619,7 +1691,7 @@ impl HistoryView {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Copy))
-                    .tooltip("Copy commit SHA")
+                    .tooltip(language::text(cx, "history.menu.copy_sha"))
                     .on_click(cx.listener(move |this, _, _, cx| this.copy_hash(&hash, cx))),
             )
             .child(
@@ -1627,7 +1699,7 @@ impl HistoryView {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Close))
-                    .tooltip("Close")
+                    .tooltip(language::text(cx, "history.detail.close"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.selected = None;
                         this.detail = None;
@@ -1640,23 +1712,27 @@ impl HistoryView {
                 .text_xs()
                 .text_color(ui::muted())
                 .child(Spinner::new().xsmall().color(ui::muted()))
-                .child("Reading the changes…")
+                .child(language::text(cx, "history.detail.reading_changes"))
                 .into_any_element(),
             Some(files) if files.is_empty() => div()
                 .text_xs()
                 .text_color(ui::faint())
                 .child(if commit.is_merge() {
-                    "No changes against the first parent."
+                    language::text(cx, "history.detail.no_changes_first_parent")
                 } else {
-                    "No file changes."
+                    language::text(cx, "history.detail.no_file_changes")
                 })
                 .into_any_element(),
             Some(files) => v_flex()
                 .gap_0p5()
                 .child(ui::section_label(format!(
-                    "{} {} changed",
+                    "{} {}",
                     files.len(),
-                    if files.len() == 1 { "file" } else { "files" }
+                    if files.len() == 1 {
+                        language::text(cx, "history.detail.file_changed")
+                    } else {
+                        language::text(cx, "history.detail.files_changed")
+                    }
                 )))
                 .children(
                     files
@@ -1668,38 +1744,46 @@ impl HistoryView {
         };
         Some(
             v_flex()
-                .id("git-detail")
+                .relative()
                 .flex_none()
                 .max_h(relative(DETAIL_SHARE))
-                .overflow_y_scroll()
                 .mx_2()
                 .mb_1()
-                .px_3()
-                .py_2()
-                .gap_2()
                 .rounded_lg()
                 .bg(ui::surface())
-                .child(header)
+                .overflow_hidden()
                 .child(
-                    div()
-                        .text_sm()
-                        .when(self.docked, |d| {
-                            d.text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
+                    v_flex()
+                        .id("git-detail")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.detail_scroll)
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .child(header)
+                        .child(
+                            div()
+                                .text_sm()
+                                .when(self.docked, |d| {
+                                    d.text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
+                                })
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ui::fg())
+                                .child(commit.subject.clone()),
+                        )
+                        .when_some(body, |d, body| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .whitespace_normal()
+                                    .text_color(ui::muted())
+                                    .child(body),
+                            )
                         })
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ui::fg())
-                        .child(commit.subject.clone()),
+                        .child(files),
                 )
-                .when_some(body, |d, body| {
-                    d.child(
-                        div()
-                            .text_xs()
-                            .whitespace_normal()
-                            .text_color(ui::muted())
-                            .child(body),
-                    )
-                })
-                .child(files)
+                .vertical_scrollbar(&self.detail_scroll)
                 .into_any_element(),
         )
     }
@@ -1732,7 +1816,11 @@ impl HistoryView {
             )
             .when_some(file.old_path.clone(), |d, old| {
                 d.tooltip(move |window, cx| {
-                    ui::tooltip(format!("Renamed from {old}")).build(window, cx)
+                    ui::tooltip(format!(
+                        "{} {old}",
+                        language::text(cx, "history.file.renamed_from_prefix")
+                    ))
+                    .build(window, cx)
                 })
             })
             .child(
@@ -1783,7 +1871,11 @@ impl HistoryView {
                                     .text_color(ui::danger())
                                     .child(format!("\u{2212}{removed}")),
                             ),
-                        _ => d.child(div().text_color(ui::faint()).child("binary")),
+                        _ => d.child(
+                            div()
+                                .text_color(ui::faint())
+                                .child(language::text(cx, "history.file.binary")),
+                        ),
                     }),
             )
             .into_any_element()
@@ -1829,7 +1921,7 @@ impl HistoryView {
         let grid: AnyElement = match shown {
             Some(shown) => {
                 let months = div().relative().h(px(14.)).children(
-                    activity::month_labels(shown)
+                    activity::month_labels(shown, &|key| language::text(cx, key))
                         .into_iter()
                         .map(|(column, name)| {
                             div()
@@ -1848,7 +1940,9 @@ impl HistoryView {
                                 if day.future {
                                     return div().size(px(cell)).into_any_element();
                                 }
-                                let summary = activity::day_summary(day, unit);
+                                let summary = activity::day_summary(day, unit, &|key| {
+                                    language::text(cx, key)
+                                });
                                 swatch(day.level)
                                     .id(("git-activity-day", w * 7 + d))
                                     .hover(|s| s.border_1().border_color(ui::fg().opacity(0.6)))
@@ -1864,7 +1958,7 @@ impl HistoryView {
             None => {
                 let (busy, text) = match &self.github {
                     Some(Err(why)) if !self.github_loading => (false, why.clone()),
-                    _ => (true, "Reading your GitHub contributions…".to_string()),
+                    _ => (true, language::text(cx, "history.activity.reading_github")),
                 };
                 h_flex()
                     .h(px(14. + 7. * cell + 6. * ACTIVITY_GAP))
@@ -1892,27 +1986,49 @@ impl HistoryView {
             .pt(px(14.))
             .gap(px(ACTIVITY_GAP))
             .children(
-                ["", "Mon", "", "Wed", "", "Fri", ""]
-                    .into_iter()
-                    .map(|label| {
-                        div()
-                            .h(px(cell))
-                            .flex()
-                            .items_center()
-                            .text_size(px(10.))
-                            .text_color(ui::faint())
-                            .child(label)
-                    }),
+                [
+                    "",
+                    "history.activity.mon",
+                    "",
+                    "history.activity.wed",
+                    "",
+                    "history.activity.fri",
+                    "",
+                ]
+                .into_iter()
+                .map(|label| {
+                    let label = if label.is_empty() {
+                        String::new()
+                    } else {
+                        language::text(cx, label)
+                    };
+                    div()
+                        .h(px(cell))
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.))
+                        .text_color(ui::faint())
+                        .child(label)
+                }),
             );
         let view = cx.entity().downgrade();
         let login = match (&self.github, source) {
-            (Some(Ok(calendar)), Source::GitHub) => Some(format!("@{} on GitHub", calendar.login)),
+            (Some(Ok(calendar)), Source::GitHub) => Some(format!(
+                "@{} {}",
+                calendar.login,
+                language::text(cx, "history.activity.on_github")
+            )),
             _ => None,
         };
         let heading = match shown {
             Some(shown) => activity::heading(activity::total(shown), shown.len(), unit),
-            None => "Your GitHub contributions".to_string(),
+            None => language::text(cx, "history.activity.your_contributions"),
         };
+        // The source switcher: the catalog's words for the repo and for GitHub.
+        let switcher = vec![
+            language::text(cx, "history.activity.source_repo"),
+            language::text(cx, "history.activity.source_github"),
+        ];
         let header = h_flex()
             .gap_2()
             .child(
@@ -1927,7 +2043,7 @@ impl HistoryView {
             )
             .child(ui::segmented(
                 "git-activity-source",
-                &["This repo", "GitHub"],
+                &switcher,
                 Some(usize::from(source == Source::GitHub)),
                 move |choice, _, cx| {
                     let source = if *choice == 1 {
@@ -1949,9 +2065,17 @@ impl HistoryView {
                     .truncate()
                     .when_some(login, |d, login| d.child(login)),
             )
-            .child(div().mr_1().child("Less"))
+            .child(
+                div()
+                    .mr_1()
+                    .child(language::text(cx, "history.activity.less")),
+            )
             .children((0..=4).map(swatch))
-            .child(div().ml_1().child("More"));
+            .child(
+                div()
+                    .ml_1()
+                    .child(language::text(cx, "history.activity.more")),
+            );
         Some(
             v_flex()
                 .flex_none()
@@ -1976,7 +2100,6 @@ impl HistoryView {
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> Div {
-        let _ = cx;
         let line = |icon: Option<(IconName, Hsla)>, text: String, color: Hsla| {
             h_flex()
                 .flex_1()
@@ -1995,7 +2118,7 @@ impl HistoryView {
                 .text_xs()
                 .text_color(ui::muted())
                 .child(Spinner::new().xsmall().color(ui::muted()))
-                .child(*doing),
+                .child(language::text(cx, doing)),
             (None, Some(Outcome::Done(text)), _) => line(
                 Some((IconName::CircleCheck, ui::success())),
                 text.clone(),
@@ -2011,18 +2134,27 @@ impl HistoryView {
             ),
             (None, None, Some(history)) if !self.commits.is_empty() => {
                 let shown = self.matched;
+                let of = language::text(cx, "history.footer.of");
                 let text = if self.filtering() {
-                    format!("{shown} of {} loaded commits match", self.commits.len())
+                    format!(
+                        "{shown} {of} {} {}",
+                        self.commits.len(),
+                        language::text(cx, "history.footer.matching")
+                    )
                 } else if self.mode == GraphMode::Smart {
                     format!(
-                        "{shown} visible · {} folded · {} of {} loaded",
+                        "{shown} {} · {} {} · {} {of} {} {}",
+                        language::text(cx, "history.footer.visible"),
                         self.commits.len().saturating_sub(shown),
+                        language::text(cx, "history.footer.folded"),
                         self.commits.len(),
-                        history.total
+                        history.total,
+                        language::text(cx, "history.footer.loaded")
                     )
                 } else {
                     format!(
-                        "Showing {} of {} commits",
+                        "{} {} {of} {} commits",
+                        language::text(cx, "history.footer.showing"),
                         self.commits.len(),
                         history.total
                     )
@@ -2093,7 +2225,7 @@ struct CommitCard {
 impl Render for CommitCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commit = &self.commits[self.index];
-        let detail = |label: &'static str, value: AnyElement| {
+        let detail = |label: String, value: AnyElement| {
             h_flex()
                 .gap_4()
                 .justify_between()
@@ -2115,7 +2247,11 @@ impl Render for CommitCard {
                 .child(div().text_color(ui::fg()).child(format!(
                     "{} {}",
                     stat.files,
-                    if stat.files == 1 { "file" } else { "files" }
+                    if stat.files == 1 {
+                        language::text(cx, "history.card.file")
+                    } else {
+                        language::text(cx, "history.card.files")
+                    }
                 )))
                 .child(
                     div()
@@ -2132,11 +2268,25 @@ impl Render for CommitCard {
                         .child(format!("\u{2212}{}", stat.deletions)),
                 )
                 .into_any_element(),
-            None if commit.is_merge() => text(format!("Merge of {} parents", commit.parents.len())),
-            None => text("Nothing".into()),
+            None if commit.is_merge() => text(format!(
+                "{} {} {}",
+                language::text(cx, "history.card.merge_of_prefix"),
+                commit.parents.len(),
+                if commit.parents.len() == 1 {
+                    language::text(cx, "history.card.parent")
+                } else {
+                    language::text(cx, "history.card.parents")
+                }
+            )),
+            None => text(language::text(cx, "history.card.nothing")),
         };
-        let coauthors = (!commit.coauthors.is_empty())
-            .then(|| format!("Co-authored with {}", commit.coauthors.join(", ")));
+        let coauthors = (!commit.coauthors.is_empty()).then(|| {
+            format!(
+                "{} {}",
+                language::text(cx, "history.card.coauthored_prefix"),
+                commit.coauthors.join(", ")
+            )
+        });
         ui::island(cx).w(rems(320. / 16.)).child(
             v_flex()
                 .p_3()
@@ -2182,7 +2332,10 @@ impl Render for CommitCard {
                     d.child(
                         v_flex()
                             .gap_1()
-                            .child(ui::section_label("References"))
+                            .child(ui::section_label(language::text(
+                                cx,
+                                "history.card.references",
+                            )))
                             .children(commit.refs.iter().map(|label| {
                                 let (name, color, icon) = match label {
                                     RefLabel::Branch(name) => (name, ui::fg(), IconName::GitBranch),
@@ -2213,7 +2366,7 @@ impl Render for CommitCard {
                         .rounded_lg()
                         .bg(ui::well())
                         .child(detail(
-                            "Commit",
+                            language::text(cx, "history.card.commit"),
                             div()
                                 .font_family(ui::mono())
                                 .text_size(ui::code_rems(12.))
@@ -2221,13 +2374,18 @@ impl Render for CommitCard {
                                 .child(commit.short().to_string())
                                 .into_any_element(),
                         ))
-                        .child(detail("Changed", changed))
+                        .child(detail(language::text(cx, "history.card.changed"), changed))
                         .child(detail(
-                            "Committed",
-                            text(relative_time(self.now_ms, commit.time * 1000)),
+                            language::text(cx, "history.card.committed"),
+                            text(relative_time(self.now_ms, commit.time * 1000, &|key| {
+                                language::text(cx, key)
+                            })),
                         ))
                         .when_some(self.branch.clone(), |d, branch| {
-                            d.child(detail("Branch", text(branch)))
+                            d.child(detail(
+                                language::text(cx, "history.card.branch"),
+                                text(branch),
+                            ))
                         }),
                 ),
         )

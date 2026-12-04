@@ -130,9 +130,11 @@ pub(crate) fn file_icon(name: &str) -> (IconName, Hsla) {
     }
 }
 
-/// `(highlighter token, label)` for a path. The token goes to the editor's
-/// syntect backend, which resolves names and extensions; `None` is plain text.
-fn language(path: &Path) -> (Option<&'static str>, &'static str) {
+/// `(highlighter token, the language's own name)` for a path. The token goes
+/// to the editor's syntect backend, which resolves names and extensions. A
+/// path no language claims is plain text — `(None, None)` — which the viewer
+/// names with its own text, in the interface language.
+fn content_language(path: &Path) -> (Option<&'static str>, Option<&'static str>) {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
@@ -168,9 +170,9 @@ fn language(path: &Path) -> (Option<&'static str>, &'static str) {
         (_, "cs") => ("csharp", "C#"),
         (_, "diff" | "patch") => ("diff", "Diff"),
         (_, "xml" | "svg") => ("xml", "XML"),
-        _ => return (None, "Plain text"),
+        _ => return (None, None),
     };
-    (Some(pick.0), pick.1)
+    (Some(pick.0), Some(pick.1))
 }
 
 fn human_size(bytes: u64) -> String {
@@ -197,14 +199,21 @@ fn status_color(status: char) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::{human_size, language};
+    use super::{content_language, human_size};
     use std::path::Path;
 
     #[test]
     fn languages_and_sizes() {
-        assert_eq!(language(Path::new("src/main.rs")), (Some("rust"), "Rust"));
-        assert_eq!(language(Path::new("Cargo.lock")), (Some("toml"), "TOML"));
-        assert_eq!(language(Path::new("LICENSE")), (None, "Plain text"));
+        assert_eq!(
+            content_language(Path::new("src/main.rs")),
+            (Some("rust"), Some("Rust"))
+        );
+        assert_eq!(
+            content_language(Path::new("Cargo.lock")),
+            (Some("toml"), Some("TOML"))
+        );
+        // Plain text is the viewer's own text, not a language's name.
+        assert_eq!(content_language(Path::new("LICENSE")), (None, None));
         assert_eq!(human_size(12), "12 B");
         assert_eq!(human_size(2048), "2.0 KB");
         assert_eq!(human_size(3 * 1024 * 1024), "3.0 MB");

@@ -48,11 +48,18 @@ fn response(request_id: &str, data: Value) -> UiRequest {
 /// A tab in a headless window that never starts a backend (drawing a tab
 /// starts one otherwise).
 fn tab(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+    tab_in(cx, std::env::temp_dir())
+}
+
+/// [`tab`] in the folder `cwd`.
+fn tab_in(
+    cx: &mut TestAppContext,
+    cwd: std::path::PathBuf,
+) -> (Entity<SessionView>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
-    let cwd = std::env::temp_dir();
     cx.add_window_view(|window, cx| {
         let mut view = SessionView::new(cwd, None, window, cx, false);
         view.backend.started = true;
@@ -813,8 +820,8 @@ fn the_jobs_chip_hides_while_the_session_has_no_jobs(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_jobs_card_lists_jobs_newest_first_with_their_status(cx: &mut TestAppContext) {
     let (view, cx) = three_jobs(cx);
-    let rows: Vec<(String, String)> = view.read_with(cx, |view, _| {
-        view.job_rows()
+    let rows: Vec<(String, String)> = view.read_with(cx, |view, cx| {
+        view.job_rows(cx)
             .iter()
             .map(|row| (row.id().to_string(), row.status()))
             .collect()
@@ -2288,7 +2295,7 @@ fn session_info_opens_existing_context_popover(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| {
         assert_eq!(
             view.usage.session_stats.as_deref(),
-            Some(&[("Total tokens", "1234".to_owned())][..])
+            Some(&[("session.details.total_tokens", "1234".to_owned())][..])
         );
         view.reset_conversation();
         assert!(view.usage.session_stats.is_none());
@@ -2842,7 +2849,7 @@ fn user_bubble_inline_code_selection_omits_matched_delimiters(cx: &mut TestAppCo
             view.sync_view(cx);
             view
         });
-        Selectable(session)
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
     });
     cx.run_until_parked();
     let bounds = cx.debug_bounds("user-text-0").expect("sent prompt");
@@ -2895,7 +2902,7 @@ fn user_bubble_authored_newlines_and_clipboard(cx: &mut TestAppContext) {
             view.sync_view(cx);
             view
         });
-        Selectable(session)
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
     });
     cx.run_until_parked();
     let bounds = cx.debug_bounds("user-text-0").expect("sent prompt");
@@ -2965,7 +2972,7 @@ fn user_bubble_list_and_fenced_code_preserved(cx: &mut TestAppContext) {
                 view.sync_view(cx);
                 view
             });
-            Selectable(session)
+            gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
         });
         cx.run_until_parked();
         let bounds = cx.debug_bounds("user-text-0").expect("sent prompt");
@@ -3019,7 +3026,7 @@ fn assert_user_bubble_copy(
             view.sync_view(cx);
             view
         });
-        Selectable(session)
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
     });
     cx.run_until_parked();
     let bounds = cx.debug_bounds("user-text-0").expect("sent prompt");
@@ -3199,7 +3206,7 @@ fn prompts<'a>(messages: &[&str], cx: &'a mut TestAppContext) -> &'a mut VisualT
             view.sync_view(cx);
             view
         });
-        Selectable(session)
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
     });
     cx.run_until_parked();
     cx
@@ -3270,7 +3277,7 @@ fn a_sent_strip_is_one_row_of_equal_tiles(cx: &mut TestAppContext) {
             view.sync_view(cx);
             view
         });
-        Selectable(session)
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
     });
     cx.run_until_parked();
 
@@ -4515,6 +4522,96 @@ fn ctrl_c_with_text_selected_copies_off_macos(cx: &mut TestAppContext) {
         assert!(!armed, "copying isn't a press");
         assert_eq!(clipboard, "exit");
     }
+}
+
+/// The prompt history's search field is the agent's too: off macOS Ctrl+C
+/// with its query selected copies it instead of counting as a press.
+#[gpui::test]
+fn ctrl_c_copies_a_selected_history_search_off_macos(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.prompt_history.record("Fix old tests");
+        view.open_history_picker(window, cx);
+        view.history_search
+            .update(cx, |state, cx| state.set_value("fix", window, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()))
+    });
+
+    cx.simulate_keystrokes("ctrl-c");
+    let armed = view.read_with(cx, |view, _| view.live.double_interrupt.armed().is_some());
+    let clipboard = cx.update(|_, cx| {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    });
+    if cfg!(target_os = "macos") {
+        assert!(armed);
+        assert_eq!(clipboard, "sentinel");
+    } else {
+        assert!(!armed, "copying isn't a press");
+        assert_eq!(clipboard, "fix");
+    }
+}
+
+/// Off macOS Ctrl+Insert copies what Ctrl+C would (text selected in the
+/// conversation, the composer's selection) and Shift+Insert pastes into a
+/// text field; neither is a Ctrl+C press.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_insert_copies_and_shift_insert_pastes_off_macos(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_tab(cx);
+    cx.update(|_, cx| crate::app::bind_app_shortcuts(cx));
+    view.update(cx, |view, cx| {
+        view.transcript
+            .items
+            .push(gentle_core::transcript::Item::User {
+                text: "fix the parser".into(),
+                images: Vec::new(),
+            });
+        view.sync_view(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let clipboard = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        })
+    };
+
+    let bounds = cx.debug_bounds("user-text-0").expect("the sent prompt");
+    let start = point(bounds.left() + px(1.), bounds.center().y);
+    let end = point(bounds.right() - px(1.), bounds.center().y);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.simulate_keystrokes("ctrl-insert");
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx), "fix the parser");
+
+    type_in_composer(&view, cx, "exit");
+    cx.simulate_keystrokes("ctrl-a ctrl-insert");
+    assert_eq!(clipboard(cx), "exit");
+    view.update_in(cx, |view, window, cx| {
+        view.prompt_history.record("Fix old tests");
+        view.open_history_picker(window, cx);
+    });
+    cx.simulate_keystrokes("shift-insert");
+    cx.run_until_parked();
+    let query = view.read_with(cx, |view, cx| {
+        view.history_search.read(cx).value().to_string()
+    });
+    assert_eq!(query, "exit");
+    assert!(view.read_with(cx, |view, _| view.live.double_interrupt.armed().is_none()));
 }
 
 /// Moving an agent to another folder asks first only when that would lose
@@ -6398,4 +6495,224 @@ fn bench_markdown_segments() {
     }
     let after = start.elapsed() / renders;
     println!("perf3 68: per render, 64 KB / 10 code blocks: before {before:?}, after {after:?}; kept source {} B -> 0", kept.len());
+}
+
+#[gpui::test]
+fn the_task_panel_opens_a_helpers_activity_and_a_jobs_output(cx: &mut TestAppContext) {
+    let (view, cx) = open(&[], cx);
+    cx.update(|_, cx| {
+        super::todo_style::set_test_style(gentle_core::todo_view::TodoStyle::Panel, cx)
+    });
+    view.update(cx, |view, cx| {
+        view.pane_width.set(1400.);
+        cx.notify();
+    });
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = asked.clone();
+    let _subscription = cx.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &super::SessionEvent, _| {
+            if let super::SessionEvent::OpenAgentActivity(id) = event {
+                seen.borrow_mut().push(id.clone());
+            }
+        })
+    });
+    assert!(
+        drawn(cx, "todo-panel"),
+        "the panel lists the helper and the job"
+    );
+    // A helper opens its activity the way the Helpers card's rows do.
+    click(cx, "todo-panel-agent");
+    assert_eq!(*asked.borrow(), ["agent-1"]);
+    view.update(cx, |view, cx| {
+        // The test window's root leaves the conversation narrow: keep the
+        // pane wide enough for the column.
+        view.pane_width.set(1400.);
+        cx.notify();
+    });
+    click(cx, "todo-panel-job");
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_panel.open);
+        assert!(view.agents_panel.tab == AgentsTab::Jobs);
+    });
+}
+
+/// A file the agent writes and then names in its answer shows as a path:
+/// neither the write's card nor an earlier message, both seen while the
+/// file wasn't there yet, keep the answer from finding it.
+#[gpui::test]
+fn a_path_the_agent_just_wrote_shows_in_its_answer(cx: &mut TestAppContext) {
+    use pi_rpc::Incoming;
+
+    let dir = std::env::temp_dir().join(format!("gs-just-wrote-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (view, cx) = tab_in(cx, dir.clone());
+    let send = |view: &Entity<SessionView>, cx: &mut VisualTestContext, events: Vec<Value>| {
+        view.update_in(cx, |view, window, cx| {
+            view.handle_batch(
+                events.into_iter().map(Incoming::Event).collect(),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    };
+    let path = "./My Folder/upper.txt";
+    let plan = format!("Next: `{path}`.");
+    send(
+        &view,
+        cx,
+        vec![
+            json!({"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": plan}]}}),
+            json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "toolUse", "content": [{"type": "text", "text": plan}]}}),
+            json!({"type": "tool_execution_start", "toolCallId": "w1", "toolName": "write",
+                    "args": {"path": path, "content": "HELLO"}}),
+        ],
+    );
+    assert!(!drawn(cx, "answer-path-6"), "not written yet");
+    assert!(drawn(cx, "step-row:Write:./My Folder/upper.txt"));
+    assert!(!drawn(cx, "tool-path:./My Folder/upper.txt"));
+
+    std::fs::create_dir_all(dir.join("My Folder")).unwrap();
+    std::fs::write(dir.join("My Folder/upper.txt"), "HELLO").unwrap();
+    let answer = format!("Created `{path}`.");
+    send(
+        &view,
+        cx,
+        vec![
+            json!({"type": "tool_execution_end", "toolCallId": "w1", "toolName": "write",
+                   "result": {"content": [{"type": "text", "text": "Wrote 5 bytes"}]}}),
+            json!({"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]}}),
+            json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": answer}]}}),
+        ],
+    );
+    assert!(drawn(cx, "answer-path-8"), "the answer names the new file");
+    assert!(
+        drawn(cx, "tool-path:./My Folder/upper.txt"),
+        "the finished write's card links its file"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Text selected in an answer copies with the shortcut, even with the
+/// composer focused, and with Copy from its right-click menu; either way a
+/// toast says it reached the clipboard.
+#[gpui::test]
+fn copying_an_answer_selection_says_so(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item};
+    use gpui_kit::base::TextSelection;
+
+    let (view, cx) = rooted_tab(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![Block::Text("the parser is fixed".into())],
+            streaming: false,
+            error: None,
+        });
+        view.sync_view(cx);
+        view.focus_composer(window, cx);
+    });
+    cx.run_until_parked();
+    let clipboard = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    };
+    let bounds = cx.debug_bounds("answer-0-0").expect("the answer is drawn");
+    let (start, end) = (
+        point(bounds.left() + px(1.), bounds.top() + px(8.)),
+        point(bounds.right() - px(1.), bounds.top() + px(8.)),
+    );
+    let select = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert_eq!(
+                TextSelection::selected_text(window, cx).trim(),
+                "the parser is fixed"
+            );
+        });
+    };
+    select(cx);
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx).as_deref(), Some("the parser is fixed"));
+    assert_eq!(warnings(cx), 1);
+
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+    select(cx);
+    cx.simulate_mouse_down(start, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(start, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx).as_deref(), Some("the parser is fixed"));
+    assert_eq!(warnings(cx), 2);
+}
+
+/// A path in an answer keeps its own right-click menu while text is
+/// selected: the click on it opens the path's menu, not the answer's Copy.
+#[gpui::test]
+fn a_path_keeps_its_menu_over_an_answer_selection(cx: &mut TestAppContext) {
+    let name = format!("gs-copy-chip-{}.txt", std::process::id());
+    let file = std::env::temp_dir().join(&name);
+    std::fs::write(&file, "x").unwrap();
+    let (view, cx) = rooted_tab(cx);
+    let text = format!("Wrote `./{name}` today");
+    view.update_in(cx, |view, window, cx| {
+        view.handle_batch(
+            [
+                json!({"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}),
+                json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": text}]}}),
+            ]
+            .into_iter()
+            .map(pi_rpc::Incoming::Event)
+            .collect(),
+            window,
+            cx,
+        );
+    });
+    assert!(drawn(cx, "answer-path-6"), "the file shows as a path");
+    let answer = cx.debug_bounds("answer-0-0").expect("the answer is drawn");
+    let (start, end) = (
+        point(answer.left() + px(1.), answer.top() + px(8.)),
+        point(answer.right() - px(1.), answer.top() + px(8.)),
+    );
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+        let selected = gpui_kit::base::TextSelection::selected_text(window, cx);
+        assert!(selected.contains("today"), "{selected}");
+    });
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+
+    let chip = cx.debug_bounds("answer-path-6").unwrap().center();
+    cx.simulate_mouse_down(chip, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(chip, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    // The path's menu ends with Copy path.
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    let copied = cx
+        .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        .unwrap_or_default();
+    assert!(
+        copied.ends_with(&name) && !copied.contains("Wrote"),
+        "{copied}"
+    );
+    assert_eq!(warnings(cx), 0, "no copied toast from the answer's menu");
+    let _ = std::fs::remove_file(file);
 }

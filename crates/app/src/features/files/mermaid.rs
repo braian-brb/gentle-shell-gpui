@@ -22,6 +22,7 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, SharedUri, Styled as _, Task, div,
 };
 
+use crate::features::setup::Words;
 use crate::shared::ui;
 
 /// How a document's images name a drawn diagram: `mermaid:<key>`.
@@ -139,12 +140,16 @@ pub fn install(cx: &mut App) {
         cx.update_global::<RendererState, _>(|state, _| state.renderer = renderer);
     };
     set(Renderer::Installing("Starting the download…".into()), cx);
+    let words = Words::read(cx);
     let (tx, rx) = async_channel::unbounded::<String>();
     let task = cx.spawn(async move |cx| {
         let work = cx.background_executor().spawn(async move {
-            crate::features::setup::install_diagram_renderer(&move |line| {
-                let _ = tx.try_send(line);
-            })
+            crate::features::setup::install_diagram_renderer(
+                &move |line| {
+                    let _ = tx.try_send(line);
+                },
+                &words,
+            )
         });
         while let Ok(line) = rx.recv().await {
             let line = line.trim().to_string();

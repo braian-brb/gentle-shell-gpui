@@ -27,8 +27,8 @@ pub use gentle_core::git::status::{
 };
 pub use log::{History, Scope, earlier, history, history_mode};
 pub use refs::{
-    StashAction, add_worktree, checkout_remote, folder_contents, refs_snapshot, remove_worktree,
-    stash, unlock_worktree,
+    StashAction, add_worktree, checkout_remote, folder_contents, other_worktree_at, refs_snapshot,
+    remove_worktree, stash, unlock_worktree,
 };
 pub use snapshot::snapshot;
 
@@ -79,6 +79,16 @@ pub fn repository_path(root: &Path, toplevel: &Path) -> Option<String> {
     gentle_core::git::repo::nested_repository(
         &root.to_string_lossy(),
         &toplevel.to_string_lossy(),
+        home.as_deref().map(|h| h.to_string_lossy()).as_deref(),
+        cfg!(any(windows, target_os = "macos")),
+    )
+}
+
+/// `path` for display, shortened with `~` under the home folder.
+pub fn short_path(path: &Path) -> String {
+    let home = dirs::home_dir();
+    gentle_core::git::repo::shortened(
+        &path.to_string_lossy(),
         home.as_deref().map(|h| h.to_string_lossy()).as_deref(),
         cfg!(any(windows, target_os = "macos")),
     )
@@ -279,6 +289,16 @@ mod tests {
             (main.path.as_path(), main.branch.as_deref()),
             (top.as_path(), Some("main"))
         );
+        // A tab working in a worktree, or below it, other than the shown
+        // one's; its own worktree and folders outside the repository are not.
+        assert_eq!(
+            other_worktree_at(&top, &feature.join("src")),
+            Some(feature.clone())
+        );
+        assert_eq!(other_worktree_at(&top, &dir), None);
+        assert_eq!(other_worktree_at(&top, &siblings), None);
+        assert_eq!(other_worktree_at(&linked, &top), Some(top.clone()));
+        assert_eq!(other_worktree_at(&linked, &feature), None);
         // Gentle Shell's review candidate views stay out, from either side.
         let view = gentle_core::git::refs::candidate_views(&top.join(".git")).join("0b1c");
         let view_arg = view.to_string_lossy().into_owned();

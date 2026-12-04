@@ -62,6 +62,8 @@ pub use live::todo_records;
 pub use panel::PanelView;
 pub use templates::{TemplatesEvent, TemplatesView};
 
+use crate::shared::language;
+
 /// The id of the app's own todo checklist (never a `gentle_ui` id: those
 /// are slugs without ":").
 pub const TODO_SURFACE: &str = "app:todo";
@@ -270,16 +272,18 @@ fn is_surface(item: &Item) -> bool {
     }
 }
 
-fn tool_title(args: &serde_json::Value, snapshot: Option<&Snapshot>) -> String {
-    snapshot
+fn tool_title(args: &serde_json::Value, snapshot: Option<&Snapshot>, cx: &App) -> String {
+    if let Some(title) = snapshot
         .map(|s| s.title.as_str())
         .or(args["title"].as_str())
         .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| match args["kind"].as_str().unwrap_or_default() {
-            "html" => "HTML",
-            kind => panel::default_title(kind),
-        })
-        .to_string()
+    {
+        return title.to_string();
+    }
+    match args["kind"].as_str().unwrap_or_default() {
+        "html" => language::text(cx, "genui.panel.title.html"),
+        kind => panel::default_title(kind, cx),
+    }
 }
 
 impl GenUi {
@@ -535,7 +539,7 @@ impl GenUi {
             .or_else(|| pinned.last().map(|(id, ..)| id))
             .cloned()
             .unwrap_or_default();
-        Some(pinned::panel(&pinned, &shown, self.expanded.as_deref()))
+        Some(pinned::panel(&pinned, &shown, self.expanded.as_deref(), cx))
     }
 
     /// Open the templates manager (`view`, whose events `subscription`
@@ -651,21 +655,21 @@ impl GenUi {
             return div().into_any_element();
         };
         let snapshot = genui::snapshot(details);
-        let title = tool_title(args, snapshot.as_ref());
+        let title = tool_title(args, snapshot.as_ref(), cx);
         match status {
             // A review that waits for the user's decisions shows while the
             // call runs (its partial result carries the surface).
-            ToolStatus::Running if snapshot.is_none() => return view::drawing_card(&title),
+            ToolStatus::Running if snapshot.is_none() => return view::drawing_card(&title, cx),
             ToolStatus::Running => {}
             ToolStatus::Failed => return view::failed_card(&title, output),
             ToolStatus::Done => {}
         }
         if self.closed.contains(&ix) {
-            return view::superseded_row(&title, 0, true);
+            return view::superseded_row(&title, 0, true, cx);
         }
         match self.render_home(ix, &title, cx) {
             Some(live) => live,
-            None => view::superseded_row(&title, snapshot.map_or(0, |s| s.version), false),
+            None => view::superseded_row(&title, snapshot.map_or(0, |s| s.version), false, cx),
         }
     }
 
@@ -675,10 +679,10 @@ impl GenUi {
         let id = self.homes.get(&ix)?;
         let surface = self.surfaces.get(id)?;
         if self.expanded.as_ref() == Some(id) {
-            return Some(view::expanded_row(surface.clone(), title));
+            return Some(view::expanded_row(surface.clone(), title, cx));
         }
         if self.pins.contains(id) {
-            return Some(view::pinned_row(surface.clone(), title));
+            return Some(view::pinned_row(surface.clone(), title, cx));
         }
         Some(
             div()
@@ -698,6 +702,6 @@ impl GenUi {
     pub fn render_event(&self, ix: usize, details: &serde_json::Value, cx: &App) -> AnyElement {
         let title = details["title"].as_str().unwrap_or_default();
         self.render_home(ix, title, cx)
-            .unwrap_or_else(|| view::event_card(details))
+            .unwrap_or_else(|| view::event_card(details, cx))
     }
 }

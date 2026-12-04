@@ -5,6 +5,15 @@ use std::time::Duration;
 
 use gentle_core::engram::{Observation, encode, parse_observations, recent_page};
 
+/// The text an error the screen shows is made of. These requests run on the
+/// background executor, where there is no `&App` to read the interface
+/// language from, so the screen builds them before handing the job over.
+pub(super) struct Words {
+    pub(super) not_running: String,
+    pub(super) answered: String,
+    pub(super) without_json: String,
+}
+
 /// `ENGRAM_URL`, else `ENGRAM_PORT` on loopback, else Engram's default port.
 fn base_url() -> String {
     if let Ok(url) = std::env::var("ENGRAM_URL")
@@ -19,8 +28,8 @@ fn base_url() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-fn get(path: &str) -> Result<serde_json::Value, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+fn get(path: &str, words: &Words) -> Result<serde_json::Value, String> {
+    let agent: ureq::Agent = crate::shared::http::config()
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(8)))
@@ -32,31 +41,29 @@ fn get(path: &str) -> Result<serde_json::Value, String> {
     {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
-    let mut response = request.call().map_err(|_| {
-        "Engram is not running. Gentle Shell starts it with the first session.".to_string()
-    })?;
+    let mut response = request.call().map_err(|_| words.not_running.clone())?;
     let status = response.status().as_u16();
     let body = response
         .body_mut()
         .read_to_string()
         .map_err(|e| e.to_string())?;
     let json: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|_| format!("Engram answered {status} without JSON"))?;
+        .map_err(|_| format!("{} {status} {}", words.answered, words.without_json))?;
     if !(200..300).contains(&status) {
         return Err(json["error"]
             .as_str()
             .map(str::to_string)
-            .unwrap_or_else(|| format!("Engram answered {status}")));
+            .unwrap_or_else(|| format!("{} {status}", words.answered)));
     }
     Ok(json)
 }
 
 /// The project Engram assigns to `cwd` (`GET /project/current`).
-pub(super) fn current_project(cwd: &std::path::Path) -> Option<String> {
-    let json = get(&format!(
-        "/project/current?cwd={}",
-        encode(&cwd.to_string_lossy())
-    ))
+pub(super) fn current_project(cwd: &std::path::Path, words: &Words) -> Option<String> {
+    let json = get(
+        &format!("/project/current?cwd={}", encode(&cwd.to_string_lossy())),
+        words,
+    )
     .ok()?;
     json["project"]
         .as_str()
@@ -72,6 +79,7 @@ pub(super) fn load(
     project: Option<&str>,
     query: &str,
     shown: usize,
+    words: &Words,
 ) -> Result<(Vec<Observation>, bool), String> {
     let scope = match project {
         Some(p) => format!("project={}", encode(p)),
@@ -83,7 +91,7 @@ pub(super) fn load(
     } else {
         format!("/search?q={}&{scope}&limit=40", encode(query.trim()))
     };
-    match get(&path) {
+    match get(&path, words) {
         Ok(value) if recent => Ok(recent_page(parse_observations(value), shown)),
         Ok(value) => Ok((parse_observations(value), false)),
         // A project Engram has never seen simply has no memories yet.
@@ -94,6 +102,6 @@ pub(super) fn load(
 
 /// One observation (`GET /observations/{id}`), for a memory the session
 /// status points at that the loaded page doesn't hold.
-pub(super) fn observation(id: i64) -> Option<Observation> {
-    serde_json::from_value(get(&format!("/observations/{id}")).ok()?).ok()
+pub(super) fn observation(id: i64, words: &Words) -> Option<Observation> {
+    serde_json::from_value(get(&format!("/observations/{id}"), words).ok()?).ok()
 }

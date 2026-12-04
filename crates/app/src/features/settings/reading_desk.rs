@@ -11,7 +11,7 @@ use gpui_kit::*;
 use super::SettingsView;
 use super::fonts::effective_family;
 use crate::shared::themes::{self, FontSlot, Fonts, Themes};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// Every tile has the same fixed bands, at 100 % zoom, so the three stay
 /// aligned whatever family or size each one previews: the glyph band draws
@@ -41,6 +41,8 @@ fn line(runs: impl IntoIterator<Item = Div>) -> Div {
 /// Family, size and the tile's look for one slot.
 struct Spec {
     slot: FontSlot,
+    /// The slot's name, as the caption draws it.
+    caption: String,
     family: SharedString,
     size: Pixels,
     /// The size as the user typed it (at 100 % zoom), for the caption.
@@ -65,7 +67,10 @@ impl SettingsView {
                 .xsmall()
                 .text_color(ui::faint()),
             )
-            .child(ui::section_label("Reading desk"))
+            .child(ui::section_label(language::text(
+                cx,
+                "settings.appearance.reading_desk.section",
+            )))
             .child(
                 div()
                     .ml_auto()
@@ -76,9 +81,9 @@ impl SettingsView {
                         ui::faint()
                     })
                     .child(if previewing {
-                        "Previewing · click or Enter to apply"
+                        language::text(cx, "settings.appearance.reading_desk.previewing")
                     } else {
-                        "Live preview"
+                        language::text(cx, "settings.appearance.reading_desk.live")
                     }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -89,15 +94,16 @@ impl SettingsView {
         if open {
             let interface = ui::default_interface(cx);
             let zoom = f32::from(cx.global::<Themes>().interface_size) / 100.;
-            desk = desk.child(desk_tiles(&preview, &interface, zoom));
+            desk = desk.child(desk_tiles(&preview, &interface, zoom, cx));
         }
         desk
     }
 }
 
-fn desk_tiles(fonts: &Fonts, default_interface: &SharedString, zoom: f32) -> Div {
-    let spec = |slot| Spec {
+fn desk_tiles(fonts: &Fonts, default_interface: &SharedString, zoom: f32, cx: &App) -> Div {
+    let spec = |slot, caption: String| Spec {
         slot,
+        caption,
         family: effective_family(fonts, slot, default_interface),
         size: px(fonts.size(slot) * zoom),
         points: fonts.size(slot),
@@ -105,9 +111,18 @@ fn desk_tiles(fonts: &Fonts, default_interface: &SharedString, zoom: f32) -> Div
     };
     h_flex()
         .gap_3()
-        .child(interface_tile(spec(FontSlot::Interface)))
-        .child(code_tile(spec(FontSlot::Code)))
-        .child(terminal_tile(spec(FontSlot::Terminal)))
+        .child(interface_tile(spec(
+            FontSlot::Interface,
+            language::text(cx, "settings.appearance.reading_desk.interface"),
+        )))
+        .child(code_tile(spec(
+            FontSlot::Code,
+            language::text(cx, "settings.appearance.reading_desk.code"),
+        )))
+        .child(terminal_tile(spec(
+            FontSlot::Terminal,
+            language::text(cx, "settings.appearance.reading_desk.terminal"),
+        )))
 }
 
 /// The theme card's frame: a preview well over a caption naming the slot,
@@ -118,11 +133,7 @@ fn tile(spec: &Spec, glyphs: &'static str, accessory: Option<Div>, preview: Div,
         .gap_1()
         .px(px(2.))
         .text_xs()
-        .child(div().text_color(ui::muted()).child(match spec.slot {
-            FontSlot::Interface => "Interface",
-            FontSlot::Code => "Code",
-            FontSlot::Terminal => "Terminal",
-        }))
+        .child(div().text_color(ui::muted()).child(spec.caption.clone()))
         .child(
             div()
                 .flex_1()

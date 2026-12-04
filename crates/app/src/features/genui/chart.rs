@@ -18,7 +18,7 @@ use gpui_kit::*;
 
 use super::motion::Tween;
 use super::panel::{Body, PanelView};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// Room around the plot (px at 100 %) for tick labels and titles.
 const LEFT: f32 = 44.;
@@ -540,6 +540,7 @@ impl PanelView {
         // The selected value, to ask about.
         let details = s.selected.and_then(|(si, i)| {
             let (title, value) = target.mark_text(si, i)?;
+            let ask_label = language::text(cx, "genui.chart.ask");
             Some(
                 ui::island(cx)
                     .absolute()
@@ -572,7 +573,7 @@ impl PanelView {
                                     .xsmall()
                                     .text_color(ui::muted())
                                     .icon(Icon::new(IconName::MessageSquare))
-                                    .label("Ask about this")
+                                    .label(ask_label)
                                     .on_click(cx.listener(|this, _, _, cx| this.ask_point(cx))),
                             ),
                         ),

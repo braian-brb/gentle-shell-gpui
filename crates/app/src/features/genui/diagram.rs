@@ -15,6 +15,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
 use super::motion::{Arrival, ViewTween};
+use crate::shared::language;
 
 /// Zoom limits, as a factor of the interface size.
 pub(super) const MIN_ZOOM: f32 = 0.2;
@@ -771,18 +772,23 @@ impl DiagramView {
             }
             _ => return,
         };
-        let field = |value: String,
-                     placeholder: &'static str,
-                     window: &mut Window,
-                     cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .default_value(value)
-            })
-        };
-        let tech = tech.map(|t| field(t, "Tech (e.g. Postgres)", window, cx));
-        let description = field(description.unwrap_or_default(), "Description", window, cx);
+        let field =
+            |value: String, placeholder: String, window: &mut Window, cx: &mut Context<Self>| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .default_value(value)
+                })
+            };
+        let tech_placeholder = language::text(cx, "genui.diagram.tech_placeholder");
+        let description_placeholder = language::text(cx, "genui.diagram.description_placeholder");
+        let tech = tech.map(|t| field(t, tech_placeholder, window, cx));
+        let description = field(
+            description.unwrap_or_default(),
+            description_placeholder,
+            window,
+            cx,
+        );
         let mut subscriptions = Vec::new();
         for input in tech.iter().chain([&description]) {
             subscriptions.push(cx.subscribe_in(
@@ -907,9 +913,8 @@ impl DiagramView {
 
     pub(super) fn note_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.note.is_none() {
-            self.note = Some(cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Add a note for the agent (optional)")
-            }));
+            let placeholder = language::text(cx, "genui.diagram.note_placeholder");
+            self.note = Some(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
         }
     }
 

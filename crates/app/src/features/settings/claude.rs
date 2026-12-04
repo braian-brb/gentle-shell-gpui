@@ -1,20 +1,23 @@
-//! The Claude bridge: Claude Code's sign-in (probed, briefly reused) and the
-//! bridge's plan in `claude-bridge.json`.
+//! The Claude bridge: Claude Code's sign-in (probed, briefly reused), the
+//! bridge's plan in `claude-bridge.json` and, read only, Gentle Shell's
+//! accounts per profile in `claude-profile-accounts.json`.
 
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use gentle_core::profiles::{AccountsProblem, ClaudeAccounts};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::file_cache::Stamp;
 use serde_json::Value;
 
-use super::layout::{or_dash, row, section};
+use super::layout::{pending_row, row, section};
 use super::snapshot::{Snapshot, read_json};
 use super::{SettingsEvent, SettingsView};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// One probe result and what it was valid for.
 struct Probe<T> {
@@ -23,9 +26,23 @@ struct Probe<T> {
     value: T,
 }
 
+/// Claude Code's sign-in, as `claude auth status` reports it. The probe runs
+/// off the interface's thread, so it reports what it found and the screen puts
+/// it in words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClaudeAuth {
+    /// Claude Code is not installed on this machine.
+    NotInstalled,
+    /// Signed in, with the method it reported (`claude.ai`, …).
+    SignedIn(String),
+    NotSignedIn,
+    /// `claude auth status` gave no answer.
+    NoAnswer,
+}
+
 /// `claude auth status`, reused briefly: reopening Configuration should not
 /// start Node every time.
-static CLAUDE_AUTH: Mutex<Option<Probe<Option<String>>>> = Mutex::new(None);
+static CLAUDE_AUTH: Mutex<Option<Probe<Option<ClaudeAuth>>>> = Mutex::new(None);
 const CLAUDE_AUTH_TTL: Duration = Duration::from_secs(60);
 
 /// Run `claude auth status` again next time (after anything that may change it).
@@ -35,11 +52,11 @@ pub fn forget_claude_auth() {
 
 /// The bridge rides on Claude Code's own login. Also re-run when Claude
 /// Code's `~/.claude.json` (it records the signed-in account) changes.
-pub(super) fn claude_auth_status() -> Option<String> {
+pub(super) fn claude_auth_status() -> Option<ClaudeAuth> {
     let stamp = dirs::home_dir().and_then(|home| Stamp::of(&home.join(".claude.json")));
     reuse_or_run(&CLAUDE_AUTH, Instant::now(), CLAUDE_AUTH_TTL, stamp, || {
         let Some(program) = pi_rpc::find_program("claude") else {
-            return Some("Claude Code is not installed".into());
+            return Some(ClaudeAuth::NotInstalled);
         };
         let mut claude = pi_rpc::command(program);
         claude
@@ -52,15 +69,14 @@ pub(super) fn claude_auth_status() -> Option<String> {
         match pi_rpc::output_within(&mut claude, Duration::from_secs(15)) {
             Some((_, stdout)) => serde_json::from_str::<Value>(&stdout).ok().map(|v| {
                 if v["loggedIn"] == true {
-                    format!(
-                        "signed in ({})",
-                        v["authMethod"].as_str().unwrap_or("claude.ai")
+                    ClaudeAuth::SignedIn(
+                        v["authMethod"].as_str().unwrap_or("claude.ai").to_string(),
                     )
                 } else {
-                    "not signed in — run `claude auth login`".to_string()
+                    ClaudeAuth::NotSignedIn
                 }
             }),
-            None => Some("Claude Code didn't answer `claude auth status`".into()),
+            None => Some(ClaudeAuth::NoAnswer),
         }
     })
 }
@@ -118,17 +134,25 @@ impl SettingsView {
         match save_bridge_plan(&agent, plan) {
             Ok(()) => {
                 self.package.log = vec![format!(
-                    "Claude bridge plan set to {plan}. New sessions use it."
+                    "{} {plan}. {}",
+                    language::text(cx, "settings.models.claude.plan_set"),
+                    language::text(cx, "settings.models.claude.plan_set_hint")
                 )];
                 cx.emit(SettingsEvent::Changed);
             }
-            Err(e) => self.package.log = vec![format!("Could not write claude-bridge.json: {e}")],
+            Err(e) => {
+                self.package.log = vec![format!(
+                    "{} {e}",
+                    language::text(cx, "settings.models.claude.couldnt_write")
+                )]
+            }
         }
         self.reload(cx);
     }
 
-    /// An existing bridge install: its package, Claude Code's sign-in and the
-    /// Pro/Max plan. `None` without the bridge: the app doesn't offer it.
+    /// An existing bridge install: its package, Claude Code's sign-in, Gentle
+    /// Shell's accounts per profile and the Pro/Max plan. `None` without the
+    /// bridge: the app doesn't offer it.
     pub(super) fn bridge_section(&self, s: &Snapshot, cx: &mut Context<Self>) -> Option<Div> {
         if !s.has_package("npm:pi-claude-bridge") {
             return None;
@@ -138,29 +162,98 @@ impl SettingsView {
             Some("pro") | None => Some(0),
             Some(_) => None,
         };
+        let plans = vec![
+            language::text(cx, "settings.models.claude.choice_plan_pro"),
+            language::text(cx, "settings.models.claude.choice_plan_max"),
+        ];
+        let claude = s.claude_code.as_ref().map_or_else(
+            || language::text(cx, "settings.models.claude.checking"),
+            |auth| describe_auth(auth, cx),
+        );
         Some(
-            section(IconName::Bot, "Claude bridge")
-                .child(row("Package", "pi-claude-bridge installed".to_string()))
-                .child(row("Claude Code", or_dash(&s.claude_code, "checking…")))
-                .child(row(
-                    "Plan",
-                    or_dash(&s.bridge_plan, "pro (default; set max for Opus 1M)"),
-                ))
-                .child(
-                    h_flex()
-                        .pt_2()
-                        .gap_2()
-                        .child(div().text_xs().text_color(ui::muted()).child("Plan"))
-                        .child(ui::segmented(
-                            "bridge-plan",
-                            &["Pro", "Max"],
-                            plan,
-                            cx.listener(|this, index: &usize, _, cx| {
-                                this.set_plan(if *index == 1 { "max" } else { "pro" }, cx)
-                            }),
-                        )),
+            section(
+                IconName::Bot,
+                language::text(cx, "settings.models.claude.section"),
+            )
+            .child(row(
+                language::text(cx, "settings.models.claude.package"),
+                format!(
+                    "pi-claude-bridge {}",
+                    language::text(cx, "settings.models.claude.installed")
                 ),
+            ))
+            .child(if self.load.claude_checked() {
+                row("Claude Code", claude).into_any_element()
+            } else {
+                pending_row(
+                    "Claude Code",
+                    language::text(cx, "settings.models.claude.checking"),
+                )
+                .into_any_element()
+            })
+            .when_some(s.claude_accounts.as_ref(), |d, accounts| {
+                d.child(row(
+                    language::text(cx, "settings.models.claude.accounts"),
+                    describe_accounts(accounts, cx),
+                ))
+            })
+            .child(row(
+                language::text(cx, "settings.models.claude.plan"),
+                s.bridge_plan
+                    .clone()
+                    .unwrap_or_else(|| language::text(cx, "settings.models.claude.plan_default")),
+            ))
+            .child(
+                h_flex()
+                    .pt_2()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(ui::muted())
+                            .child(language::text(cx, "settings.models.claude.plan")),
+                    )
+                    .child(ui::segmented(
+                        "bridge-plan",
+                        &plans,
+                        plan,
+                        cx.listener(|this, index: &usize, _, cx| {
+                            this.set_plan(if *index == 1 { "max" } else { "pro" }, cx)
+                        }),
+                    )),
+            ),
         )
+    }
+}
+
+/// Claude Code's sign-in, in words.
+fn describe_auth(auth: &ClaudeAuth, cx: &App) -> String {
+    match auth {
+        ClaudeAuth::NotInstalled => language::text(cx, "settings.models.claude.not_installed"),
+        ClaudeAuth::SignedIn(method) => format!(
+            "{} ({method})",
+            language::text(cx, "settings.models.claude.signed_in")
+        ),
+        ClaudeAuth::NotSignedIn => language::text(cx, "settings.models.claude.not_signed_in"),
+        ClaudeAuth::NoAnswer => language::text(cx, "settings.models.claude.no_answer"),
+    }
+}
+
+/// Gentle Shell's Claude accounts, or why `claude-profile-accounts.json`
+/// can't be used, in words.
+fn describe_accounts(accounts: &Result<ClaudeAccounts, AccountsProblem>, cx: &App) -> String {
+    match accounts {
+        Ok(accounts) => accounts.summary(),
+        Err(AccountsProblem::Unreadable) => {
+            language::text(cx, "settings.models.claude.accounts_unreadable")
+        }
+        Err(AccountsProblem::Malformed) => {
+            language::text(cx, "settings.models.claude.accounts_malformed")
+        }
+        Err(AccountsProblem::UnsupportedVersion(version)) => {
+            language::text(cx, "settings.models.claude.accounts_version")
+                .replace("{}", &version.to_string())
+        }
     }
 }
 

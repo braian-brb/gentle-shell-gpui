@@ -26,6 +26,7 @@ mod pointer;
 #[cfg(test)]
 mod tests;
 
+use crate::shared::language;
 use paint::GeoCache;
 use pointer::Gesture;
 
@@ -168,13 +169,19 @@ impl CanvasView {
                 Ok(doc) => (doc, None),
                 Err(e) => (
                     Doc::default(),
-                    Some(format!("Couldn't read this canvas: {e}")),
+                    Some(format!(
+                        "{} {e}",
+                        language::text(cx, "canvas.open.read_failed")
+                    )),
                 ),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Doc::default(), None),
             Err(e) => (
                 Doc::default(),
-                Some(format!("Couldn't open this canvas: {e}")),
+                Some(format!(
+                    "{} {e}",
+                    language::text(cx, "canvas.open.open_failed")
+                )),
             ),
         };
         // A change made in the last half second is still waiting to be saved.
@@ -498,7 +505,7 @@ impl CanvasView {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Insert".into()),
+            prompt: Some(language::text(cx, "canvas.insert_prompt").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {

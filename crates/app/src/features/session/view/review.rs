@@ -15,6 +15,7 @@ use pi_rpc::desktop_rpc::{ReviewEffective, ReviewMode, ReviewScope, ReviewSettin
 
 use crate::features::session::SessionView;
 use crate::features::session::state::desktop::review::Confirmation;
+use crate::shared::language;
 use crate::shared::ui;
 
 /// What a row of the chip's card asks for: turn reviews on (`true`) or off
@@ -69,6 +70,7 @@ impl SessionView {
                     let _ =
                         picked.update(cx, |this, cx| this.request_review_mode(enabled, scope, cx));
                 }),
+                cx,
             )
             .into_any_element(),
         )
@@ -89,6 +91,7 @@ impl SessionView {
                     }
                 });
             }),
+            cx,
         ))
     }
 }
@@ -102,8 +105,10 @@ pub(super) fn review_chip(
     open: Option<bool>,
     on_open: Opened,
     on_pick: Pick,
+    cx: &App,
 ) -> Popover {
-    let (icon, color, label) = chip_look(mode.effective);
+    let (icon, color, label) = chip_look(mode.effective, cx);
+    let receipt = language::text(cx, "session.review.receipt_driven");
     // Its icon alone, as the permission chip: an eye when on, a struck eye
     // in amber when off; the state is in the tooltip.
     let quiet = mode.effective == ReviewEffective::Enabled;
@@ -113,7 +118,7 @@ pub(super) fn review_chip(
         .xsmall()
         .text_color(if quiet { ui::faint() } else { color })
         .icon(Icon::new(icon))
-        .tooltip(format!("{label} (receipt-driven development)"));
+        .tooltip(format!("{label} ({receipt})"));
     let mode = *mode;
     let known = mode.effective != ReviewEffective::Unknown;
     Popover::new("review-mode-popover")
@@ -133,67 +138,73 @@ pub(super) fn review_chip(
             let choices = [
                 (
                     ReviewScope::Clone,
-                    "This repository",
-                    setting_label(mode.scopes.clone),
+                    language::text(cx, "session.review.this_repository"),
+                    setting_label(mode.scopes.clone, cx),
                     clone_target(&mode),
                 ),
                 (
                     ReviewScope::Global,
-                    "All repositories",
-                    setting_label(mode.scopes.global),
+                    language::text(cx, "session.review.all_repositories"),
+                    setting_label(mode.scopes.global, cx),
                     global_target(&mode),
                 ),
             ];
-            let rows =
-                choices
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (scope, title, setting, target))| {
-                        let on_pick = on_pick.clone();
-                        let id = scope.as_str();
-                        h_flex()
-                            .w_full()
-                            .gap_3()
-                            .px_2()
-                            .py_2()
-                            .rounded(rems(ui::ISLAND_ROW / 16.))
-                            // The row under the pointer is marked, as other menu
-                            // rows; only its button changes anything, so no pointer
-                            // cursor and no pressed look.
-                            .hover(|s| s.bg(ui::surface_hover()))
-                            .when(i == cursor, |this| this.bg(ui::surface_hover()))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(rems(13. / 16.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(ui::fg())
-                                            .child(title),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(rems(12. / 16.))
-                                            .text_color(ui::muted())
-                                            .child(setting),
-                                    ),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("review-{id}")))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(if target { "Turn on" } else { "Turn off" })
-                                    .disabled(changing || !known)
-                                    .debug_selector(move || format!("review-{id}"))
-                                    .on_click(cx.listener(
-                                        move |state: &mut PopoverState, _, window, cx| {
-                                            press(&on_pick, target, scope, state, window, cx)
-                                        },
-                                    )),
-                            )
-                    });
+            let rows = choices
+                .iter()
+                .enumerate()
+                .map(|(i, (scope, title, setting, target))| {
+                    let (scope, target) = (*scope, *target);
+                    let on_pick = on_pick.clone();
+                    let id = scope.as_str();
+                    h_flex()
+                        // An id, so the row lights up as the pointer enters it.
+                        .id(SharedString::from(format!("review-row-{id}")))
+                        .w_full()
+                        .gap_3()
+                        .px_2()
+                        .py_2()
+                        .rounded(rems(ui::ISLAND_ROW / 16.))
+                        // The row under the pointer is marked, as other menu
+                        // rows; only its button changes anything, so no pointer
+                        // cursor and no pressed look.
+                        .hover(|s| s.bg(ui::surface_hover()))
+                        .when(i == cursor, |this| this.bg(ui::surface_hover()))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(rems(13. / 16.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ui::fg())
+                                        .child(title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(rems(12. / 16.))
+                                        .text_color(ui::muted())
+                                        .child(setting.clone()),
+                                ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("review-{id}")))
+                                .ghost()
+                                .xsmall()
+                                .label(if target {
+                                    language::text(cx, "session.review.turn_on")
+                                } else {
+                                    language::text(cx, "session.review.turn_off")
+                                })
+                                .disabled(changing || !known)
+                                .debug_selector(move || format!("review-{id}"))
+                                .on_click(cx.listener(
+                                    move |state: &mut PopoverState, _, window, cx| {
+                                        press(&on_pick, target, scope, state, window, cx)
+                                    },
+                                )),
+                        )
+                });
             let content = v_flex()
                 .w_full()
                 .p(rems(6. / 16.))
@@ -203,7 +214,10 @@ pub(super) fn review_chip(
                         .px_2()
                         .pt_1p5()
                         .pb_1()
-                        .child(ui::section_label("Review mode")),
+                        .child(ui::section_label(language::text(
+                            cx,
+                            "session.review.title",
+                        ))),
                 )
                 .child(
                     div()
@@ -212,7 +226,7 @@ pub(super) fn review_chip(
                         .text_size(rems(12. / 16.))
                         .text_color(ui::muted())
                         .whitespace_normal()
-                        .child(summary(&mode)),
+                        .child(summary(&mode, cx)),
                 )
                 .children(rows)
                 .child(
@@ -223,15 +237,15 @@ pub(super) fn review_chip(
                         .text_size(rems(11. / 16.))
                         .text_color(ui::faint())
                         .child(if changing {
-                            "Waiting for Gentle Shell…"
+                            language::text(cx, "session.review.waiting")
                         } else {
-                            "Gentle Shell asks you to confirm before anything changes."
+                            language::text(cx, "session.review.confirm_hint")
                         }),
                 );
             let on_pick = on_pick.clone();
             let content = keys.list(content, choices.len(), move |i, state, window, cx| {
                 // A disabled button is not pressed by Enter either.
-                let (scope, _, _, target) = choices[i];
+                let (scope, target) = (choices[i].0, choices[i].3);
                 if !changing && known {
                     press(&on_pick, target, scope, state, window, cx);
                 }
@@ -264,13 +278,17 @@ fn press(
 
 /// The confirmation card, the server's title and message exactly as sent:
 /// approving resends its token, declining sends nothing.
-pub(super) fn review_confirm_card(confirmation: &Confirmation, on_answer: Answer) -> AnyElement {
+pub(super) fn review_confirm_card(
+    confirmation: &Confirmation,
+    on_answer: Answer,
+    cx: &App,
+) -> AnyElement {
     let approve = on_answer.clone();
     let decline = on_answer;
     let action = if confirmation.enabled {
-        "Turn on"
+        language::text(cx, "session.review.turn_on")
     } else {
-        "Turn off"
+        language::text(cx, "session.review.turn_off")
     };
     let card = v_flex()
         .w_full()
@@ -334,7 +352,7 @@ pub(super) fn review_confirm_card(confirmation: &Confirmation, on_answer: Answer
                     Button::new("review-cancel")
                         .ghost()
                         .small()
-                        .label("Cancel")
+                        .label(language::text(cx, "session.review.cancel"))
                         .debug_selector(|| "review-cancel".into())
                         .on_click(move |_, window, cx| decline(false, window, cx)),
                 ),
@@ -343,37 +361,59 @@ pub(super) fn review_confirm_card(confirmation: &Confirmation, on_answer: Answer
 }
 
 /// The chip's icon, color and text for the effective switch.
-fn chip_look(effective: ReviewEffective) -> (IconName, Hsla, &'static str) {
+fn chip_look(effective: ReviewEffective, cx: &App) -> (IconName, Hsla, String) {
     match effective {
-        ReviewEffective::Enabled => (IconName::Eye, ui::muted(), "Review on"),
-        ReviewEffective::Disabled => (IconName::EyeOff, ui::warning(), "Review off"),
-        ReviewEffective::Unknown => (IconName::Eye, ui::faint(), "Review ?"),
+        ReviewEffective::Enabled => (
+            IconName::Eye,
+            ui::muted(),
+            language::text(cx, "session.review.chip_on"),
+        ),
+        ReviewEffective::Disabled => (
+            IconName::EyeOff,
+            ui::warning(),
+            language::text(cx, "session.review.chip_off"),
+        ),
+        ReviewEffective::Unknown => (
+            IconName::Eye,
+            ui::faint(),
+            language::text(cx, "session.review.chip_unknown"),
+        ),
     }
 }
 
 /// What decides the switch now, in words.
-fn summary(mode: &ReviewMode) -> &'static str {
+fn summary(mode: &ReviewMode, cx: &App) -> String {
     match (mode.effective, mode.source) {
         (ReviewEffective::Unknown, _) | (_, ReviewSource::Unknown) => {
-            "Gentle Shell could not read the review mode; nothing is assumed."
+            language::text(cx, "session.review.summary_unknown")
         }
-        (ReviewEffective::Enabled, ReviewSource::Default) => "On: nothing turned it off.",
-        (ReviewEffective::Enabled, ReviewSource::Clone) => "On: turned on for this repository.",
-        (ReviewEffective::Enabled, ReviewSource::Global) => "On: turned on machine-wide.",
+        (ReviewEffective::Enabled, ReviewSource::Default) => {
+            language::text(cx, "session.review.summary_on_default")
+        }
+        (ReviewEffective::Enabled, ReviewSource::Clone) => {
+            language::text(cx, "session.review.summary_on_clone")
+        }
+        (ReviewEffective::Enabled, ReviewSource::Global) => {
+            language::text(cx, "session.review.summary_on_global")
+        }
         (ReviewEffective::Disabled, ReviewSource::Global) => {
-            "Off machine-wide, which wins over this repository's setting."
+            language::text(cx, "session.review.summary_off_global")
         }
-        (ReviewEffective::Disabled, ReviewSource::Clone) => "Off for this repository.",
-        (ReviewEffective::Disabled, ReviewSource::Default) => "Off.",
+        (ReviewEffective::Disabled, ReviewSource::Clone) => {
+            language::text(cx, "session.review.summary_off_clone")
+        }
+        (ReviewEffective::Disabled, ReviewSource::Default) => {
+            language::text(cx, "session.review.summary_off_default")
+        }
     }
 }
 
-fn setting_label(setting: ReviewSetting) -> &'static str {
+fn setting_label(setting: ReviewSetting, cx: &App) -> String {
     match setting {
-        ReviewSetting::Enabled => "On",
-        ReviewSetting::Disabled => "Off",
-        ReviewSetting::Unset => "Not set",
-        ReviewSetting::Unknown => "Unknown",
+        ReviewSetting::Enabled => language::text(cx, "session.review.setting_on"),
+        ReviewSetting::Disabled => language::text(cx, "session.review.setting_off"),
+        ReviewSetting::Unset => language::text(cx, "session.review.setting_not_set"),
+        ReviewSetting::Unknown => language::text(cx, "session.review.setting_unknown"),
     }
 }
 
@@ -396,7 +436,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::{
-        Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
+        App, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
         TestAppContext, VisualTestContext, Window, div, px,
     };
     use pi_rpc::desktop_rpc::{
@@ -420,8 +460,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_row_offers_the_flip_of_what_it_controls() {
+    #[gpui::test]
+    fn each_row_offers_the_flip_of_what_it_controls(cx: &mut TestAppContext) {
         let on = mode(
             ReviewEffective::Enabled,
             ReviewSource::Default,
@@ -434,13 +474,15 @@ mod tests {
             ReviewSetting::Disabled,
         );
         assert!(clone_target(&off_globally) && global_target(&off_globally));
-        assert!(summary(&off_globally).contains("machine-wide"));
         let unknown = mode(
             ReviewEffective::Unknown,
             ReviewSource::Unknown,
             ReviewSetting::Unknown,
         );
-        assert!(summary(&unknown).contains("could not read"));
+        cx.update(|cx| {
+            assert!(summary(&off_globally, cx).contains("machine-wide"));
+            assert!(summary(&unknown, cx).contains("could not read"));
+        });
     }
 
     /// Stands in for the tab: the real slice and session, the real chip and
@@ -481,6 +523,7 @@ mod tests {
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let app: &App = cx;
             let opened = cx.entity().downgrade();
             let picked = cx.entity().downgrade();
             let answered = cx.entity().downgrade();
@@ -504,6 +547,7 @@ mod tests {
                             cx.notify();
                         });
                     }),
+                    app,
                 )
             });
             let card = self.review.confirmation().map(|confirmation| {
@@ -520,6 +564,7 @@ mod tests {
                             cx.notify();
                         });
                     }),
+                    app,
                 )
             });
             div()

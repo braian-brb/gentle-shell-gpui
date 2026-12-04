@@ -10,7 +10,7 @@ use std::process::Stdio;
 use super::archive::{extract, find_payload};
 use super::network::{download, fetch_text};
 use super::release::{Release, platform_asset, verify_digest};
-use super::{BINARY, Phase, Problem, SUMS, fail};
+use super::{BINARY, Phase, Problem, SUMS, Words, fail};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Target {
@@ -54,10 +54,8 @@ fn in_cargo_target(exe: &Path) -> bool {
 }
 
 /// What an update would replace for the app running from `exe`.
-pub(super) fn install_target(exe: &Path, os: &str) -> Result<Target, Problem> {
-    let build_dir = || {
-        Problem::with_releases("Running from a build directory; download the release from GitHub.")
-    };
+pub(super) fn install_target(exe: &Path, os: &str, words: &Words) -> Result<Target, Problem> {
+    let build_dir = || Problem::with_releases(words.build_dir.clone());
     match os {
         "macos" => {
             let bundle = bundle_of(exe).ok_or_else(build_dir)?;
@@ -65,35 +63,36 @@ pub(super) fn install_target(exe: &Path, os: &str) -> Result<Target, Problem> {
                 .components()
                 .any(|c| c.as_os_str() == "AppTranslocation")
             {
-                return Err(Problem::new(
-                    "macOS is running Gentle Shell from a temporary read-only copy. Move Gentle Shell.app to Applications, open it from there, then update.",
-                ));
+                return Err(Problem::new(words.translocated.clone()));
             }
             Ok(Target::Bundle(bundle))
         }
         "windows" | "linux" if in_cargo_target(exe) => Err(build_dir()),
         "windows" | "linux" => Ok(Target::Exe(exe.to_path_buf())),
         other => Err(Problem::with_releases(format!(
-            "Self-update isn't available on {other}; download the release from GitHub."
+            "{} {other}{}",
+            words.platform_unavailable, words.platform_unavailable_suffix
         ))),
     }
 }
 
-fn not_writable(dir: &Path) -> Problem {
+fn not_writable(dir: &Path, words: &Words) -> Problem {
     Problem::with_releases(format!(
-        "Gentle Shell can't write to {}. Move the app to a folder you own (e.g. ~/Applications) or install the update from GitHub yourself.",
-        dir.display()
+        "{} {}. {}",
+        words.not_writable,
+        dir.display(),
+        words.not_writable_suffix
     ))
 }
 
-fn ensure_writable(dir: &Path) -> Result<(), Problem> {
+fn ensure_writable(dir: &Path, words: &Words) -> Result<(), Problem> {
     let probe = dir.join(format!(".{BINARY}-write-test-{}", std::process::id()));
     match fs::File::create(&probe) {
         Ok(_) => {
             let _ = fs::remove_file(&probe);
             Ok(())
         }
-        Err(_) => Err(not_writable(dir)),
+        Err(_) => Err(not_writable(dir, words)),
     }
 }
 
@@ -167,7 +166,7 @@ pub(super) fn replace_running_exe(target: &Path, new: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn replace(target: &Target, payload: &Path) -> Result<(), Problem> {
+fn replace(target: &Target, payload: &Path, words: &Words) -> Result<(), Problem> {
     let dir = target
         .path()
         .parent()
@@ -175,18 +174,18 @@ fn replace(target: &Target, payload: &Path) -> Result<(), Problem> {
         .to_path_buf();
     let denied = |e: io::Error, what: &str| {
         if e.kind() == io::ErrorKind::PermissionDenied {
-            not_writable(&dir)
+            not_writable(&dir, words)
         } else {
             Problem::new(format!("{what}: {e}"))
         }
     };
     match target {
         Target::Bundle(bundle) => {
-            let staged = stage_beside(payload, bundle)
-                .map_err(|e| denied(e, "Couldn't stage the update"))?;
+            let staged =
+                stage_beside(payload, bundle).map_err(|e| denied(e, &words.stage_failed))?;
             if let Err(e) = swap_dir(bundle, &staged) {
                 let _ = fs::remove_dir_all(&staged);
-                return Err(denied(e, "Couldn't replace the app"));
+                return Err(denied(e, &words.replace_failed));
             }
             // Downloads made by this app carry no quarantine, but a copied
             // bundle might; failing to strip it is harmless.
@@ -199,10 +198,10 @@ fn replace(target: &Target, payload: &Path) -> Result<(), Problem> {
             Ok(())
         }
         Target::Exe(exe) if cfg!(windows) => {
-            replace_running_exe(exe, payload).map_err(|e| denied(e, "Couldn't replace the app"))
+            replace_running_exe(exe, payload).map_err(|e| denied(e, &words.replace_failed))
         }
         Target::Exe(exe) => {
-            replace_file(exe, payload).map_err(|e| denied(e, "Couldn't replace the app"))
+            replace_file(exe, payload).map_err(|e| denied(e, &words.replace_failed))
         }
     }
 }
@@ -211,40 +210,44 @@ fn replace(target: &Target, payload: &Path) -> Result<(), Problem> {
 /// relaunch should open.
 pub(super) fn install_blocking(
     release: &Release,
+    words: &Words,
     progress: &mut dyn FnMut(Phase),
 ) -> Result<PathBuf, Problem> {
-    let exe = std::env::current_exe().map_err(fail("Couldn't locate the running app"))?;
+    let exe = std::env::current_exe().map_err(fail(words.no_running_app.clone()))?;
     let exe = dunce::canonicalize(&exe).unwrap_or(exe);
-    let target = install_target(&exe, std::env::consts::OS)?;
-    ensure_writable(target.path().parent().unwrap_or(target.path()))?;
+    let target = install_target(&exe, std::env::consts::OS, words)?;
+    ensure_writable(target.path().parent().unwrap_or(target.path()), words)?;
     let asset = platform_asset(release).ok_or_else(|| {
         Problem::with_releases(format!(
-            "Release {} has no download for {}-{}.",
+            "{} {} {} {}-{}.",
+            words.release,
             release.version,
+            words.no_download_for,
             std::env::consts::OS,
             std::env::consts::ARCH
         ))
     })?;
     let sums = release.asset(SUMS).ok_or_else(|| {
         Problem::new(format!(
-            "Release {} has no {SUMS}; refusing to install an unverified download.",
-            release.version
+            "{} {} {}",
+            words.release, release.version, words.no_sums
         ))
     })?;
     let work = std::env::temp_dir().join(format!("{BINARY}-update-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
-    fs::create_dir_all(&work).map_err(fail("Couldn't create a download folder"))?;
+    fs::create_dir_all(&work).map_err(fail(words.no_download_folder.clone()))?;
     let result = (|| {
-        let sums = fetch_text(&sums.url)?;
+        let sums = fetch_text(&sums.url, words)?;
         let archive = work.join(&asset.name);
-        let actual = download(&asset.url, &archive, asset.size, progress)?;
-        verify_digest(&asset.name, &actual, &sums)?;
+        let actual = download(&asset.url, &archive, asset.size, progress, words)?;
+        verify_digest(&asset.name, &actual, &sums, words)?;
         progress(Phase::Installing);
         let unpacked = work.join("unpacked");
-        extract(&archive, &unpacked).map_err(fail("Couldn't extract the update"))?;
-        let payload = find_payload(std::env::consts::OS, &unpacked, &release.version)
-            .map_err(fail("The update archive is not what was expected"))?;
-        replace(&target, &payload)?;
+        extract(&archive, &unpacked, &words.extraction)
+            .map_err(fail(words.extract_failed.clone()))?;
+        let payload = find_payload(std::env::consts::OS, &unpacked, &release.version, words)
+            .map_err(fail(words.unexpected_archive.clone()))?;
+        replace(&target, &payload, words)?;
         Ok(target.path().to_path_buf())
     })();
     let _ = fs::remove_dir_all(&work);
@@ -259,21 +262,22 @@ mod tests {
 
     #[test]
     fn finds_bundles_and_targets() {
+        let words = Words::english();
         let exe = Path::new("/Applications/Gentle Shell.app/Contents/MacOS/gentle-shell-gpui");
         assert_eq!(
             bundle_of(exe).as_deref(),
             Some(Path::new("/Applications/Gentle Shell.app"))
         );
         assert_eq!(
-            install_target(exe, "macos"),
+            install_target(exe, "macos", &words),
             Ok(Target::Bundle("/Applications/Gentle Shell.app".into()))
         );
         let dev = Path::new("/src/gentle-shell-gpui/target/debug/gentle-shell-gpui");
         assert_eq!(bundle_of(dev), None);
-        let problem = install_target(dev, "macos").unwrap_err();
+        let problem = install_target(dev, "macos", &words).unwrap_err();
         assert!(problem.message.contains("build directory"));
         assert_eq!(problem.link.as_deref(), Some(RELEASES_URL));
-        assert!(install_target(dev, "linux").is_err());
+        assert!(install_target(dev, "linux", &words).is_err());
         // The packaging profile, plain and cross-compiled, is a build dir too.
         for build in [
             "/src/g/target/dist/gentle-shell-gpui",
@@ -281,7 +285,7 @@ mod tests {
             "/src/g/target/x86_64-pc-windows-msvc/release/gentle-shell-gpui.exe",
         ] {
             assert!(
-                install_target(Path::new(build), "linux").is_err(),
+                install_target(Path::new(build), "linux", &words).is_err(),
                 "{build}"
             );
         }
@@ -289,10 +293,10 @@ mod tests {
         let translocated = Path::new(
             "/private/var/folders/x/AppTranslocation/ABC/d/Gentle Shell.app/Contents/MacOS/gentle-shell-gpui",
         );
-        assert!(install_target(translocated, "macos").is_err());
+        assert!(install_target(translocated, "macos", &words).is_err());
         let installed = Path::new("/opt/gentle/gentle-shell-gpui");
         assert_eq!(
-            install_target(installed, "linux"),
+            install_target(installed, "linux", &words),
             Ok(Target::Exe(installed.into()))
         );
     }

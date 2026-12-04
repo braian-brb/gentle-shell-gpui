@@ -8,7 +8,7 @@ use gpui_kit::component::{Icon, Selectable, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 use super::panel::panel;
 use super::{Notices, OnSelect, ReachOf};
@@ -81,7 +81,9 @@ impl RenderOnce for BellTrigger {
             })
             // The open popover sits right under the bell; a tooltip would cover its header.
             .when(!self.open, |d| {
-                d.tooltip(|window, cx| Tooltip::new("Notifications").build(window, cx))
+                d.tooltip(|window, cx| {
+                    Tooltip::new(language::text(cx, "notices.title")).build(window, cx)
+                })
             })
             .child(Icon::new(IconName::Bell).small())
             .when(unread > 0, |d| {

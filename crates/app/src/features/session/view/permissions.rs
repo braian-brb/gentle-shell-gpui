@@ -8,6 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::gentle_state::PermissionMode;
 
@@ -48,11 +49,11 @@ impl SessionView {
         } else {
             PermissionMode::ALL.to_vec()
         });
-        let name = move |mode: PermissionMode| {
+        let name = move |mode: PermissionMode, cx: &App| -> String {
             if claude {
-                mode.claude_label()
+                mode.claude_label().to_string()
             } else {
-                mode.label()
+                language::text(cx, mode.label_key())
             }
         };
         let current = self.mode;
@@ -67,19 +68,23 @@ impl SessionView {
         let pending = default.filter(|d| current.is_some_and(|c| c != *d));
         let (icon, color) = mode_style(current);
         let weak = cx.entity().downgrade();
+        let permissions = language::text(cx, "session.permissions.title");
         let label = match (current, pending) {
-            (Some(live), Some(next)) => format!("{} → {}", name(live), name(next)),
-            (Some(live), None) => name(live).to_string(),
-            (None, _) => "Permissions".to_string(),
+            (Some(live), Some(next)) => format!("{} → {}", name(live, cx), name(next, cx)),
+            (Some(live), None) => name(live, cx),
+            (None, _) => permissions.clone(),
         };
         let tooltip = match (current, pending) {
             (Some(_), Some(next)) => {
-                format!(
-                    "{label} · switches to {} when the current turn ends",
-                    name(next)
-                )
+                let switches = language::text(cx, "session.permissions.switch_soon");
+                let when = language::text(cx, "session.permissions.switch_when");
+                let next_name = name(next, cx);
+                format!("{label} · {switches} {next_name} {when}")
             }
-            _ => format!("Permission mode: {label}"),
+            _ => {
+                let mode = language::text(cx, "session.permissions.tooltip");
+                format!("{mode} {label}")
+            }
         };
         // Every mode is its icon alone, in its color: Normal quiet, the
         // riskier ones in their warning tones; the name is in the tooltip.
@@ -157,16 +162,16 @@ impl SessionView {
                                             .text_size(rems(13. / 16.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ui::fg())
-                                            .child(name(mode)),
+                                            .child(name(mode, cx)),
                                     )
                                     .child(
                                         div()
                                             .text_size(rems(12. / 16.))
                                             .text_color(ui::muted())
                                             .child(if claude {
-                                                mode.claude_description()
+                                                mode.claude_description().to_string()
                                             } else {
-                                                mode.description()
+                                                language::text(cx, mode.description_key())
                                             }),
                                     ),
                             )
@@ -192,7 +197,7 @@ impl SessionView {
                             .px_2()
                             .pt_1p5()
                             .pb_1()
-                            .child(ui::section_label("Permissions")),
+                            .child(ui::section_label(permissions.clone())),
                     )
                     .children(rows)
                     .child(
@@ -203,13 +208,15 @@ impl SessionView {
                             .text_size(rems(11. / 16.))
                             .text_color(ui::faint())
                             .child(match pending {
-                                Some(next) => format!(
-                                    "Switches to {} when the current turn ends.",
-                                    name(next)
-                                ),
-                                None => {
-                                    "Applies now to this conversation and to new ones.".to_string()
+                                Some(next) => {
+                                    let switches =
+                                        language::text(cx, "session.permissions.switch_soon_start");
+                                    let when =
+                                        language::text(cx, "session.permissions.switch_when");
+                                    let next_name = name(next, cx);
+                                    format!("{switches} {next_name} {when}.")
                                 }
+                                None => language::text(cx, "session.permissions.applies_now"),
                             }),
                     );
                 let pick = weak.clone();

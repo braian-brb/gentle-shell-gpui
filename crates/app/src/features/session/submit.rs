@@ -12,21 +12,38 @@ use serde_json::json;
 
 use super::attachments::Kind;
 use super::{SessionEvent, SessionView, attachments, builtins};
+use crate::shared::language;
 use gentle_core::commands::PiBuiltin;
 
 /// What a `!` shell command still carrying a file or an image is told: no
 /// shell answer would show the attachment.
-const SHELL_ATTACHMENTS: &str =
-    "Shell commands cannot carry attachments. Remove them or drop the leading !.";
+const SHELL_ATTACHMENTS: &str = "session.submit.shell_attachments";
+
+/// What follows a model's name when it takes no image input.
+const IMAGES_REFUSED: &str = "session.submit.images_refused";
 
 /// zanagsu: what a prompt naming an image it does not carry is told.
 const ORPHAN_IMAGE: &str = "This message names an [Image #N] it does not carry (a prompt recalled with ↑ keeps the token, not the picture). Paste the image again or remove the token.";
 
 /// What a model that takes no image input is told when images wait beside the
-/// text.
-fn image_warning(model: &str) -> String {
+/// text: its name, then [`IMAGES_REFUSED`].
+fn image_warning(model: &str, refused: &str) -> String {
+    format!("{model} {refused}")
+}
+
+/// A command as typed, then what the app says about it (`key`, its text
+/// following the command: `/name <what the app says>`).
+fn command_note(name: &str, key: &'static str, cx: &App) -> String {
+    format!("/{name} {}", language::text(cx, key))
+}
+
+/// A native command refused for its arguments: the words around the command
+/// as typed.
+fn no_arguments(name: &str, cx: &App) -> String {
     format!(
-        "{model} does not accept images. Switch to a model with image input, or remove the attachments."
+        "{prefix} /{name} {suffix}",
+        prefix = language::text(cx, "session.submit.no_arguments.prefix"),
+        suffix = language::text(cx, "session.submit.no_arguments.suffix"),
     )
 }
 
@@ -36,7 +53,8 @@ impl SessionView {
     /// thread), then the backend.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.fork_pending {
-            self.note("Wait for the conversation fork to finish.".into(), cx);
+            let waiting = language::text(cx, "session.submit.fork_pending");
+            self.note(waiting, cx);
             return;
         }
         // zanagsu: the box's images go as the prompt's own (draft.rs); a `!`
@@ -49,7 +67,8 @@ impl SessionView {
             && let Some((name, _)) = builtins::split_command(&typed)
             && self.command_pending(name)
         {
-            self.note(format!("/{name} is coming soon to Gentle Desktop."), cx);
+            let soon = command_note(name, "session.submit.coming_soon", cx);
+            self.note(soon, cx);
             return;
         }
         // Refuse invalid native commands before clearing or recording the draft.
@@ -58,10 +77,8 @@ impl SessionView {
             && matches!(name, "history" | "gentle:customize")
             && !args.is_empty()
         {
-            self.note(
-                format!("Use /{name} without arguments to open its native interface."),
-                cx,
-            );
+            let refusal = no_arguments(name, cx);
+            self.note(refusal, cx);
             return;
         }
         // Opening a screen clears the composer: only when it holds the
@@ -124,11 +141,12 @@ impl SessionView {
         }
         if shell && (!self.attachments.is_empty() || !self.files.is_empty()) {
             // A shell command carries no attachments; nothing would show them.
-            self.warn(SHELL_ATTACHMENTS.into(), window, cx);
+            let message = language::text(cx, SHELL_ATTACHMENTS);
+            self.warn(message, window, cx);
             return;
         }
         if images && let Some(model) = self.no_image_model() {
-            let message = image_warning(model);
+            let message = image_warning(model, &language::text(cx, IMAGES_REFUSED));
             self.warn(message, window, cx);
             return;
         }
@@ -179,7 +197,18 @@ impl SessionView {
                 let no_image_model = this.no_image_model().map(str::to_string);
                 let ready = this.process().is_some();
                 let exists = |path: &Path| there.get(path).copied().unwrap_or(true);
-                match after_check(&asked, &now, exists, no_image_model.as_deref(), ready) {
+                let wording = Wording {
+                    shell: language::text(cx, SHELL_ATTACHMENTS),
+                    images: language::text(cx, IMAGES_REFUSED),
+                };
+                match after_check(
+                    &asked,
+                    &now,
+                    exists,
+                    no_image_model.as_deref(),
+                    ready,
+                    &wording,
+                ) {
                     AfterCheck::Send => this.send(window, cx),
                     AfterCheck::Warn(message) => this.warn(message, window, cx),
                     AfterCheck::Abort => {}
@@ -351,7 +380,8 @@ impl SessionView {
     /// shown commands run here, the rest goes to Pi.
     pub fn run_prompt(&mut self, text: String, cx: &mut Context<Self>) {
         if self.fork_pending {
-            self.note("Wait for the conversation fork to finish.".into(), cx);
+            let waiting = language::text(cx, "session.submit.fork_pending");
+            self.note(waiting, cx);
             return;
         }
         if !self.intercept(&text, cx) {
@@ -367,10 +397,8 @@ impl SessionView {
             && matches!(name, "history" | "gentle:customize")
             && !args.is_empty()
         {
-            self.note(
-                format!("Use /{name} without arguments to open its native interface."),
-                cx,
-            );
+            let refusal = no_arguments(name, cx);
+            self.note(refusal, cx);
             return true;
         }
         match builtins::classify(text) {
@@ -407,7 +435,8 @@ impl SessionView {
             return false;
         };
         if self.command_pending(name) {
-            self.note(format!("/{name} is coming soon to Gentle Desktop."), cx);
+            let soon = command_note(name, "session.submit.coming_soon", cx);
+            self.note(soon, cx);
             return true;
         }
         let Some(command) = self
@@ -422,12 +451,13 @@ impl SessionView {
         match gentle_core::commands::pi_builtin(&command) {
             PiBuiltin::NewSession => self.replace_session(json!({"type": "new_session"}), cx),
             PiBuiltin::Clone => self.replace_session(json!({"type": "clone"}), cx),
-            PiBuiltin::Elsewhere { terminal: true } => self.note(
-                format!("/{name} only works in Gentle Shell's terminal."),
-                cx,
-            ),
+            PiBuiltin::Elsewhere { terminal: true } => {
+                let message = command_note(name, "session.submit.terminal_only", cx);
+                self.note(message, cx);
+            }
             PiBuiltin::Elsewhere { terminal: false } => {
-                self.note(format!("/{name} isn't available in the app yet."), cx)
+                let message = command_note(name, "session.submit.not_in_app", cx);
+                self.note(message, cx);
             }
         }
         true
@@ -438,12 +468,11 @@ impl SessionView {
     fn open_web(&mut self, url: String, cx: &mut Context<Self>) {
         let url = url.trim();
         if url.is_empty() {
-            self.note("Usage: /web <url>".to_string(), cx);
+            let usage = language::text(cx, "session.submit.usage");
+            self.note(format!("{usage} /web <url>"), cx);
         } else if !(url.starts_with("http://") || url.starts_with("https://")) {
-            self.note(
-                "Only http:// and https:// URLs can open here.".to_string(),
-                cx,
-            );
+            let message = language::text(cx, "session.submit.web_schemes");
+            self.note(message, cx);
         } else {
             cx.emit(SessionEvent::OpenWeb(url.to_string()));
         }
@@ -454,10 +483,12 @@ impl SessionView {
             builtins::Builtin::Compact(instructions) => self.compact(instructions, cx),
             builtins::Builtin::Name(name) if name.trim().is_empty() => {
                 let text = match &self.session_name {
-                    Some(name) => {
-                        format!("This session is named “{name}”. Rename it with /name <title>.")
-                    }
-                    None => "This session has no name yet. Name it with /name <title>.".into(),
+                    Some(name) => format!(
+                        "{prefix} \u{201c}{name}\u{201d}. {suffix}",
+                        prefix = language::text(cx, "session.submit.named.prefix"),
+                        suffix = language::text(cx, "session.submit.named.suffix"),
+                    ),
+                    None => language::text(cx, "session.submit.no_name"),
                 };
                 self.note(text, cx);
             }
@@ -655,12 +686,13 @@ impl SessionView {
         }
         if !images.is_empty() {
             // Off the UI thread: a BMP or TIFF screenshot is re-encoded first.
+            let pasted = language::text(cx, "session.attachments.pasted_image");
             self.attach_off_thread(
                 move || {
                     images
                         .into_iter()
                         .map(|bytes| {
-                            attachments::Attachment::from_bytes("The pasted image", bytes)
+                            attachments::Attachment::from_bytes(&pasted, bytes)
                                 .map(attachments::Loaded::Image)
                         })
                         .collect()
@@ -707,11 +739,12 @@ impl SessionView {
 
     /// The 📎 button: pick files or images.
     pub(super) fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = language::text(cx, "session.submit.attach_prompt");
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -971,19 +1004,30 @@ enum AfterCheck {
     Abort,
 }
 
+/// The words a refusal uses, already in the interface's language: the check
+/// runs where no `cx` is at hand, so [`SessionView`] hands them in.
+struct Wording {
+    /// [`SHELL_ATTACHMENTS`].
+    shell: String,
+    /// [`IMAGES_REFUSED`]: what follows the model's name.
+    images: String,
+}
+
 /// What to do once the disk answered, as a rule of its own: `asked` is the
 /// draft the press would have sent, `now` what the composer holds as the
 /// answer lands, `there` whether an attached path is still a file, `model`
-/// the current model's name when it takes no image input, and `ready` whether
-/// the tab has a backend to send to. Every guard [`SessionView::submit`] ran
-/// before the check runs again here, on the composer's state now, so `send`
-/// is never reached with something a first Enter already refuses.
+/// the current model's name when it takes no image input, `ready` whether
+/// the tab has a backend to send to, and `wording` the words its refusals
+/// use. Every guard [`SessionView::submit`] ran before the check runs again
+/// here, on the composer's state now, so `send` is never reached with
+/// something a first Enter already refuses.
 fn after_check(
     asked: &Draft,
     now: &Draft,
     there: impl Fn(&Path) -> bool,
     model: Option<&str>,
     ready: bool,
+    wording: &Wording,
 ) -> AfterCheck {
     // The person changed the composer while the disk was asked: that press is
     // over. Nothing is sent, cleared or remembered, and no warning explains a
@@ -997,13 +1041,13 @@ fn after_check(
     // The guards `submit` ran before the check, on the composer as it is now.
     let shell = now.typed.starts_with('!');
     if shell && (!now.images.is_empty() || !now.files.is_empty()) {
-        return AfterCheck::Warn(SHELL_ATTACHMENTS.to_string());
+        return AfterCheck::Warn(wording.shell.clone());
     }
     if !shell
         && !now.images.is_empty()
         && let Some(model) = model
     {
-        return AfterCheck::Warn(image_warning(model));
+        return AfterCheck::Warn(image_warning(model, &wording.images));
     }
     // Then the disk's own answer, and a backend to send to.
     if let Some(message) = attachments::missing_files(&now.files, there) {
@@ -1081,7 +1125,20 @@ mod tests {
     // would shadow `#[test]` (see `view_tests`).
     use std::path::{Path, PathBuf};
 
-    use super::{AfterCheck, Draft, SHELL_ATTACHMENTS, after_check, attachments, image_warning};
+    use super::{AfterCheck, Draft, Wording, after_check, attachments, image_warning};
+
+    /// What a refusal says in the tests: any text proves which guard refused,
+    /// and that the caller's words are the ones shown.
+    const SHELL: &str = "a shell command carries no attachments";
+    const IMAGES: &str = "takes no images";
+
+    /// The words every refusal here is given.
+    fn wording() -> Wording {
+        Wording {
+            shell: SHELL.to_string(),
+            images: IMAGES.to_string(),
+        }
+    }
 
     /// A file as the composer holds it; `path` is what the prompt names.
     fn file(path: &str) -> attachments::AttachedFile {
@@ -1104,7 +1161,7 @@ mod tests {
     /// The decision for `asked` and `now`, with every file still on disk, a
     /// model that takes images and a running backend.
     fn decide(asked: &Draft, now: &Draft) -> AfterCheck {
-        after_check(asked, now, |_: &Path| true, None, true)
+        after_check(asked, now, |_: &Path| true, None, true, &wording())
     }
 
     /// The press and the composer agree, the file is there and nothing
@@ -1130,7 +1187,7 @@ mod tests {
         };
         let there = |path: &Path| !path.ends_with("b.txt");
         assert_eq!(
-            after_check(&asked, &asked.clone(), there, None, true),
+            after_check(&asked, &asked.clone(), there, None, true, &wording()),
             AfterCheck::Warn(
                 "b.txt is no longer there; remove it from the attachments to send.".to_string()
             )
@@ -1209,7 +1266,7 @@ mod tests {
         };
         assert_eq!(
             decide(&shell, &shell.clone()),
-            AfterCheck::Warn(SHELL_ATTACHMENTS.to_string())
+            AfterCheck::Warn(SHELL.to_string())
         );
         // The same with an image, and a shell command with none is sent.
         let images = Draft {
@@ -1218,7 +1275,7 @@ mod tests {
         };
         assert_eq!(
             decide(&images, &images.clone()),
-            AfterCheck::Warn(SHELL_ATTACHMENTS.to_string())
+            AfterCheck::Warn(SHELL.to_string())
         );
         let alone = typed("!ls");
         assert_eq!(decide(&alone, &alone.clone()), AfterCheck::Send);
@@ -1234,13 +1291,17 @@ mod tests {
             ..Draft::default()
         };
         assert_eq!(
-            after_check(&asked, &asked.clone(), |_: &Path| true, Some("gpt-4"), true),
-            AfterCheck::Warn(image_warning("gpt-4"))
+            after_check(
+                &asked,
+                &asked.clone(),
+                |_: &Path| true,
+                Some("gpt-4"),
+                true,
+                &wording()
+            ),
+            AfterCheck::Warn(image_warning("gpt-4", IMAGES))
         );
-        assert_eq!(
-            image_warning("gpt-4"),
-            "gpt-4 does not accept images. Switch to a model with image input, or remove the attachments."
-        );
+        assert_eq!(image_warning("gpt-4", IMAGES), format!("gpt-4 {}", IMAGES));
         // A model that takes images sends them.
         assert_eq!(decide(&asked, &asked.clone()), AfterCheck::Send);
     }
@@ -1258,7 +1319,14 @@ mod tests {
             ..Draft::default()
         };
         assert_eq!(
-            after_check(&asked, &asked.clone(), |_: &Path| true, None, false),
+            after_check(
+                &asked,
+                &asked.clone(),
+                |_: &Path| true,
+                None,
+                false,
+                &wording()
+            ),
             AfterCheck::Abort
         );
     }

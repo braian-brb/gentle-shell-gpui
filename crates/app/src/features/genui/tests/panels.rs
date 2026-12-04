@@ -3,6 +3,8 @@
 //! command Send hands the conversation.
 
 use gentle_core::genui::{Outcome, Snapshot};
+use gpui_kit::component::Theme;
+use gpui_kit::component::scroll::ScrollbarMode;
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
 use gpui_kit::{
     AppContext as _, Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent,
@@ -492,6 +494,79 @@ fn form_validates_then_submits_every_answer(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("genui-input-name").is_none());
 }
 
+/// A form longer than its card shows the scrollbar: a press near the bottom
+/// of its track scrolls the fields.
+#[gpui::test]
+fn a_long_form_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
+    let fields: Vec<Value> = (0..30)
+        .map(|i| json!({"id": format!("f{i}"), "label": format!("Field {i}")}))
+        .collect();
+    let (_, cx) = open(cx, "form", json!({ "fields": fields }));
+    cx.update(|window, cx| {
+        Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+        window.refresh();
+    });
+    let first = bounds(cx, "genui-input-f0").top();
+    let form = bounds(cx, "genui-form");
+    let submit = bounds(cx, "genui-form-submit");
+    let at = point(form.right() - px(6.), submit.top() - px(16.));
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(bounds(cx, "genui-input-f0").top() < first);
+}
+
+#[gpui::test]
+fn form_choice_fields_take_a_typed_answer_when_allowed(cx: &mut TestAppContext) {
+    let (host, cx) = open(
+        cx,
+        "form",
+        json!({
+            "fields": [
+                {"id": "db", "type": "radio", "label": "Database", "options": ["pg", "sqlite"], "custom": true},
+                {"id": "tags", "type": "multiselect", "options": ["a", "b"], "custom": true},
+                {"id": "env", "type": "select", "options": ["prod"]}
+            ]
+        }),
+    );
+    // Only the fields that allow it get a box to type in.
+    assert!(cx.debug_bounds("genui-custom-env").is_none());
+
+    // A typed answer replaces the option picked before it…
+    click(cx, "genui-option-db-pg");
+    click(cx, "genui-custom-db");
+    cx.simulate_input("MariaDB");
+    // …and joins a multiselect's options.
+    click(cx, "genui-option-tags-b");
+    click(cx, "genui-custom-tags");
+    cx.simulate_input("mine");
+    click(cx, "genui-form-submit");
+
+    let event = last_event(&host, cx);
+    assert_eq!(
+        event["changes"][0]["values"],
+        json!({"db": "MariaDB", "tags": ["b", "mine"], "env": null})
+    );
+}
+
+#[gpui::test]
+fn form_picking_an_option_drops_the_typed_answer(cx: &mut TestAppContext) {
+    let (host, cx) = open(
+        cx,
+        "form",
+        json!({"fields": [
+            {"id": "db", "type": "radio", "options": ["pg", "sqlite"], "custom": true, "default": "MariaDB"}
+        ]}),
+    );
+    click(cx, "genui-option-db-sqlite");
+    click(cx, "genui-form-submit");
+    assert_eq!(
+        last_event(&host, cx)["changes"][0]["values"],
+        json!({"db": "sqlite"})
+    );
+}
+
 #[gpui::test]
 fn checklist_toggle_reorder_add_and_send(cx: &mut TestAppContext) {
     let (host, cx) = open(
@@ -965,7 +1040,10 @@ fn review_accept_all_then_undo(cx: &mut TestAppContext) {
     click(cx, "genui-review-accept-all");
     assert_eq!(pending(&host, cx), 3);
     let progress = cx.update(|_, cx| match &host.read(cx).view.read(cx).body {
-        Some(super::super::panel::Body::Review(s)) => s.edits.working().progress(),
+        Some(super::super::panel::Body::Review(s)) => s
+            .edits
+            .working()
+            .progress(&|key| crate::shared::language::text(cx, key)),
         _ => String::new(),
     });
     assert_eq!(progress, "3 of 3 hunks decided");

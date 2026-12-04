@@ -9,13 +9,13 @@
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gentle_core::genui::edits::{Editable as _, Edits, plural};
+use gentle_core::genui::edits::{Editable as _, Edits, counted};
 use gentle_core::genui::layout::{Point as P, Rect};
 use gentle_core::genui::style::Tint;
 use gentle_core::genui::timeline::{
-    self, BAR_H, Change, DAY, LABEL_W, ROW, Task, Timeline, TimelineLayout, day_parts, month_label,
-    short_date,
+    self, BAR_H, Change, DAY, DAYS, LABEL_W, ROW, Task, Timeline, TimelineLayout, day_parts,
 };
+use gentle_core::usage::time::{month_label, short_date};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,7 +24,7 @@ use gpui_kit::*;
 use super::canvas::{self, Canvas, Drawn, Head, Shape, moved};
 use super::look;
 use super::panel::{Body, PanelView};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// How close (px) a press must be to a dependency to pick it.
 const PICK: f32 = 6.;
@@ -159,17 +159,21 @@ fn state(this: &mut PanelView) -> Option<&mut TimelineState> {
     }
 }
 
-fn span(t: &Task) -> String {
+fn span(t: &Task, text: &dyn Fn(&'static str) -> String) -> String {
     if t.milestone {
-        format!("{} · milestone", short_date(t.start))
+        format!(
+            "{} · {}",
+            short_date(t.start, text),
+            text("genui.timeline.milestone")
+        )
     } else if t.start == t.end {
-        format!("{} · 1 day", short_date(t.start))
+        format!("{} · {}", short_date(t.start, text), counted(1, DAYS, text))
     } else {
         format!(
             "{} – {} · {}",
-            short_date(t.start),
-            short_date(t.end),
-            plural(t.days() as usize, "day")
+            short_date(t.start, text),
+            short_date(t.end, text),
+            counted(t.days() as usize, DAYS, text)
         )
     }
 }
@@ -261,16 +265,17 @@ impl PanelView {
         let mut ticks: Vec<(i64, String)> = Vec::new();
         for day in first..=last {
             let (date, monday) = day_parts(day);
+            let read = |key: &'static str| language::text(cx, key);
             let tick = if day_px >= 18. {
                 Some(if date == 1 || day == first {
-                    month_label(day)
+                    month_label(day, &read)
                 } else {
                     date.to_string()
                 })
             } else if day_px * 7. >= 36. {
-                monday.then(|| short_date(day))
+                monday.then(|| short_date(day, &read))
             } else {
-                (date == 1).then(|| month_label(day))
+                (date == 1).then(|| month_label(day, &read))
             };
             if day_px >= 18. && matches!((day + 3).rem_euclid(7), 5 | 6) {
                 shapes.push(Shape::Box {
@@ -538,7 +543,10 @@ impl PanelView {
                     .absolute()
                     .left(x - rems(22. / 16.).to_pixels(rem))
                     .top(rems(4. / 16.))
-                    .child(ui::chip("Today", ui::accent())),
+                    .child(ui::chip(
+                        language::text(cx, "genui.timeline.today"),
+                        ui::accent(),
+                    )),
             );
         }
         children.push(axis.into_any_element());
@@ -564,10 +572,7 @@ impl PanelView {
                 }) => Some(CursorStyle::ResizeLeftRight),
                 _ => None,
             },
-            empty: shown
-                .tasks
-                .is_empty()
-                .then_some("No tasks yet. Add one with +."),
+            empty: shown.tasks.is_empty().then_some("genui.timeline.empty"),
         }
     }
 
@@ -727,6 +732,7 @@ impl PanelView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (what, rest) = key.split_once(':')?;
+        let ask_label = language::text(cx, "genui.timeline.ask");
         if what == "t" {
             let ti = shown.index(rest)?;
             let t = &shown.tasks[ti];
@@ -734,15 +740,26 @@ impl PanelView {
             let gone = t.id.clone();
             let rename = {
                 let key = key.to_string();
-                canvas::action("genui-tl-rename", IconName::Pencil, "Rename").on_click(
+                canvas::action(
+                    "genui-tl-rename",
+                    IconName::Pencil,
+                    language::text(cx, "genui.timeline.rename"),
+                )
+                .on_click(
                     cx.listener(move |this, _, window, cx| this.timeline_rename(&key, window, cx)),
                 )
             };
             let line =
                 |text: String, tone: Hsla| div().text_color(tone).child(text).into_any_element();
-            let mut rows = vec![line(span(t), ui::muted())];
+            let mut rows = vec![line(span(t, &|key| language::text(cx, key)), ui::muted())];
             if let Some(p) = t.progress {
-                rows.push(line(format!("{p}% done"), ui::muted()));
+                rows.push(line(
+                    format!(
+                        "{p}{}",
+                        language::text(cx, "genui.timeline.progress_suffix")
+                    ),
+                    ui::muted(),
+                ));
             }
             if !t.depends_on.is_empty() {
                 let names: Vec<String> = t
@@ -750,26 +767,44 @@ impl PanelView {
                     .iter()
                     .map(|d| shown.task(d).map_or(d.clone(), |t| t.label.clone()))
                     .collect();
-                rows.push(line(format!("After {}", names.join(", ")), ui::muted()));
+                rows.push(line(
+                    format!(
+                        "{} {}",
+                        language::text(cx, "genui.timeline.after_prefix"),
+                        names.join(", ")
+                    ),
+                    ui::muted(),
+                ));
             }
             for (di, _) in late.iter().filter(|(_, x)| *x == ti) {
                 rows.push(line(
-                    format!("Starts before “{}” ends", shown.tasks[*di].label),
+                    format!(
+                        "{} “{}” {}",
+                        language::text(cx, "genui.timeline.starts_before_prefix"),
+                        shown.tasks[*di].label,
+                        language::text(cx, "genui.timeline.starts_before_suffix")
+                    ),
                     ui::danger(),
                 ));
             }
             if critical.len() > 1 && critical.contains(&t.id) {
-                rows.push(line("On the critical path".into(), ui::accent()));
+                rows.push(line(
+                    language::text(cx, "genui.timeline.critical_path"),
+                    ui::accent(),
+                ));
             }
             rows.push(canvas::actions(vec![
                 rename,
-                canvas::action("genui-tl-ask", IconName::MessageSquare, "Ask about this")
+                canvas::action("genui-tl-ask", IconName::MessageSquare, ask_label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
-                canvas::action("genui-tl-delete", IconName::Trash, "Delete").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.timeline_remove(Change::RemoveTask { task: gone.clone() }, cx)
-                    },
-                )),
+                canvas::action(
+                    "genui-tl-delete",
+                    IconName::Trash,
+                    language::text(cx, "genui.timeline.delete"),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.timeline_remove(Change::RemoveTask { task: gone.clone() }, cx)
+                })),
             ]));
             return Some(canvas::details(
                 if t.milestone {
@@ -785,25 +820,31 @@ impl PanelView {
         }
         let (task, on) = link_of(rest)?;
         let name = |id: &str| shown.task(id).map_or(id.to_string(), |t| t.label.clone());
-        let title = format!("{} waits for {}", name(&task), name(&on));
-        let subject = format!("the dependency “{title}”");
+        let (first, second) = (name(&task), name(&on));
+        // Two texts from one pair: the line is drawn in the interface
+        // language, the prompt's subject stays English.
+        let title = timeline::dependency_line(&first, &second, &|key| language::text(cx, key));
+        let subject = timeline::dependency_subject(&first, &second);
         Some(canvas::details(
             IconName::Link,
             ui::info(),
             title,
             vec![canvas::actions(vec![
-                canvas::action("genui-tl-unlink", IconName::Unlink, "Remove").on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.timeline_remove(
-                            Change::RemoveDependency {
-                                task: task.clone(),
-                                on: on.clone(),
-                            },
-                            cx,
-                        )
-                    }),
-                ),
-                canvas::action("genui-tl-ask", IconName::MessageSquare, "Ask about this")
+                canvas::action(
+                    "genui-tl-unlink",
+                    IconName::Unlink,
+                    language::text(cx, "genui.timeline.remove"),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.timeline_remove(
+                        Change::RemoveDependency {
+                            task: task.clone(),
+                            on: on.clone(),
+                        },
+                        cx,
+                    )
+                })),
+                canvas::action("genui-tl-ask", IconName::MessageSquare, ask_label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
             ])],
             cx,

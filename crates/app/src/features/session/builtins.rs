@@ -8,50 +8,50 @@ use std::time::{Duration, Instant};
 use gentle_core::commands::Screen;
 use gentle_core::transcript::NoticeLevel;
 
-/// Pi built-ins the app runs itself, for the `/` menu and the palette.
+/// Pi built-ins the app runs itself, for the `/` menu and the palette: the
+/// command's name and the key its description is drawn from
+/// (`crates/core/locales`), since both menus are read in the interface language.
 pub(super) const BUILTINS: &[(&str, &str)] = &[
-    ("model", "Select the model for this session"),
-    ("thinking", "Set the reasoning effort for this session"),
-    ("settings", "Open Configuration"),
-    ("resume", "Resume a previous conversation"),
-    ("login", "Sign in to a model provider"),
-    ("logout", "Sign out of a model provider"),
-    (
-        "session",
-        "Show this conversation's information and statistics",
-    ),
-    ("fork", "Fork a conversation from an earlier user message"),
-    ("hotkeys", "Show keyboard shortcuts in Configuration"),
-    ("changelog", "Browse release notes in Configuration"),
-    ("bug", "Prepare a bug report (optional description)"),
-    ("gentle:customize", "Open Desktop Configuration"),
-    ("history", "Search this agent's prompt history"),
-    ("gentle:persona", "Configure the Gentle AI persona"),
-    ("gentle:status", "Show Gentle Shell status"),
-    ("gentle:mode", "Select permission mode"),
-    ("gentle:yolo", "Select permission mode"),
-    ("gentle:review-mode", "Show review mode and its controls"),
-    (
-        "gentle:music",
-        "Open the music player (play, pause, next, stop, status or mood)",
-    ),
-    (
-        "compact",
-        "Compact the conversation context (optional: what to keep)",
-    ),
-    ("name", "Rename this session: /name <title>"),
-    ("copy", "Copy the last answer to the clipboard"),
-    ("export", "Export the conversation as an HTML file"),
-    ("reload", "Restart Gentle Shell, keeping the conversation"),
-    (
-        "web",
-        "Open a URL in the in-app browser: /web http://localhost:3000",
-    ),
-    (
-        "ui-template",
-        "Insert UI template… (saved generative UI): /ui-template [name]",
-    ),
+    ("model", "session.builtins.model"),
+    ("thinking", "session.builtins.thinking"),
+    ("settings", "session.builtins.settings"),
+    ("resume", "session.builtins.resume"),
+    ("login", "session.builtins.login"),
+    ("logout", "session.builtins.logout"),
+    ("session", "session.builtins.session"),
+    ("fork", "session.builtins.fork"),
+    ("hotkeys", "session.builtins.hotkeys"),
+    ("changelog", "session.builtins.changelog"),
+    ("bug", "session.builtins.bug"),
+    ("gentle:customize", "session.builtins.gentle_customize"),
+    ("history", "session.builtins.history"),
+    ("gentle:persona", "session.builtins.gentle_persona"),
+    ("gentle:status", "session.builtins.gentle_status"),
+    ("gentle:mode", "session.builtins.gentle_mode"),
+    ("gentle:yolo", "session.builtins.gentle_yolo"),
+    ("gentle:review-mode", "session.builtins.gentle_review_mode"),
+    ("gentle:music", "session.builtins.gentle_music"),
+    ("compact", "session.builtins.compact"),
+    ("name", "session.builtins.name"),
+    ("copy", "session.builtins.copy"),
+    ("export", "session.builtins.export"),
+    ("reload", "session.builtins.reload"),
+    ("web", "session.builtins.web"),
+    ("ui-template", "session.builtins.ui_template"),
 ];
+
+/// The key `name`'s description is drawn from, when it is one of the app's own
+/// commands; a command from the backend or an extension has its own sentence.
+/// The commands still without a Desktop implementation are this crate's too:
+/// the core names them and knows their key, `menu` carries it as the row's
+/// description.
+pub(crate) fn description_key(name: &str) -> Option<&'static str> {
+    BUILTINS
+        .iter()
+        .find(|(builtin, _)| *builtin == name)
+        .map(|(_, key)| *key)
+        .or_else(|| gentle_core::commands::soon_key(name))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Builtin {

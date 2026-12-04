@@ -14,7 +14,7 @@ use std::process::Command;
 
 use super::fetch::{Staging, download};
 use super::probe::run_logged;
-use super::{Log, toolchain_dir};
+use super::{Log, Words, toolchain_dir};
 use crate::features::app_update::extract_tar_gz;
 use crate::features::backend;
 use gentle_core::backend::Backend;
@@ -123,36 +123,40 @@ fn remote_status(choice: &Backend) -> Option<TowerStatus> {
 /// package, in one step.
 const REMOTE_BUILD: &str = r#"set -e; d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT; tar -xzf "$1" -C "$d"; rm -f "$1"; cd "$d"/*/web/tower; npx -y pnpm@10 install --frozen-lockfile; npx -y pnpm@10 build; test -f dist/index.html; w="$2/web/tower"; mkdir -p "$w"; rm -rf "$w/.dist-$$"; cp -R dist "$w/.dist-$$"; rm -rf "$w/dist"; mv "$w/.dist-$$" "$w/dist""#;
 
-fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
+fn remote_install(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     let label = choice.label();
-    let found = remote_status(choice)
-        .ok_or_else(|| format!("Couldn't find Gentle Shell's package folder in {label}."))?;
+    let found =
+        remote_status(choice).ok_or_else(|| format!("{} {label}.", words.tower_no_package_in))?;
     if found.built {
-        log("Gentle Tower is already there.".into());
+        log(words.tower_already_there.clone());
         return Ok(());
     }
     let (Some(package), Some(version)) = (found.package, found.version) else {
-        return Err(format!("Couldn't read Gentle Shell's version in {label}."));
+        return Err(format!("{} {label}.", words.tower_no_version_in));
     };
-    let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
+    let toolchain = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
     fs::create_dir_all(&toolchain).map_err(|e| e.to_string())?;
-    let staging = Staging::new(&toolchain, "tower")?;
+    let staging = Staging::new(&toolchain, "tower", words)?;
     log(format!(
-        "Downloading Gentle Shell {version}'s source from GitHub…"
+        "{} {version} {}",
+        words.tower_downloading_source, words.tower_from_github
     ));
     let archive = staging.0.join("source.tar.gz");
-    download(&format!("{REPO_TARBALL}/v{version}"), &archive, log)?;
+    download(&format!("{REPO_TARBALL}/v{version}"), &archive, log, words)?;
     let there = format!(
         "{}/tower-source-{version}.tar.gz",
-        backend::toolchain(choice).ok_or_else(|| format!("Couldn't reach {label}."))?
+        backend::toolchain(choice).ok_or_else(|| format!("{} {label}.", words.error_reach))?
     );
     backend::put_file(choice, &archive, &there, false)?;
-    log(format!("Building Gentle Tower in {label} (pnpm)…"));
+    log(format!(
+        "{} {} {label} (pnpm)…",
+        words.tower_building, words.remote_in
+    ));
     let package = package.to_string_lossy();
     let command = backend::in_root(choice, &["sh", "-c", REMOTE_BUILD, "sh", &there, &package])
-        .ok_or_else(|| format!("Couldn't reach {label}."))?;
-    run_logged(command, "Gentle Tower's build", log)?;
-    log(format!("Gentle Tower is ready in {package}/web/tower."));
+        .ok_or_else(|| format!("{} {label}.", words.error_reach))?;
+    run_logged(command, words.tower_build_job.as_str(), log, words)?;
+    log(format!("{} {package}/web/tower.", words.tower_ready));
     Ok(())
 }
 
@@ -177,17 +181,16 @@ fn npx_script(node: &Path) -> Option<PathBuf> {
 }
 
 /// `npx -y pnpm@10 <args>`, run by the Node Gentle Shell uses.
-fn pnpm(node: &Path, args: &[&str], dir: &Path) -> Result<Command, String> {
+fn pnpm(node: &Path, args: &[&str], dir: &Path, words: &Words) -> Result<Command, String> {
     let mut command = match npx_script(node) {
         Some(script) => {
             let mut c = Command::new(node);
             c.arg(script);
             c
         }
-        None => Command::new(
-            pi_rpc::find_program("npx")
-                .ok_or("npx was not found next to Node.js or on the PATH.")?,
-        ),
+        None => {
+            Command::new(pi_rpc::find_program("npx").ok_or_else(|| words.tower_no_npx.clone())?)
+        }
     };
     command.arg("-y").arg(PNPM).args(args).current_dir(dir);
     // Its child processes (the build) find the same Node first.
@@ -218,52 +221,65 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Builds Tower's web app for the Gentle Shell the app runs and installs it
 /// into its package. Does nothing when it's already there.
-pub fn install(log: &Log) -> Result<(), String> {
+pub fn install(log: &Log, words: &Words) -> Result<(), String> {
     if let Some(choice) = super::remote::backend() {
-        return remote_install(&choice, log);
+        return remote_install(&choice, log, words);
     }
     let home = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
     let spec = pi_rpc::resolve_backend(&home).map_err(|e| format!("{e:#}"))?;
-    let package = package_root(&spec).ok_or("Couldn't find Gentle Shell's package folder.")?;
+    let package = package_root(&spec).ok_or_else(|| words.tower_no_package.clone())?;
     if index(&package).is_file() {
-        log("Gentle Tower is already there.".into());
+        log(words.tower_already_there.clone());
         return Ok(());
     }
-    let version = version_of(&package).ok_or("Couldn't read Gentle Shell's version.")?;
+    let version = version_of(&package).ok_or_else(|| words.tower_no_version.clone())?;
     let node = match &spec.bundled {
         Some(bundled) => bundled.node.clone(),
         None => pi_rpc::resolve_node(&home).map_err(|e| format!("{e:#}"))?,
     };
-    let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
+    let toolchain = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
     fs::create_dir_all(&toolchain).map_err(|e| e.to_string())?;
-    let staging = Staging::new(&toolchain, "tower")?;
+    let staging = Staging::new(&toolchain, "tower", words)?;
 
     log(format!(
-        "Downloading Gentle Shell {version}'s source from GitHub…"
+        "{} {version} {}",
+        words.tower_downloading_source, words.tower_from_github
     ));
     let archive = staging.0.join("source.tar.gz");
-    download(&format!("{REPO_TARBALL}/v{version}"), &archive, log)?;
+    download(&format!("{REPO_TARBALL}/v{version}"), &archive, log, words)?;
     let source = staging.0.join("source");
-    extract_tar_gz(&archive, &source).map_err(|e| format!("Couldn't unpack the source: {e}"))?;
+    extract_tar_gz(&archive, &source)
+        .map_err(|e| format!("{} {e}", words.tower_cant_unpack_source))?;
     // GitHub's tarball has one top folder (`gentle-shell-<version>`).
     let tower = fs::read_dir(&source)
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
         .map(|entry| entry.path().join("web").join("tower"))
         .find(|dir| dir.join("package.json").is_file())
-        .ok_or(format!("Gentle Shell {version}'s source has no web/tower."))?;
+        .ok_or_else(|| {
+            format!(
+                "{} {version} {}",
+                words.tower_source_of_shell, words.tower_has_no_web_tower
+            )
+        })?;
 
-    log("Installing the web app's dependencies (pnpm)…".into());
+    log(words.tower_dependencies.clone());
     run_logged(
-        pnpm(&node, &["install", "--frozen-lockfile"], &tower)?,
+        pnpm(&node, &["install", "--frozen-lockfile"], &tower, words)?,
         "pnpm install",
         log,
+        words,
     )?;
-    log("Building Gentle Tower…".into());
-    run_logged(pnpm(&node, &["build"], &tower)?, "pnpm build", log)?;
+    log(format!("{}…", words.tower_building));
+    run_logged(
+        pnpm(&node, &["build"], &tower, words)?,
+        "pnpm build",
+        log,
+        words,
+    )?;
     let built = tower.join("dist");
     if !built.join("index.html").is_file() {
-        return Err("The build finished without dist/index.html.".into());
+        return Err(words.tower_no_index.clone());
     }
 
     // Copied beside, then renamed into place: never half a dist.
@@ -274,9 +290,9 @@ pub fn install(log: &Log) -> Result<(), String> {
         .and_then(|()| fs::rename(&partial, web.join("dist")))
         .map_err(|e| {
             let _ = fs::remove_dir_all(&partial);
-            format!("Couldn't write into {}: {e}", web.display())
+            format!("{} {}: {e}", words.error_write_into, web.display())
         })?;
-    log(format!("Gentle Tower is ready in {}.", web.display()));
+    log(format!("{} {}.", words.tower_ready, web.display()));
     Ok(())
 }
 

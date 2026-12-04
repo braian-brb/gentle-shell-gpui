@@ -35,11 +35,13 @@ impl Alert {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    /// Its title, in the interface language: the same key the
+    /// Configuration › Notifications row draws (`language::text`).
+    pub fn label_key(self) -> &'static str {
         match self {
-            Alert::TurnEnded => "Turn finished",
-            Alert::NeedsYou => "Needs you",
-            Alert::ContextHigh => "Context high",
+            Alert::TurnEnded => "settings.notifications.alert_turn_finished",
+            Alert::NeedsYou => "settings.notifications.alert_needs_you",
+            Alert::ContextHigh => "settings.notifications.alert_context_high",
         }
     }
 
@@ -341,6 +343,17 @@ mod tests {
 
     fn policy_of(raw: &str) -> Policy {
         Policy::from_read(PathBuf::from("n.json"), Ok(raw.to_string()))
+    }
+
+    #[test]
+    fn every_alert_is_titled_in_every_language_instead_of_showing_its_key() {
+        let catalog = crate::locale::Catalog::builtin();
+        for language in crate::locale::LANGUAGES {
+            for alert in Alert::ALL {
+                let key = alert.label_key();
+                assert_ne!(catalog.text(language.code(), key), key);
+            }
+        }
     }
 
     /// The doc's `notifications` read: no `schema`, a file sound as the

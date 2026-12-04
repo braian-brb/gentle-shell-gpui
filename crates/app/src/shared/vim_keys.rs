@@ -27,6 +27,12 @@ pub fn follow<T: 'static>(cx: &mut Context<T>) -> Subscription {
     cx.observe_global::<VimKeysChoice>(|_, cx| cx.notify())
 }
 
+/// The choice for a test, without writing the user's settings.
+#[cfg(test)]
+pub fn set_for_test(enabled: bool, cx: &mut App) {
+    cx.set_global(VimKeysChoice(VimKeys { enabled }));
+}
+
 /// Toggle and persist the choice.
 pub fn set_enabled(enabled: bool, cx: &mut App) {
     cx.set_global(VimKeysChoice(VimKeys { enabled }));

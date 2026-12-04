@@ -41,6 +41,8 @@ fn drop_inherited_engram_selection() {
 }
 
 pub fn main() {
+    // Before anything can panic: a crash leaves its trace in `crash.log`.
+    features::diagnostics::crash::install();
     // What the diagnostics' startup steps count from.
     shared::diagnostics::mark_launch();
     // `gentle-device …`, `gentle-browser …` and `gentle-screen …` (the
