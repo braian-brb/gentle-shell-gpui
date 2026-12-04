@@ -230,13 +230,13 @@ wait_for 15 bridge_pid || fail "no bridge follows pane $pane after the reload"
 new_bridge=$(bridge_pid)
 [ "$new_bridge" != "$old_bridge" ] || fail "the follow tab kept the old build's bridge"
 sleep 2
-# #77 pending: after the reload with the shell tab parked, the desktop can
-# come back showing the shell tab instead of the chat; back to the chat.
+# #90: the reload keeps the tab in front: the chat, not the shell tab beside
+# it (the follow tab is not in the saved layout, so it came back on the
+# shell). No Alt+1 here: what is typed must land in the chat's composer.
 one_attach || fail "2: after the reload the shell pane $shell has $(attaches) pane-attach (wanted the parked one)"
-wtype -s 300 -M alt 1 -m alt; sleep 1
 is_box "hola hot" || fail "2: the reload changed the box to '$(box)'"
 wtype -s 300 " x"
-box_settles "hola hot x" "2 typed after the reload (the composer mirrors again)"
+box_settles "hola hot x" "2 typed after the reload, no Alt+1 (#90: the chat tab must still be in front, not the shell's)"
 n_bs=10; bs
 box_settles "" "2 erased"
 shot 2-reloaded

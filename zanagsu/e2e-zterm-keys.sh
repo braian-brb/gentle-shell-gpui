@@ -142,15 +142,39 @@ got=$(typed_in E2E-UNO)
 [ "$got" = "$p1" ] || fail "typed in pane $got, wanted space 1's pane $p1"
 shot 1-space1
 
-echo "== 2. Alt+W closes zterm's space 1, space 2 ($p2) shows and has focus"
-key -M alt w -m alt
-until_is 2 spaces || fail "Alt+W: zterm still has $(spaces) spaces"
-alive "$p1" && fail "Alt+W left pane $p1 open"
-alive "$p2" && alive "$p3" || fail "Alt+W closed another space"
+echo "== 1b. in a shell, Alt+D/W/V/F/S are readline's: they reach the shell, the layout stays"
+panes() { z ls | jq -s length; }
+before=$(panes)
+# Up to 3 tries: under the gate's parallel lanes a new virtual keyboard can
+# lose its first keys (the shell's read then gets an empty line). A swallowed
+# Alt+W/V would still show in the space and pane counts checked below.
+try=0
+until z read "$p1" 2>/dev/null | grep -qF '^[d^[w^[v^[f^[s'; do
+    try=$((try + 1)); [ $try -gt 3 ] && fail "Alt+D/W/V/F/S did not reach pane $p1's shell as ESC d/w/v/f/s (3 tries)"
+    wtype -s 300 'read -r x; printf "%s\n" "$x" | cat -v' -k Return; sleep 0.8
+    key -M alt dwvfs -m alt
+    key -k Return
+    n=0
+    until z read "$p1" 2>/dev/null | grep -qF '^[d^[w^[v^[f^[s'; do
+        n=$((n + 1)); [ $n -gt 30 ] && break
+        sleep 0.1
+    done
+done
+[ "$(spaces)" = 3 ] || fail "Alt+W in a shell closed a space ($(spaces) left)"
+[ "$(panes)" = "$before" ] || fail "Alt+V/W in a shell changed the panes ($before -> $(panes))"
+got=$(typed_in E2E-READLINE)
+[ "$got" = "$p1" ] || fail "after Alt+D/W/V/F/S typed in pane $got, wanted $p1 (Alt+F/S moved the tab?)"
+shot 1b-readline
+
+echo "== 2. Alt+Shift+X closes zterm's space 1, space 2 ($p2) shows and has focus"
+key -M alt -M shift x -m shift -m alt
+until_is 2 spaces || fail "Alt+Shift+X: zterm still has $(spaces) spaces"
+alive "$p1" && fail "Alt+Shift+X left pane $p1 open"
+alive "$p2" && alive "$p3" || fail "Alt+Shift+X closed another space"
 got=$(typed_in E2E-DOS)
-[ "$got" = "$p2" ] || fail "after Alt+W typed in pane $got, wanted space 2's pane $p2"
+[ "$got" = "$p2" ] || fail "after Alt+Shift+X typed in pane $got, wanted space 2's pane $p2"
 sleep 1.5 # the desktop reads the renumbered spaces
-shot 2-alt-w
+shot 2-alt-shift-x
 
 echo "== 3. Alt+2 goes to zterm's tab 2 of the shown space, Alt+Shift+W closes it"
 s2=$(space_of "$p2")
@@ -235,4 +259,4 @@ echo "   chat $(( ($(date +%s%N) - t0) / 1000000 )) ms after Enter"
 sleep 1
 shot 8-claude-no-hook
 
-echo "OK: Alt+U, Alt+W, Alt+2, Alt+Shift+W, Alt+Q, Alt+A, Alt+A in a new space and claude typed in a shell (with and without its hook) act on zterm and keep focus on its pane"
+echo "OK: Alt+U, Alt+D/W/V/F/S to the shell, Alt+Shift+X, Alt+2, Alt+Shift+W, Alt+Q, Alt+A, Alt+A in a new space and claude typed in a shell (with and without its hook) act on zterm and keep focus on its pane"

@@ -27,7 +27,7 @@ set -u
 g1="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary stop_hooks_duration"
 g2="late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool record_before_screen open_with_card"
 g3="two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short"
-g4="background_agent_idle jobs_running_finished md_numbers_and_code jobs_row_and_compact monitor_event_notice"
+g4="background_agent_idle jobs_running_finished md_numbers_and_code jobs_row_and_compact monitor_event_notice monitor_queued_notice"
 if [ $# = 0 ] && [ -z "${SERIAL:-}" ]; then
     pd=$(mktemp -d /tmp/gs-chatp.XXXXXX)
     for g in 1 2 3 4; do sh "$0" $g >"$pd/$g.log" 2>&1 & eval "p$g=\$!"; done
@@ -672,6 +672,20 @@ case_monitor_event_notice() {
     finish 1
     out_expect '[.[] | select(.type == "message_end" and .message.role == "notice") | .message.content] | (index("Monitor event: \"MON93 gate\"") != null) and (index("Monitor event: \"MON94 gate\"") != null)' "a Monitor event did not come as a notice row"
     out_expect '[.[] | select(.message.role? == "user") | .message.content | tostring | select(test("MON9"))] | length == 0' "a Monitor event came as a user message"
+}
+
+# A Monitor's event Claude Code took into a turn under a mode other than
+# `task-notification` (a `queued_command` attachment, after its queue entry)
+# is the same notice row, never dropped nor a user bubble.
+case_monitor_queued_notice() {
+    u_prompt "vigilá"; cmd STATE working "$J"; start_bridge
+    note='<task-notification>\n<task-id>bmon</task-id>\n<summary>Monitor event: \"MON95 gate\"</summary>\n<event>MON95 exit 0</event>\n</task-notification>'
+    rec "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"content\":\"$note\"}"
+    rec "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"prompt\",\"prompt\":\"$note\"}}"
+    a_text m1 "vigilando"; turn_done; cmd STATE done "$J"
+    finish 1
+    out_expect '[.[] | select(.type == "message_end" and .message.role == "notice") | .message.content] | index("Monitor event: \"MON95 gate\"") != null' "the queued Monitor event did not come as a notice row"
+    out_expect '[.[] | select(.message.role? == "user") | .message.content | tostring | select(test("MON9"))] | length == 0' "the queued Monitor event came as a user message"
 }
 
 # Captura 15:34 del 03/12: the answer shows live as the screen draws it

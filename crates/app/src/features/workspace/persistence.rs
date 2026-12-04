@@ -375,6 +375,7 @@ mod tests {
             serde_json::from_str("{}").expect("an empty saved state");
         assert!(kept_wanted(&state).contains(crate::features::zterm_link::KEEP));
         assert!(kept_wanted(&state).contains(crate::features::zterm_link::KEEP_SLOTS));
+        assert!(kept_wanted(&state).contains(crate::features::zterm_link::KEEP_FRONT));
     }
 
     #[test]
@@ -421,6 +422,9 @@ fn kept_wanted(state: &SavedState) -> std::collections::HashSet<String> {
     wanted.insert(crate::features::zterm_link::KEEP.to_string());
     // #90: and where its follow tabs were, parked apart.
     wanted.insert(crate::features::zterm_link::KEEP_SLOTS.to_string());
+    // #90: and the follow tab that was in front (without it in this list
+    // the parked front ended here and the reload came back on the shell).
+    wanted.insert(crate::features::zterm_link::KEEP_FRONT.to_string());
     for tab in state.workspaces.iter().flat_map(|w| &w.tabs) {
         for pane in tab.layout.leaves() {
             wanted.extend(pane.keep.as_deref().map(gentle_keep::term::key));

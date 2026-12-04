@@ -166,6 +166,10 @@ pub(in crate::features::session) struct DraftShare {
     /// found the box empty since.
     sent_at: Option<Instant>,
     sent_empty_reads: u32,
+    /// zanagsu: reads in a row that found the box empty while the person
+    /// types: one alone can be a redraw (a resize), so the box's old text
+    /// leaves the composer only at SENT_EMPTY_READS (revisor).
+    typing_empty_reads: u32,
     /// zanagsu: `sent` and when, kept for the pane when the share stops: a
     /// tab hidden and shown again before the bridge pressed Enter read the
     /// prompt in the box as a draft and put it back in the composer (sent
@@ -566,12 +570,37 @@ impl SessionView {
     /// never over their text with a read a push has made stale.
     fn draft_apply(&mut self, draft: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.draft.pushing
-            || self.draft.typing()
             || self
                 .draft
                 .pushed_at
                 .is_some_and(|at| at.elapsed() < PUSH_GRACE)
         {
+            return;
+        }
+        // Every applied read counts toward an emptied box, typing or not (a
+        // stale count never survives): only reads in a row where the box's
+        // old text would leave the composer.
+        let emptied = if self.draft.sent.is_empty() {
+            let composer = self.composer.read(cx).value().to_string();
+            draft
+                .as_deref()
+                .and_then(|text| emptied_under_typing(self.draft.known.as_deref(), text, &composer))
+        } else {
+            None
+        };
+        self.draft.typing_empty_reads = if emptied.is_some() { self.draft.typing_empty_reads + 1 } else { 0 };
+        if self.draft.typing() {
+            // zanagsu: the box was submitted or emptied in the pane (`/clear`
+            // and Enter there) and the person started typing here before the
+            // empty box was read: the box's old text is gone from the
+            // composer, what they typed after it stays. Kept, it went out
+            // with the next prompt («/clearresponde…», e2e-hot-follow 5).
+            if self.draft.typing_empty_reads >= SENT_EMPTY_READS
+                && let Some(rest) = emptied
+            {
+                self.draft.typing_empty_reads = 0;
+                self.draft_drop_emptied(rest, window, cx);
+            }
             return;
         }
         let owns = self.composer_owns(window);
@@ -688,10 +717,27 @@ impl SessionView {
             self.draft.typed_at = Some(Instant::now());
             return;
         }
+        // zanagsu: a box emptied in the pane under what the person typed
+        // after its old text: only that old text goes (see `draft_apply`).
+        // `known` is gone with the push that lost track: the last box seen.
+        if let Some(rest) = emptied_under_typing(self.draft.seen.back().map(String::as_str), &text, &composer) {
+            self.draft_drop_emptied(rest, window, cx);
+            return;
+        }
         self.draft.know(text.clone());
         // zanagsu: a long paste's token included (see `draft_apply`).
         self.draft_replaces(&composer, &text, cx);
         self.set_composer(&text, window, cx);
+    }
+
+    /// zanagsu: the box is empty now and the composer keeps only `rest`, what
+    /// the person typed after the box's old text; it goes to the box as their
+    /// own draft once they pause.
+    fn draft_drop_emptied(&mut self, rest: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.know(String::new());
+        self.set_composer(&rest, window, cx);
+        self.draft.edited = true;
+        self.draft.typed_at = Some(Instant::now());
     }
 
     /// zanagsu: before a prompt goes from a composer holding images, pastes
@@ -920,6 +966,7 @@ impl SessionView {
         );
         self.draft.sent_at = Some(Instant::now());
         self.draft.sent_empty_reads = 0;
+        self.draft.typing_empty_reads = 0;
         // zanagsu: the boxes known before are gone with the send: one that
         // shows up again is Claude Code giving the prompt back, not a late
         // draw of this side's text.
@@ -960,6 +1007,18 @@ impl SessionView {
             .push((message.to_string(), std::mem::take(images)));
         true
     }
+}
+
+/// zanagsu: the box reads empty while this side knew it holding `known` and
+/// the composer still starts with that text (the person typed on after it):
+/// the box was submitted or emptied in the pane, so its text is no longer the
+/// draft. `Some(what the person typed after it)`, else `None`.
+fn emptied_under_typing(known: Option<&str>, read: &str, composer: &str) -> Option<String> {
+    let known = known?;
+    if !read.is_empty() || known.trim().is_empty() {
+        return None;
+    }
+    composer.strip_prefix(known).map(str::to_string)
 }
 
 /// Whether a box read as `read` still shows the prompt just `sent`: as the
@@ -1076,7 +1135,7 @@ fn find_pasted(
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftShare, box_numbers, first_read, same, shows_sent, takes_push};
+    use super::{DraftShare, box_numbers, emptied_under_typing, first_read, same, shows_sent, takes_push};
 
     /// The person typed in the composer and somebody typed in zterm meanwhile:
     /// the box is not what this side last saw, so it wins and no push goes.
@@ -1167,6 +1226,24 @@ mod tests {
         // A new draft that starts like the prompt sent is the person's.
         assert!(!shows_sent(&sent, "mi"));
         assert!(!shows_sent(&[], "mirá esto"));
+    }
+
+    /// e2e-hot-follow 5 (intermittent): `/clear` typed and submitted in the
+    /// pane, the person typing in the composer before the empty box was
+    /// read: the prompt went out as «/clearresponde solo OK-E2E».
+    #[test]
+    fn a_box_emptied_in_the_pane_leaves_only_what_was_typed_after() {
+        assert_eq!(
+            emptied_under_typing(Some("/clear"), "", "/clearresponde").as_deref(),
+            Some("responde")
+        );
+        assert_eq!(emptied_under_typing(Some("/"), "", "/r").as_deref(), Some("r"));
+        // The box still holds text, or this side knew it empty: nothing.
+        assert_eq!(emptied_under_typing(Some("/clear"), "/clear", "/clearx"), None);
+        assert_eq!(emptied_under_typing(Some(""), "", "hola"), None);
+        assert_eq!(emptied_under_typing(None, "", "hola"), None);
+        // The person edited the box's text itself: theirs, not touched.
+        assert_eq!(emptied_under_typing(Some("/clear"), "", "/cle"), None);
     }
 
     /// Bug 03/12 15:55: the desktop reopened with the composer focused (it

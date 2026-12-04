@@ -70,6 +70,12 @@ const ESCAPE_SETTLE: std::time::Duration = std::time::Duration::from_millis(600)
 /// How much of the first prompt a tab shows while the session has no name.
 const TITLE_CHARS: usize = 48;
 
+/// The composer's row cap on a tall pane; a shorter pane gives it a share
+/// of its height instead ([`COMPOSER_PANE_SHARE`]).
+const COMPOSER_MAX_ROWS: usize = 10;
+/// At most this share of the pane's height goes to the draft's rows.
+const COMPOSER_PANE_SHARE: f32 = 0.3;
+
 /// Requests a tab makes of its window.
 pub enum SessionEvent {
     OpenProviders,
@@ -325,6 +331,12 @@ pub struct SessionView {
     chrome: Option<Chrome>,
     /// The pane's own width, measured each frame; narrow layouts adapt to it.
     pane_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The pane's height, measured with its width: the composer's row cap
+    /// follows it (punto 31b), so a long draft scrolls inside the composer
+    /// instead of pushing the conversation, or the composer, out of the pane.
+    pane_height: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The row cap last given to the composer.
+    composer_max_rows: usize,
     /// Files are being dragged over this tab: it wears its drop veil. Written
     /// in two places: [`SessionView::follow_file_drag`], from every drag move
     /// of a file drag, and the frame itself, which clears it once no drag is
@@ -373,7 +385,7 @@ impl SessionView {
     ) -> Self {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(1, 10)
+                .auto_grow(1, COMPOSER_MAX_ROWS)
                 .submit_on_enter(true)
                 .placeholder("What are we cooking?")
         });
@@ -547,6 +559,8 @@ impl SessionView {
             models: state::Models::default(),
             usage: state::Usage::default(),
             pane_width: std::rc::Rc::new(std::cell::Cell::new(10_000.)),
+            pane_height: std::rc::Rc::new(std::cell::Cell::new(10_000.)),
+            composer_max_rows: COMPOSER_MAX_ROWS,
             drop_over: false,
             commands: Vec::new(),
             prompt_history: Default::default(),
@@ -977,6 +991,12 @@ impl SessionView {
             true
         } else if self.agents_panel.open {
             self.close_agents(cx);
+            true
+        } else if self.live.jobs_open {
+            // zanagsu: the «Background jobs» card closes like the others.
+            self.live.jobs_open = false;
+            self.focus_composer(window, cx);
+            cx.notify();
             true
         } else if !self.extension.dialogs.is_empty() {
             self.answer_dialog(UiAnswer::Cancelled, window, cx);

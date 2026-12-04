@@ -861,6 +861,20 @@ fn a_jobs_card_row_opens_that_jobs_output_in_the_jobs_tab(cx: &mut TestAppContex
     assert!(drawn(cx, "job-output"));
 }
 
+/// zanagsu: a tab that leaves the screen closes its «Background jobs» card
+/// (`close_jobs_card`), as the other popups close; showing it again does not
+/// bring the card back.
+#[gpui::test]
+fn the_jobs_card_closes_when_its_tab_leaves(cx: &mut TestAppContext) {
+    let (view, cx) = three_jobs(cx);
+    click(cx, "jobs-chip");
+    assert!(drawn(cx, "jobs-card-row-job-mid"));
+    view.update(cx, |view, cx| view.close_jobs_card(cx));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.live.jobs_open));
+    assert!(!drawn(cx, "jobs-card-row-job-mid"), "the card stayed open as its tab left");
+}
+
 /// ↑/↓ move through the Jobs card and Enter opens the highlighted job.
 #[gpui::test]
 fn the_jobs_card_takes_arrows_and_enter(cx: &mut TestAppContext) {
@@ -6291,4 +6305,36 @@ fn the_bridge_output_fills_the_chat_the_helpers_and_the_jobs(cx: &mut TestAppCon
             .is_some_and(|output| output.contains("job-line-2")),
         "{tail}"
     );
+}
+
+/// Punto 31b: a long draft (many short lines, and one long line that wraps)
+/// grows the composer up to its cap and scrolls inside; on a short pane the
+/// cap shrinks, so the field never leaves the window nor takes it over.
+#[gpui::test]
+fn a_long_draft_stays_inside_the_window(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let drafts = [
+        (1..=30).map(|n| format!("línea {n}")).collect::<Vec<_>>().join("\n"),
+        "palabra ".repeat(600),
+    ];
+    let mut tall_field = px(0.);
+    for window_h in [px(900.), px(400.), px(300.)] {
+        cx.simulate_resize(gpui_kit::size(px(900.), window_h));
+        cx.run_until_parked();
+        for draft in &drafts {
+            type_text(&view, cx, draft);
+            cx.run_until_parked();
+            let field = cx.debug_bounds("composer-text").expect("composer drawn");
+            assert!(field.bottom() <= window_h, "{window_h:?}: field leaves the window: {field:?}");
+            assert!(
+                field.size.height <= window_h * 0.4,
+                "{window_h:?}: field takes over the pane: {field:?}"
+            );
+            if window_h == px(900.) {
+                tall_field = field.size.height;
+            }
+        }
+    }
+    // A tall pane still gets the full cap: ten rows of 14 px text.
+    assert!(tall_field > px(180.), "the cap shrank on a tall pane: {tall_field:?}");
 }

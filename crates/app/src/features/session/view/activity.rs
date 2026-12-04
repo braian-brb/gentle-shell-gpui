@@ -18,6 +18,14 @@ use gentle_core::tools;
 use gentle_core::transcript::{Item, ToolStatus, format_tokens};
 
 impl SessionView {
+    /// zanagsu: close the «Background jobs» card, as the other popups close
+    /// when their tab is no longer shown (another tab or workspace).
+    pub fn close_jobs_card(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.live.jobs_open) {
+            cx.notify();
+        }
+    }
+
     /// Elapsed time, phase and current tool over the composer, with the
     /// session's live chips on the right.
     pub(super) fn render_activity(

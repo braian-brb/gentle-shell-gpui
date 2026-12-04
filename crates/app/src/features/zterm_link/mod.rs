@@ -44,6 +44,34 @@ pub fn row_key(row: &PaneInfo) -> String {
         .unwrap_or_else(|| row.cwd.clone())
 }
 
+/// zanagsu (#44): what tells a pane apart for the follow tabs: its session or
+/// its transcript, never its folder (a shell beside the Claude Code, or a
+/// Claude Code that has no session yet, shares it). None: nothing to tell.
+pub fn identity_key(row: &PaneInfo) -> Option<String> {
+    row.session_id.clone().or_else(|| row.transcript.clone())
+}
+
+/// zanagsu (#44): the follow tabs' numbers whose pane is now another one:
+/// the key the number had (`followed`) is listed under another number, so
+/// the pane moved there (a zterm restart renumbered the panes; two Claude
+/// Code in split, same tab and folder, can swap numbers). The pane is found
+/// again by its session, never by its folder or its order: a key that only
+/// changed (a `/clear`) without showing up elsewhere is the same pane.
+pub fn moved_follows(followed: &HashMap<u64, String>, listed: &HashMap<u64, String>) -> Vec<u64> {
+    let mut moved: Vec<u64> = followed
+        .iter()
+        .filter(|(id, key)| {
+            // None too: the old number now holds a pane with no session yet (a
+            // shell), and the session shows up under another one.
+            listed.get(id) != Some(*key)
+                && listed.iter().any(|(other, now)| other != *id && now == *key)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    moved.sort();
+    moved
+}
+
 pub fn chat_ready(pane: &PaneInfo) -> bool {
     if runs_pi(pane) {
         return pane.transcript.is_some();
@@ -292,6 +320,10 @@ pub struct Link {
     /// and open again with the first read; there they go back to their
     /// place, not to the end of the current space.
     pub follow_slots: HashMap<u64, (usize, usize)>,
+    /// zanagsu (#44): the key ([`row_key`]) of the pane each follow tab
+    /// showed at the last read, to tell a pane that moved to another number
+    /// (a zterm restart) from one that changed its session (`/clear`).
+    pub follow_keys: HashMap<u64, String>,
     /// zanagsu (#76): the mirror the last run of the app saved, applied with
     /// the first read (when no hot reload parked a newer one).
     pub restored: Option<crate::features::workspaces::SavedZterm>,
@@ -319,6 +351,10 @@ pub(crate) const KEEP: &str = "zterm-link";
 /// zanagsu (#90): [`Link::follow_slots`] across a hot reload, apart from
 /// [`KeptLink`] so a build before it still takes that back.
 pub(crate) const KEEP_SLOTS: &str = "zterm-link-follow-slots";
+/// zanagsu (#90): the zterm pane whose follow tab was in front when a hot
+/// reload dropped the workspace: the restored layout holds no follow tab, so
+/// without it the reload came back on a saved tab (the shell beside the chat).
+pub(crate) const KEEP_FRONT: &str = "zterm-link-front";
 
 /// zanagsu: what the host worker sends.
 enum Op {
@@ -411,6 +447,7 @@ impl Link {
         );
         gentle_keep::park(KEEP, kept);
         gentle_keep::park(KEEP_SLOTS, (self.session.clone(), self.follow_slots.clone()));
+        gentle_keep::park(KEEP_FRONT, (self.session.clone(), self.front));
     }
 
     /// zanagsu: take back what the last build's link parked, when it was for
@@ -421,6 +458,11 @@ impl Link {
             && was == session
         {
             self.follow_slots = slots;
+        }
+        if let Some((Some(was), front)) = gentle_keep::take::<(Option<String>, Option<u64>)>(KEEP_FRONT)
+            && was == session
+        {
+            self.front = front;
         }
         let Some((was, dismissed, open, selected, manual, keys, seeded)) =
             gentle_keep::take::<KeptLink>(KEEP)
@@ -721,7 +763,8 @@ impl Link {
                         )
                     {
                         self.dismissed.extend(closed);
-                        self.front = front;
+                        // #90: the one a hot reload parked is newer.
+                        self.front = self.front.or(front);
                         if let Some(space) = space {
                             self.open.insert(space);
                             self.selected = Some(space);
@@ -1134,6 +1177,37 @@ pub fn take_next_program() -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_follow_tab_finds_its_pane_by_session_after_a_restart() {
+        use std::collections::HashMap;
+        let map = |pairs: &[(u64, &str)]| -> HashMap<u64, String> {
+            pairs.iter().map(|(id, key)| (*id, key.to_string())).collect()
+        };
+        // Two Claude Code in split, same tab and folder: the restart swapped
+        // their numbers. Both tabs showed the other's chat.
+        let followed = map(&[(1, "sess-a"), (2, "sess-b")]);
+        assert_eq!(super::moved_follows(&followed, &map(&[(1, "sess-b"), (2, "sess-a")])), vec![1, 2]);
+        // Only one moved (its number now holds a new pane).
+        assert_eq!(super::moved_follows(&followed, &map(&[(1, "sess-a"), (2, "/w"), (3, "sess-b")])), vec![2]);
+        // A `/clear`: the number's session changed and the old one is nowhere.
+        assert!(super::moved_follows(&followed, &map(&[(1, "sess-c"), (2, "sess-b")])).is_empty());
+        // Same folder, no session yet: the folder is no identity to follow.
+        let cwd = map(&[(1, "/w"), (2, "/w")]);
+        assert!(super::moved_follows(&cwd, &map(&[(1, "/w"), (2, "/w")])).is_empty());
+        // Unchanged.
+        assert!(super::moved_follows(&followed, &followed).is_empty());
+        // The revisor's case: a Claude Code just opened (no session yet, so
+        // no key) gets its session while a shell sits in the same folder.
+        // Folders never enter the maps, so nothing moved.
+        let fresh: HashMap<u64, String> = HashMap::new();
+        assert!(super::moved_follows(&fresh, &map(&[(1, "sess-a")])).is_empty());
+        // Two in one folder, the first gets its session: the second has no key.
+        assert!(super::moved_follows(&map(&[(1, "sess-a")]), &map(&[(1, "sess-a")])).is_empty());
+        // After a restart the old number is a shell (no key) and the session
+        // shows up under another number: it moved.
+        assert_eq!(super::moved_follows(&map(&[(3, "sess-a")]), &map(&[(5, "sess-a")])), vec![3]);
+    }
+
     use super::*;
 
     #[test]

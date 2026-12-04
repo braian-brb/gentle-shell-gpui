@@ -32,6 +32,26 @@ use gentle_core::input_style::InputStyle;
 use gentle_core::transcript::format_tokens;
 
 impl SessionView {
+    /// Punto 31b: the composer grows up to [`COMPOSER_MAX_ROWS`] rows, or
+    /// fewer on a short pane (its rows take at most [`COMPOSER_PANE_SHARE`]
+    /// of the height), and scrolls inside past that: a long draft never
+    /// pushes the conversation or the composer out of the pane.
+    ///
+    /// [`COMPOSER_MAX_ROWS`]: crate::features::session::COMPOSER_MAX_ROWS
+    /// [`COMPOSER_PANE_SHARE`]: crate::features::session::COMPOSER_PANE_SHARE
+    pub(super) fn cap_composer_rows(&mut self, rem_size: Pixels, cx: &mut Context<Self>) {
+        use crate::features::session::{COMPOSER_MAX_ROWS, COMPOSER_PANE_SHARE};
+        // The text's line: 14 px at a 16 px rem, a line and a half tall.
+        let line = f32::from(rem_size) * 14. / 16. * TEXT_LINE;
+        let fit = (self.pane_height.get() * COMPOSER_PANE_SHARE / line) as usize;
+        let rows = fit.clamp(2, COMPOSER_MAX_ROWS);
+        if rows != self.composer_max_rows {
+            self.composer_max_rows = rows;
+            self.composer
+                .update(cx, |state, cx| state.set_auto_grow(1, rows, cx));
+        }
+    }
+
     /// While the agent works a light runs round the composer's action
     /// button (stop, or send while you steer), just outside it, on the live
     /// overlay. Round buttons get a round lap (the orbit's corner radius
@@ -398,6 +418,7 @@ impl SessionView {
     fn render_text_field(&self, ready: bool, cx: &mut Context<Self>) -> Div {
         let weak = cx.entity().downgrade();
         div()
+            .debug_selector(|| "composer-text".into())
             .min_w_0()
             .text_size(rems(14. / 16.))
             .cursor_text()
