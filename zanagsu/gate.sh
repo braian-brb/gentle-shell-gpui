@@ -269,6 +269,8 @@ else
         { echo "FAIL  checkout $sha in $here"; red_exit " checkout"; }
     echo "note  fixed checkout $here at ${sha%${sha#????????}}"
     dir=$here/target
+    # A btrfs subvolume, so snapper's hourly snapshots of /home leave it out.
+    if [ ! -e "$dir" ]; then btrfs subvolume create "$dir" >/dev/null 2>&1 || mkdir -p "$dir"; fi
     # Seed once: reflink copies keep the mtimes, so cargo reuses what it can.
     main=$(cd "$(git -C "$src" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
     for p in release hot; do
