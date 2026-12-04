@@ -546,27 +546,57 @@ pub fn from_config(kind: &str, session: &str) -> Result<Box<dyn PaneHost>> {
 /// A host's events while it runs: one JSON line at a time, and the child
 /// dies with it.
 pub struct EventStream {
-    child: Child,
-    reader: BufReader<ChildStdout>,
+    source: Source,
+}
+
+/// Where a stream's lines come from.
+enum Source {
+    /// A child printing one JSON per line (`zterm events`).
+    Child { child: Child, reader: BufReader<ChildStdout> },
+    /// zanagsu #4: lines the host reads its own way (a socket, no process).
+    Lines(Box<dyn FnMut() -> Option<std::io::Result<String>> + Send>),
 }
 
 impl EventStream {
     /// From a child whose stdout was taken by the host implementation.
     pub fn from_parts(child: Child, stdout: ChildStdout) -> Self {
         Self {
-            child,
-            reader: BufReader::new(stdout),
+            source: Source::Child {
+                child,
+                reader: BufReader::new(stdout),
+            },
+        }
+    }
+
+    /// zanagsu #4: from lines the host reads itself: `next` hands one JSON
+    /// line at a time, `None` once it ended. What it holds goes with the
+    /// stream, so dropping it must not block.
+    pub fn from_lines(next: impl FnMut() -> Option<std::io::Result<String>> + Send + 'static) -> Self {
+        Self {
+            source: Source::Lines(Box::new(next)),
+        }
+    }
+
+    /// The next line as the host gave it, `None` when the host ended.
+    pub fn next_line(&mut self) -> Option<std::io::Result<String>> {
+        match &mut self.source {
+            Source::Child { reader, .. } => {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => None,
+                    Ok(_) => Some(Ok(line)),
+                    Err(error) => Some(Err(error)),
+                }
+            }
+            Source::Lines(next) => next(),
         }
     }
 
     /// The next event, `None` when the host ended.
     pub fn next_event(&mut self) -> Option<std::io::Result<PaneEvent>> {
-        let mut line = String::new();
         loop {
-            line.clear();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => return None,
-                Ok(_) => {
+            match self.next_line()? {
+                Ok(line) => {
                     if let Some(event) = parse_event(&line) {
                         return Some(Ok(event));
                     }
@@ -579,8 +609,20 @@ impl EventStream {
 
 impl Drop for EventStream {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let source = std::mem::replace(&mut self.source, Source::Lines(Box::new(|| None)));
+        let Source::Child { mut child, reader } = source else {
+            return;
+        };
+        drop(reader);
+        let _ = child.kill();
+        // zanagsu #63: reaping it waits for it to end (a process being
+        // brought back from swap takes its time), which is no reason to hold
+        // whoever dropped the stream; one already gone is reaped here.
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
     }
 }
 
