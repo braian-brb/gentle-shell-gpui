@@ -218,6 +218,9 @@ pub(in crate::features::session) struct PathMenu {
     cursor: usize,
     query: String,
     scroll: ScrollHandle,
+    /// perf3 39: the last ranking, by index and query: every render of the
+    /// tab and every key asked for it again (up to 20 000 files sorted).
+    ranked: std::cell::RefCell<Option<(Arc<Vec<FileEntry>>, String, Vec<Row>)>>,
 }
 
 impl SessionView {
@@ -268,7 +271,18 @@ impl SessionView {
             return Vec::new();
         }
         match &self.path_menu.index {
-            Some((at, files)) if *at == self.cwd => rows(files, query, std::path::MAIN_SEPARATOR),
+            Some((at, files)) if *at == self.cwd => {
+                let mut ranked = self.path_menu.ranked.borrow_mut();
+                if let Some((index, asked, rows)) = ranked.as_ref()
+                    && Arc::ptr_eq(index, files)
+                    && asked == query
+                {
+                    return rows.clone();
+                }
+                let found = rows(files, query, std::path::MAIN_SEPARATOR);
+                *ranked = Some((files.clone(), query.to_string(), found.clone()));
+                found
+            }
             _ => Vec::new(),
         }
     }
