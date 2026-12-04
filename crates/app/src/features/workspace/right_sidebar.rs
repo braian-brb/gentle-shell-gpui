@@ -365,19 +365,24 @@ impl Workspace {
             self.toggle_sidebar(cx);
             return;
         }
-        if self.overlay.is_some() {
-            self.close_overlay(window, cx);
-        }
-        if self.devices.read(cx).visible() {
-            self.devices.update(cx, |panel, cx| panel.hide(cx));
-        }
-        if let Some(session) = self.agents_overlay_session(cx) {
-            session.update(cx, |session, cx| session.close_agents_panel(cx));
-        }
+        // zanagsu: the sidebar closes now (it already slides); the overlay, the
+        // devices panel and the agents panel each re-lay out the workspace, so
+        // they enter the next frame instead of stacking their cost on this one.
         if self.sidebar_visible {
             self.toggle_sidebar(cx);
         }
         cx.notify();
+        cx.defer_in(window, |this, window, cx| {
+            if this.overlay.is_some() {
+                this.close_overlay(window, cx);
+            }
+            if this.devices.read(cx).visible() {
+                this.devices.update(cx, |panel, cx| panel.hide(cx));
+            }
+            if let Some(session) = this.agents_overlay_session(cx) {
+                session.update(cx, |session, cx| session.close_agents_panel(cx));
+            }
+        });
     }
 
     pub(super) fn navigation_visible(&self) -> bool {
