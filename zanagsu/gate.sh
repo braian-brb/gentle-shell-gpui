@@ -138,8 +138,11 @@ if [ -z "${GS_BIN:-}${BRIDGE_BIN:-}${BR:-}" ] && [ "${GATE_NO_BUILD:-}" != 1 ] &
     ! { [ "${GATE_HERE:-}" = 1 ] && [ -n "$dirty" ]; }; then
     ckey=$( {
         git -C "$src" rev-parse 'HEAD^{tree}'
-        fid "${ZTERM_BIN:-$HOME/.local/bin/zterm}" "$(command -v claude)" "$HOME/.claude/settings.json" \
+        fid "${ZTERM_BIN:-$HOME/.local/bin/zterm}" "$(command -v claude)" \
             "$HOME/.cargo/config.toml" "$(command -v sway)" "$(command -v wtype)"
+        # Claude Code rewrites its settings.json on its own (feedback drafts,
+        # ...): only what changes how it runs counts.
+        jq -S -c "{hooks, enabledPlugins, env, permissions, model, modelSettings, effortLevel, tui}" "$HOME/.claude/settings.json" 2>/dev/null
         git -C "$HOME/Dev/zanagsu.dots" rev-parse HEAD:claude/hooks 2>/dev/null
         rustc -V 2>/dev/null
     } | sha1sum | cut -c1-16)
