@@ -1528,15 +1528,19 @@ impl SessionView {
             .gap_3()
             .child(tabs)
             .child(
-                div()
-                    .id("agents-left")
-                    .flex_1()
-                    .min_h_0()
-                    .when(tab == AgentsTab::Chat, |d| {
-                        d.track_scroll(&self.agents_panel.chat_scroll)
-                    })
-                    .scroll_y()
-                    .child(left_body),
+                {
+                    let area = div().id("agents-left").flex_1().min_h_0();
+                    // zanagsu: the Chat tab keeps its own handle (kept at its end), so it
+                    // scrolls itself: the kit's scroll_y() would track its own handle.
+                    if tab == AgentsTab::Chat {
+                        area.overflow_y_scroll()
+                            .track_scroll(&self.agents_panel.chat_scroll)
+                            .child(left_body)
+                            .into_any_element()
+                    } else {
+                        area.scroll_y().child(left_body).into_any_element()
+                    }
+                },
             );
 
         let right = v_flex()
