@@ -420,6 +420,12 @@ pub fn layer(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                     if let Some((_, _, scene)) = &size_slot.read(cx).running {
                         scene.set_size(size.0, size.1);
                         interval = Some(scene.interval());
+                        // Computed at the scene's pace, drawn at vsync: waking
+                        // right after each draw keeps one more frame ready in
+                        // phase, so none repeats or skips between the clocks.
+                        if moving {
+                            scene.wake();
+                        }
                     }
                     // Redraw at the scene's own pace while it moves, or soon
                     // while a frame for this size is still on its way.
