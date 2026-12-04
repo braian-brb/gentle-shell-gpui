@@ -14,6 +14,9 @@
 #                                 chat-media, draft:b and chat, no hot prebuild;
 #                                 the full gate is still due before merging.
 #
+# Rendering of the e2e: software (lavapipe + pixman) when GATE_GPU is unset;
+# GATE_GPU=1 runs them on the real GPU.
+#
 # Fixed checkout: it tests the COMMITTED HEAD of the tree it is called from
 # (a tree with uncommitted changes to tracked files is RED: they would go
 # untested; GATE_DIRTY_OK=1 tests HEAD anyway, with a warning). Under a
@@ -60,6 +63,18 @@
 # Code's sandbox. A fix for a bug the user saw adds its case to the e2e of
 # that area, so the gate keeps it fixed.
 set -u
+
+# zanagsu: software Vulkan and pixman unless GATE_GPU=1, so the e2e never take the GPU from the live desktop.
+# The e2e that type into a window and read it back (draft, sync, zterm-keys, chat, hot-follow)
+# keep the real GPU: with pixman the frame is slow enough that the desktop's own mirror race loses
+# characters and the lane goes red for a reason that has nothing to do with the change
+# (gates 40312863 and 6a29533d: hot-follow "erased: the box holds 'x'").
+gpu_e2e="draft sync zterm-keys chat hot-follow"
+if [ "${GATE_GPU-}" != 1 ] && [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+    export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+    export WLR_RENDERER=pixman
+fi
 
 # A lane is one word; its steps are separated by commas. A step is an e2e name
 # (zanagsu/e2e-<name>.sh) or <name>:<arg> (zanagsu/e2e-<name>.sh <arg>, for an
@@ -432,6 +447,8 @@ step() {
     has "$niced" "$name" && pre="nice -n 10"
     # e2e-hot-follow takes its group in the environment, the others as $1.
     [ "$name" = hot-follow ] && [ -n "$arg" ] && { pre="$pre env HOT_FOLLOW_GROUP=$arg"; arg=""; }
+    # Typing e2e: real GPU even when the rest runs on lavapipe/pixman (see gpu_e2e above).
+    has "$gpu_e2e" "$name" && pre="$pre env -u VK_ICD_FILENAMES -u VK_DRIVER_FILES -u WLR_RENDERER"
     t=$(date +%s)
     # 9>&-: a daemon an e2e leaves behind must not keep holding the gate lock.
     if $pre sh "$s" $arg >"$log" 2>&1 9>&- 8>&- 7>&-; then
