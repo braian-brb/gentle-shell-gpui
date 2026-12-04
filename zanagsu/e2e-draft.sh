@@ -412,7 +412,6 @@ box_settles "linea uno linea dos linea tres linea cuatro" "14 four lines"
 z read "$pane" --visible | grep -q 'Pasted text' && fail "14: the box folded the draft into a paste token"
 wtype -s 100 " y mas"
 box_settles "linea uno linea dos linea tres linea cuatro y mas" "14 typed on"
-n_bs=60; bs
 erase 60 "14 erased"
 
 echo "== 15. a long paste starting with ! goes as a prompt"
