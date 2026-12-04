@@ -53,6 +53,10 @@ mkdir -p "$XDG_RUNTIME_DIR/zterm" "$ZTERM_STATE_DIR" "$tmp/config/zterm" \
     "$tmp/config/gentle-shell-gpui" "$tmp/data" "$tmp/shots" "$tmp/w1" "$tmp/bin"
 chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/zterm"
 : >"$ZTERM_CONFIG"
+# The bridge makes the trace at its first event (and appends): a group whose
+# first turn starts before any (2 and 3, started on a free machine) read no
+# file and died at `wc -l` in 5 s.
+: >>"$tmp/trace.log"
 echo '{ "onboarding": { "done": true } }' >"$tmp/data/settings.json"
 cat >"$tmp/config/gentle-shell-gpui/app-profiles.json" <<EOT
 { "profiles": { "zanagsu": { "pane_host": { "kind": "zterm", "session": "$S" } } } }
