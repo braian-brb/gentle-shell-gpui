@@ -18,34 +18,47 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 profiles=${WT_PROFILES:-debug dist}
 
+# The worktree (not $dst) with the same Cargo.lock whose target/$1 was
+# built last (another lock: other deps to compile), skipping one that is
+# building right now (its lock would hold the copy for minutes).
+warmest() {
+    best=0 out=""
+    for w in $(git -C "$dst" worktree list --porcelain | sed -n 's/^worktree //p'); do
+        if [ "$w" = "$dst" ] || [ ! -d "$w/target/$1/.fingerprint" ]; then continue; fi
+        l="$w/target/$1/.cargo-build-lock"
+        if [ -f "$l" ] && ! flock -n -s "$l" true; then continue; fi
+        if ! cmp -s "$w/Cargo.lock" "$dst/Cargo.lock"; then continue; fi
+        t=$(stat -c %Y "$w/target/$1/.fingerprint")
+        if [ "$t" -gt "$best" ]; then best=$t out=$w; fi
+    done
+    echo "$out"
+}
+
 seed() {
     dst=$(cd "$1" && pwd)
     first=${profiles%% *}
-    src=${WT_FROM:-}
-    if [ -z "$src" ]; then
-        best=0
-        for w in $(git -C "$dst" worktree list --porcelain | sed -n 's/^worktree //p'); do
-            if [ "$w" = "$dst" ]; then continue; fi
-            f="$w/target/$first/.fingerprint"
-            if [ ! -d "$f" ]; then continue; fi
-            t=$(stat -c %Y "$f")
-            if [ "$t" -gt "$best" ]; then best=$t src=$w; fi
-        done
-    fi
+    src=${WT_FROM:-$(warmest "$first")}
     if [ -z "$src" ]; then echo "wt: no warm target/$first to copy"; return; fi
     src=$(cd "$src" && pwd)
     t0=$(date +%s)
     mkdir -p "$dst/target"
     for p in $profiles; do
         if [ -e "$dst/target/$p" ]; then echo "wt: target/$p already there, kept"; continue; fi
-        if [ ! -d "$src/target/$p" ]; then echo "wt: $src has no target/$p"; continue; fi
+        # A profile the source lacks comes from where it was built last (its
+        # workspace crates rebuild once: the mtimes follow the source's).
+        from=$src
+        if [ ! -d "$from/target/$p" ]; then from=$(warmest "$p"); fi
+        if [ -z "$from" ]; then echo "wt: no warm target/$p to copy"; continue; fi
         # Under cargo's build lock: not halfway through someone's build.
-        tmp="$dst/target/.seed-$p"
+        tmp="$dst/target/.seed-$p" lock="$from/target/$p/.cargo-build-lock"
         rm -rf "$tmp"
-        flock -s -w 300 "$src/target/$p/.cargo-build-lock" \
-            cp -a --reflink=always "$src/target/$p" "$tmp"
+        if [ -f "$lock" ]; then
+            flock -s -w 300 "$lock" cp -a --reflink=always "$from/target/$p" "$tmp"
+        else
+            cp -a --reflink=always "$from/target/$p" "$tmp"
+        fi
         mv "$tmp" "$dst/target/$p"
-        echo "wt: target/$p from $src"
+        echo "wt: target/$p from $from"
     done
     # Cargo rebuilds a workspace crate whose files are newer than its last
     # build, and a fresh checkout makes them all newer: a file identical to
