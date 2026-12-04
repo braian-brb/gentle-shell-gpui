@@ -152,10 +152,10 @@ struct Blurred {
 /// Theme, saved as `backdropMotion` in the app's settings file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Motion {
-    /// Up to 24 fps.
-    Smooth,
-    /// Up to 12 fps: about half the work of Smooth, and the default.
+    /// One frame per refresh (fluidez 60), and the default.
     #[default]
+    Smooth,
+    /// Up to 12 fps: easier on battery.
     Calm,
     /// One still frame: no work while it shows.
     Still,
@@ -295,7 +295,9 @@ pub fn layer(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let motion = motion_now(cx);
     let moving = motion != Motion::Still
         && backdrop.speed > 0.
-        && window.is_window_active()
+        // Fluidez 60: it moves whenever it shows, focused or not (the
+        // desktop is watched while typing in zterm).
+        && window.is_visible()
         && !cx.reduce_motion();
 
     // Kept while the layer renders, so the scene stops with the window or the theme.

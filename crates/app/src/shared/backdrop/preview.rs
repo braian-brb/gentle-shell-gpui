@@ -144,7 +144,7 @@ pub fn render(theme: &Theme) -> Option<Look> {
         "Moments: t = 2, 8, 20 and 45 s, left to right and top to bottom, each a 1280 x 800 window shown at half size.\n\
          Busiest frame: {} shapes, {} path points.\n\
          Frame cost: {:.1} ms on average, {:.1} ms at worst ({TIMED} frames).\n\
-         Runs at: {fps:.0} fps (24 is the most; frames of 3 ms or less keep it).",
+         Runs at: {fps:.0} fps (77 is the most, one per refresh at 75 Hz; frames of 6 ms or less keep it).",
         busiest.0,
         busiest.1,
         average.as_secs_f64() * 1000.,
@@ -864,7 +864,7 @@ mod tests {
         // The path's rectangle shows too.
         let [r, g, _, _] = pixel(&png, 550, 335);
         assert!(g > 200 && r < 60, "{r},{g}");
-        assert!(look.report.contains("Runs at: 24 fps"), "{}", look.report);
+        assert!(look.report.contains("Runs at: 77 fps"), "{}", look.report);
     }
 
     #[test]

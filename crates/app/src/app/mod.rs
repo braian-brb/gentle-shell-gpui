@@ -317,6 +317,10 @@ pub fn run(
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
             window_min_size: Some(size(px(720.), px(480.))),
+            // Fluidez 60: no 30 fps cap while another window has the focus
+            // (the desktop is watched while typing in zterm) or in power saver.
+            inactive_frame_interval: None,
+            low_power_frame_interval: None,
             window_background: WindowBackgroundAppearance::Blurred,
             titlebar: Some(TitlebarOptions {
                 title: Some("Gentle Shell".into()),
