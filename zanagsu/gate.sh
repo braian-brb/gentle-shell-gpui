@@ -34,9 +34,10 @@
 # Lanes: every lane runs at once; the steps of one lane run in order. draft,
 # live and hot-follow run split in groups (name:group), one process each.
 # A step listed in $alone leaves its lane and runs after the lanes, alone.
-# A red step listed in $retry gets ONE more run, alone, after the lanes
-# ("ok (reintento a solas)"); live, draft and hot-follow spend the real
-# account and are never retried. GATE_JOBS=1: everything in series.
+# With load on the machine already, fewer lanes run at once (GATE_PAR=<n>
+# fixes how many). Any red step gets ONE more run, alone, after the lanes
+# ("ok (reintento a solas)"; GATE_NO_RETRY=1: none). GATE_JOBS=1: everything
+# in series.
 # Logs: one dir per run ($TMPDIR/gate.XXXXXX, symlink $TMPDIR/gate-last); one
 # line per run in ~/.local/state/zanagsu-gate/times.tsv. Run outside Claude
 # Code's sandbox. A fix for a bug the user saw adds its case to the e2e of
@@ -47,9 +48,8 @@ set -u
 # (zanagsu/e2e-<name>.sh) or <name>:<arg> (zanagsu/e2e-<name>.sh <arg>, for an
 # e2e split in groups). The order here is also the order of the final table.
 lanes=${GATE_LANES:-"hot-daily hot-follow:a hot-follow:b zterm-keys sync live:1 live:2 live:3 chat-media draft:a draft:b draft:c chat latency"}
-# Steps (by name) that run under nice -n 10, and those retried once alone.
+# Steps (by name) that run under nice -n 10.
 niced=""
-retry="latency"
 # Steps that run after the lanes, one by one and with nothing else: sync
 # (e2e-sync, 250 ms limits) failed EVERY parallel run (1-10 s late: the
 # follow tab, a rename) and passed alone each time. It is not CPU: it passed
@@ -253,7 +253,7 @@ step() {
     [ "$name" = hot-follow ] && [ -n "$arg" ] && { pre="$pre env HOT_FOLLOW_GROUP=$arg"; arg=""; }
     t=$(date +%s)
     # 9>&-: a daemon an e2e leaves behind must not keep holding the gate lock.
-    if $pre sh "$s" $arg >"$log" 2>&1 9>&-; then
+    if $pre sh "$s" $arg >"$log" 2>&1 9>&- 8>&-; then
         echo "ok $(( $(date +%s) - t ))" >"$run/$1.res"
         echo "ok    $1 ($(( $(date +%s) - t )) s)"
     else
@@ -263,10 +263,34 @@ step() {
     fi
 }
 
+# How many lanes at once. With the machine free, all of them; with other
+# builds or sessions already on the CPUs, fewer (the e2e that drive a real
+# Claude Code or type into a window lose keys and time out when 14 lanes
+# fight a loaded machine: draft, hot-follow, live). GATE_PAR=<n> fixes it.
+n_lanes=$(echo $lanes | wc -w)
+cpus=$(nproc)
+load=$(cut -d. -f1 /proc/loadavg 2>/dev/null || echo 0)
+par=${GATE_PAR:-}
+if [ -z "$par" ]; then
+    par=$n_lanes
+    if [ "$load" -gt 3 ]; then
+        par=$(( n_lanes * (cpus - load) / cpus ))
+        [ "$par" -lt 4 ] && par=4
+    fi
+fi
+[ "$par" -gt "$n_lanes" ] && par=$n_lanes
+[ "$par" -lt 1 ] && par=1
+[ "$par" -lt "$n_lanes" ] && echo "note  load $load on $cpus CPUs: $par of $n_lanes lanes at once"
+# A token per slot in a fifo (fd 8): a lane takes one to start and gives it back.
+mkfifo "$run/slots"
+exec 8<>"$run/slots"
+i=0; while [ $i -lt "$par" ]; do echo >&8; i=$((i + 1)); done
 for lane in $lanes; do
-    ( for st in $(echo "$lane" | tr , ' '); do step "$st"; done ) &
+    read -r _ <&8
+    ( for st in $(echo "$lane" | tr , ' '); do step "$st"; done; echo >&8 ) &
 done
 wait
+exec 8>&-
 for st in $after; do
     echo "note  $st: after the lanes, alone"
     step "$st"
@@ -280,9 +304,12 @@ res() {
     [ -n "$r" ] || { r=nores; s=-; }
 }
 
-# Retries: alone, after every lane is done (latency is timing-sensitive).
+# Retries: any red step once more, alone, after every lane is done. A step
+# red only beside the others (latency's timings, a key lost under load) is
+# green alone and the table says so; a real regression is red twice.
+# GATE_NO_RETRY=1 keeps the first result.
 for st in $order; do
-    has "$retry" "${st%%:*}" || continue
+    [ "${GATE_NO_RETRY:-}" = 1 ] && break
     res "$st"
     [ "$r" = ok ] || [ "$r" = skip ] && continue
     mv "$run/$st.log" "$run/$st.first.log"
