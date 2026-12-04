@@ -56,7 +56,14 @@ impl SessionView {
             }
         };
         let current = self.mode;
-        let default = self.default_mode.or(current);
+        // zanagsu: on a Claude Code tab `default_mode` is settings.json's
+        // defaultMode and picking a mode never changes it, so nothing is
+        // pending and the check and cursor follow the live mode.
+        let default = if claude {
+            current
+        } else {
+            self.default_mode.or(current)
+        };
         let pending = default.filter(|d| current.is_some_and(|c| c != *d));
         let (icon, color) = mode_style(current);
         let weak = cx.entity().downgrade();
