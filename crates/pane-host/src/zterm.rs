@@ -26,6 +26,8 @@ const END: &str = "ctrl+e";
 /// zanagsu: the longest piece of a line typed in one paste: Claude Code folds
 /// a paste of more than ~800 characters into a `[Pasted text #N]`.
 const PASTE_PIECE: usize = 600;
+/// zanagsu #55: `zterm keys`' own pause between keys (its `--delay`).
+const KEY_DELAY: u64 = 30;
 
 pub struct ZtermHost {
     bin: String,
@@ -76,7 +78,10 @@ impl CtlConn {
             if reply["ok"].as_bool() == Some(true) {
                 return Ok(Ok(reply));
             }
-            return Ok(Err(reply["error"].as_str().unwrap_or("zterm said no").to_string()));
+            // zanagsu #55: said as `zterm` says it on stderr (`{"error",
+            // "code"}`): a caller tells an ask's refusal by its `"code":"ask"`.
+            let error = reply["error"].as_str().unwrap_or("zterm said no");
+            return Ok(Err(serde_json::json!({ "error": error, "code": reply["code"] }).to_string()));
         }
     }
 }
@@ -352,6 +357,40 @@ impl ZtermHost {
         Some(panes.iter().map(|pane| pane.to_string()).collect::<Vec<_>>().join("\n"))
     }
 
+    /// zanagsu #55: an order (`send`, `keys`, a rename, `focus`) over the
+    /// kept ctl connection: a write and its reply instead of a `zterm`
+    /// process (~45 ms from the desktop's rename to zterm). `None` when the
+    /// server cannot be reached that way; the caller runs `zterm` then.
+    fn ctl_order(&self, req: serde_json::Value) -> Option<Result<serde_json::Value>> {
+        Some(self.ctl(&req)?.map_err(|said| anyhow!("{said}")))
+    }
+
+    /// zanagsu #55: `zterm keys PANE [--delay MS] KEYS…` over the ctl
+    /// connection as the command sends it: all in one write with no pause,
+    /// else one key per request `delay` apart (30 ms is the command's own).
+    fn press(&self, pane: u64, keys: &[&str], delay: u64) -> Result<()> {
+        let batches: Vec<&[&str]> = if delay == 0 { vec![keys] } else { keys.chunks(1).collect() };
+        for (ix, batch) in batches.iter().enumerate() {
+            if ix > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            let req = serde_json::json!({ "cmd": "keys", "pane": pane, "keys": batch, "mark": ix == 0 });
+            match self.ctl_order(req) {
+                Some(answer) => answer?,
+                // No socket on the first key: the command does them all. Past
+                // it (the server went mid-way), the rest go the same way.
+                None => {
+                    let number = pane.to_string();
+                    let delay = delay.to_string();
+                    let mut args = vec!["keys", number.as_str(), "--delay", delay.as_str()];
+                    args.extend(keys[ix..].iter().copied());
+                    return self.output(&args).map(|_| ());
+                }
+            };
+        }
+        Ok(())
+    }
+
     /// The session's socket, where `zterm` itself looks: `--session` when it
     /// is not the default one, else `$ZTERM_SESSION`, else `default`, under
     /// `$XDG_RUNTIME_DIR/zterm` (or `/tmp/zterm-<uid>`).
@@ -388,13 +427,12 @@ impl ZtermHost {
         if !box_now.as_deref().is_some_and(|now| box_holds(now, draft)) {
             return Err(anyhow!("zterm pane {pane} no longer shows the box it was asked to edit; nothing was typed"));
         }
-        let number = pane.to_string();
-        let mut args = vec!["keys", number.as_str(), "--delay", "0"];
+        let mut keys = Vec::new();
         for _ in 1..draft.split('\n').count() {
-            args.extend([END, "right"]);
+            keys.extend([END, "right"]);
         }
-        args.push(END);
-        self.output(&args).map(|_| ())
+        keys.push(END);
+        self.press(pane, &keys, 0)
     }
 
     /// zanagsu: `text` typed into the box, never submitted: each line pasted
@@ -402,10 +440,9 @@ impl ZtermHost {
     /// lines or ~800 characters into a `[Pasted text #N]`), with its own key
     /// for a new line between them.
     fn type_text(&self, pane: u64, text: &str) -> Result<()> {
-        let number = pane.to_string();
         for (ix, line) in text.split('\n').enumerate() {
             if ix > 0 {
-                self.output(&["keys", number.as_str(), "shift+enter"])?;
+                self.press(pane, &["shift+enter"], KEY_DELAY)?;
             }
             let chars: Vec<char> = line.chars().collect();
             for piece in chars.chunks(PASTE_PIECE) {
@@ -546,6 +583,7 @@ impl PaneHost for ZtermHost {
     }
 
     fn send_noted(&self, pane: u64, text: &str, submit: bool) -> Result<Option<&'static str>> {
+        let number = pane;
         let pane = pane.to_string();
         let mut args = vec!["send", pane.as_str()];
         if submit {
@@ -555,6 +593,18 @@ impl PaneHost for ZtermHost {
         // would take as text): a draft's tail that is `--submit` pressed
         // Enter on a half-typed box, and any other `--word` failed the push
         // for good ("opción desconocida").
+        let req = serde_json::json!({
+            "cmd": "send",
+            "pane": number,
+            "text": text,
+            "submit": submit,
+            "force": false,
+            "wait": false,
+            "timeout": 300.0,
+        });
+        if let Some(reply) = self.ctl_order(req) {
+            return reply.map(|reply| send_note(&reply.to_string()));
+        }
         let mut argv = self.argv(&args);
         argv.push("--".to_string());
         argv.push(text.to_string());
@@ -562,10 +612,7 @@ impl PaneHost for ZtermHost {
     }
 
     fn keys(&self, pane: u64, keys: &[&str]) -> Result<()> {
-        let pane = pane.to_string();
-        let mut args = vec!["keys", pane.as_str()];
-        args.extend(keys.iter().copied());
-        self.output(&args).map(|_| ())
+        self.press(pane, keys, KEY_DELAY)
     }
 
     fn answer(&self, pane: u64, choice: Option<&str>, text: Option<&str>) -> Result<()> {
@@ -603,9 +650,7 @@ impl PaneHost for ZtermHost {
         // Claude Code's own key for the box, a press per row of a wrapped
         // draft. The box is read again after the presses, never assumed empty.
         for _ in 0..CLEAR_ROUNDS {
-            let mut args = vec!["keys", number.as_str()];
-            args.extend(std::iter::repeat_n("ctrl+u", CLEAR_PRESSES));
-            self.output(&args)?;
+            self.press(pane, &["ctrl+u"; CLEAR_PRESSES], KEY_DELAY)?;
             if self.screen_draft(pane)?.as_deref() == Some("") {
                 break;
             }
@@ -636,10 +681,8 @@ impl PaneHost for ZtermHost {
             let presses = gone.chars().count();
             if presses <= 64 {
                 self.to_end(pane, from)?;
-                let number = pane.to_string();
-                let mut args = vec!["keys", number.as_str(), "--delay", "0"];
-                args.extend(std::iter::repeat_n("backspace", presses));
-                return self.output(&args).map(|_| ());
+                let keys = vec!["backspace"; presses];
+                return self.press(pane, &keys, 0);
             }
         }
         self.set_draft(pane, to)
@@ -683,16 +726,28 @@ impl PaneHost for ZtermHost {
 
     fn rename_space(&self, space: u64, name: &str) -> Result<()> {
         let space = space.to_string();
+        // zanagsu #55: the space as the command sends it (its number as text).
+        let req = serde_json::json!({ "cmd": "rename_space", "space": space, "name": name.trim() });
+        if let Some(reply) = self.ctl_order(req) {
+            return reply.map(|_| ());
+        }
         // zanagsu: `--` after the session, so a name like `--x` is a name.
         self.output_text(&["space", "rename", space.as_str()], name.trim()).map(|_| ())
     }
 
     fn rename_tab(&self, pane: u64, name: &str) -> Result<()> {
+        let req = serde_json::json!({ "cmd": "rename_tab", "pane": pane, "name": name.trim() });
+        if let Some(reply) = self.ctl_order(req) {
+            return reply.map(|_| ());
+        }
         let pane = pane.to_string();
         self.output_text(&["tab", "rename", pane.as_str()], name.trim()).map(|_| ())
     }
 
     fn focus(&self, pane: u64) -> Result<()> {
+        if let Some(reply) = self.ctl_order(serde_json::json!({ "cmd": "focus", "pane": pane })) {
+            return reply.map(|_| ());
+        }
         let pane = pane.to_string();
         run_timeout(self.argv(&["focus", pane.as_str()])).map(|_| ())
     }
