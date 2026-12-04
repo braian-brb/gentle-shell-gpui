@@ -519,6 +519,14 @@ pub struct Workspace {
     /// Agent panes last told their web views may show (see
     /// `sync_web_views`).
     web_shown: std::collections::HashSet<PaneId>,
+    /// Whether something in the window covered the panes at the last
+    /// render, so a visibility change can re-sync without a render (a
+    /// hidden window draws no frames).
+    web_covered: bool,
+    /// The window is on another workspace or minimized (see
+    /// `observe_window_visibility`): the once-a-second follow of the
+    /// focused pane's folder rests meanwhile.
+    window_hidden: bool,
     sidebar: Option<Entity<FileTreeView>>,
     sidebar_memory_active: bool,
     sidebar_memory: Option<(Entity<MemoryView>, Subscription)>,
@@ -712,6 +720,15 @@ impl Workspace {
             ),
             // Back from a terminal where Gentle Shell may have been updated.
             cx.observe_window_activation(window, |this, window, cx| this.check_shell(window, cx)),
+            // zanagsu (#16): a window on another workspace or minimized
+            // (xdg_toplevel `suspended`) stops sharing the draft and showing
+            // web views, the same as a covered one; losing focus alone
+            // doesn't. A hidden window draws no frames, so this re-syncs
+            // without waiting for a render.
+            cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                this.window_hidden = !visibility.is_visible();
+                this.sync_web_views(this.web_covered || this.window_hidden, cx)
+            }),
         ];
         lifecycle.push(
             cx.subscribe_in(&tab_search, window, |_, _, _: &InputEvent, _, cx| {
@@ -726,6 +743,8 @@ impl Workspace {
             next_id: 0,
             overlay: None,
             web_shown: Default::default(),
+            web_covered: false,
+            window_hidden: false,
             sidebar: None,
             sidebar_memory_active: presentation.dock == LayoutTool::Engram,
             sidebar_memory: None,

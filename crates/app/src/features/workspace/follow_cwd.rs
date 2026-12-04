@@ -42,6 +42,11 @@ impl Workspace {
         looked: &mut Option<(PathBuf, PathBuf)>,
         cx: &mut Context<Self>,
     ) {
+        // zanagsu (#17): nobody sees the sidebar of a hidden window; the
+        // first second after it shows again catches up.
+        if self.window_hidden {
+            return;
+        }
         let Some(pane) = self.focused_pane().and_then(|id| self.panes.get(&id)) else {
             return;
         };
