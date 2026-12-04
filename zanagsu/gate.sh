@@ -40,6 +40,14 @@
 # fixes how many). Any red step gets ONE more run, alone, after the lanes
 # ("ok (reintento a solas)"; GATE_NO_RETRY=1: none). GATE_JOBS=1: everything
 # in series.
+# Reuse: a step green before for the same tree and the same zterm, Claude Code,
+# settings, hooks and toolchain is not run again (~/.local/state/zanagsu-gate/
+# green.tsv); all of them green already: "gate: green (reused)" in < 1 s.
+# GATE_FORCE=1 runs everything.
+# Background: the last line of stdout is the verdict, and the result lands
+# atomically in ~/.local/state/zanagsu-gate/result/<sha> (and $GATE_RESULT):
+# from Claude Code, Bash with run_in_background and wait for its notification;
+# elsewhere `inotifywait -e moved_to <state>/result`. Never a sleep loop.
 # Logs: one dir per run ($TMPDIR/gate.XXXXXX, symlink $TMPDIR/gate-last); one
 # line per run in ~/.local/state/zanagsu-gate/times.tsv. Run outside Claude
 # Code's sandbox. A fix for a bug the user saw adds its case to the e2e of
@@ -65,12 +73,105 @@ optional="chat latency"
 
 
 t0=$(date +%s)
+run=""
 src=$(cd "$(dirname "$0")/.." && pwd)
 state=${XDG_STATE_HOME:-$HOME/.local/state}/zanagsu-gate
 mkdir -p "$state"
 sha=$(git -C "$src" rev-parse HEAD)
-red_exit() { echo "gate: RED ($1 ) — do not merge into zanagsu nor swap the live desktop"; exit 1; }
+short=${sha%${sha#????????}}
+# The final result, written atomically (tmp + mv) so a waiter never reads half
+# of it: $state/result/<sha> always, and $GATE_RESULT when set. One line:
+# "green|red <sha> <total s> <logs> <red steps>". Launch the gate in the
+# background and wait for the file (inotifywait -e moved_to, or Claude Code's
+# run_in_background notification): never a `until grep ...; do sleep` loop.
+write_result() {
+    mkdir -p "$state/result"
+    for f in "$state/result/$sha" ${GATE_RESULT:+"$GATE_RESULT"}; do
+        printf '%s %s %s %s%s\n' "$1" "$short" "$(( $(date +%s) - t0 ))" "${run:--}" "${2:+ $2}" >"$f.tmp.$$" &&
+            mv -f "$f.tmp.$$" "$f"
+    done
+}
+red_exit() { write_result red "$1"; echo "gate: RED ($1 ) — do not merge into zanagsu nor swap the live desktop"; exit 1; }
 dirty=$(git -C "$src" status --porcelain --untracked-files=no)
+has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
+
+# Keep only the steps asked for on the command line (by name or name:arg).
+# An argument no step matches runs as a lane of its own: an e2e outside the
+# lanes (agent-idle, hot-ui, ...) runs; a typo (no zanagsu/e2e-<name>.sh)
+# is a FAIL in the table, never a green with nothing run.
+if [ $# -gt 0 ]; then
+    kept=""
+    all=$(echo "$lanes" | tr , ' ')
+    for lane in $lanes; do
+        l=""
+        for step in $(echo "$lane" | tr , ' '); do
+            if has "$*" "$step" || has "$*" "${step%%:*}"; then l=${l:+$l,}$step; fi
+        done
+        [ -n "$l" ] && kept="$kept $l"
+    done
+    for a in "$@"; do
+        m=""
+        for step in $all; do
+            [ "$a" = "$step" ] || [ "$a" = "${step%%:*}" ] && m=1
+        done
+        [ -n "$m" ] && continue
+        if [ -f "$src/zanagsu/e2e-${a%%:*}.sh" ]; then echo "note  $a: not in the lanes, runs as a lane of its own"
+        else echo "note  $a: no step and no zanagsu/e2e-${a%%:*}.sh (FAIL below)"; fi
+        kept="$kept $a"
+    done
+    lanes=$kept
+fi
+order=$(echo "$lanes" | tr , ' ')
+
+# Reuse: a step already green for this same tree and the same things from
+# outside it is not run again (GATE_FORCE=1 runs everything). The key is the
+# tree (HEAD^{tree}: a rebase or merge that lands the same files reuses too),
+# the zterm and Claude Code binaries the e2e drive (path, size, mtime: zterm
+# rebuilds in place), Claude Code's settings and the dots hooks it runs in
+# draft/live/hot-follow, rustc, ~/.cargo/config.toml, sway and wtype. A gate
+# whose binaries come from outside the tree (GS_BIN, BRIDGE_BIN, BR,
+# GATE_NO_BUILD) or that tests a dirty working tree (GATE_HERE=1) neither
+# reuses nor records. Every requested step green already: green in < 1 s.
+fid() { for f in "$@"; do r=$(readlink -f "$f" 2>/dev/null) && stat -c '%n:%s:%Y' "$r" 2>/dev/null || echo "$f:-"; done; }
+ckey=""
+if [ -z "${GS_BIN:-}${BRIDGE_BIN:-}${BR:-}" ] && [ "${GATE_NO_BUILD:-}" != 1 ] &&
+    ! { [ "${GATE_HERE:-}" = 1 ] && [ -n "$dirty" ]; }; then
+    ckey=$( {
+        git -C "$src" rev-parse 'HEAD^{tree}'
+        fid "${ZTERM_BIN:-$HOME/.local/bin/zterm}" "$(command -v claude)" \
+            "$HOME/.cargo/config.toml" "$(command -v sway)" "$(command -v wtype)"
+        # Claude Code rewrites its settings.json on its own (feedback drafts,
+        # ...): only what changes how it runs counts.
+        jq -S -c "{hooks, enabledPlugins, env, permissions, model, modelSettings, effortLevel, tui}" "$HOME/.claude/settings.json" 2>/dev/null
+        git -C "$HOME/Dev/zanagsu.dots" rev-parse HEAD:claude/hooks 2>/dev/null
+        rustc -V 2>/dev/null
+    } | sha1sum | cut -c1-16)
+fi
+greens=$state/green.tsv
+reused=""
+if [ -n "$ckey" ] && [ "${GATE_FORCE:-}" != 1 ] && [ -f "$greens" ]; then
+    kept=""
+    for lane in $lanes; do
+        l=""
+        for st in $(echo "$lane" | tr , ' '); do
+            if grep -q "^$ckey	$st	" "$greens"; then reused="$reused $st"; else l=${l:+$l,}$st; fi
+        done
+        [ -n "$l" ] && kept="$kept $l"
+    done
+    lanes=$kept
+fi
+if [ -n "$reused" ] && [ -z "$lanes" ]; then
+    run=""
+    echo "---- gate $short: every step already green for this tree (key $ckey; GATE_FORCE=1 runs them again)"
+    for st in $order; do
+        printf '%-14s %s\n' "$st" "$(grep "^$ckey	$st	" "$greens" | tail -n1 | awk -F'\t' '{print "ok (reusado: " $3 " " $4 " s, " $5 ")"}')"
+    done
+    printf '%s\t%s\treused\t-\t-\t0\tgreen\t%s\n' "$(date '+%F %T')" "$short" "$(echo $order | sed 's/\([^ ]*\)/\1=reused/g')" >>"$state/times.tsv"
+    write_result green
+    echo "gate: green (reused)"
+    exit 0
+fi
+[ -n "$reused" ] && echo "note  already green for this tree (key $ckey), not run again:$reused (GATE_FORCE=1 runs them)"
 # The hot prebuild runs in the background: if the gate leaves early (a red
 # build, ^C) it and its cargo/rustc children go with it, so it never lands a
 # .ready or .key from a run that is gone.
@@ -152,7 +253,7 @@ else
 fi
 
 # The hot e2e's builds, ahead and beside the release build (another target dir).
-case " ${*:-hot} " in *hot*)
+case " $(echo $lanes | tr , " ") " in *" hot"*)
     if [ -f "$here/zanagsu/e2e-hot-daily.sh" ] && grep -q '^prebuild)' "$here/zanagsu/hot-app.sh"; then
         pre=$dir/hot/pre
         # The builds only differ by what goes into them: the same crates,
@@ -224,35 +325,8 @@ find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -mmin +30 \( -name 'gs-hotf.*' -o -na
 find "$dir/hot" -maxdepth 1 -type d -mmin +30 -name 'e2e-repo.*' -exec rm -rf {} + 2>/dev/null
 run=$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX")
 ln -sfn "$run" "${TMPDIR:-/tmp}/gate-last"
-has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
-
-# Keep only the steps asked for on the command line (by name or name:arg).
-# An argument no step matches runs as a lane of its own: an e2e outside the
-# lanes (agent-idle, hot-ui, ...) runs; a typo (no zanagsu/e2e-<name>.sh)
-# is a FAIL in the table, never a green with nothing run.
-if [ $# -gt 0 ]; then
-    kept=""
-    all=$(echo "$lanes" | tr , ' ')
-    for lane in $lanes; do
-        l=""
-        for step in $(echo "$lane" | tr , ' '); do
-            if has "$*" "$step" || has "$*" "${step%%:*}"; then l=${l:+$l,}$step; fi
-        done
-        [ -n "$l" ] && kept="$kept $l"
-    done
-    for a in "$@"; do
-        m=""
-        for step in $all; do
-            [ "$a" = "$step" ] || [ "$a" = "${step%%:*}" ] && m=1
-        done
-        [ -n "$m" ] && continue
-        if [ -f "$here/zanagsu/e2e-${a%%:*}.sh" ]; then echo "note  $a: not in the lanes, runs as a lane of its own"
-        else echo "note  $a: no step and no zanagsu/e2e-${a%%:*}.sh (FAIL below)"; fi
-        kept="$kept $a"
-    done
-    lanes=$kept
-fi
-order=$(echo "$lanes" | tr , ' ')
+# The steps reused from an earlier green (above) get their row as "reused".
+for st in $reused; do echo "reused $(grep "^$ckey	$st	" "$greens" | tail -n1 | cut -f4)" >"$run/$st.res"; done
 # The $alone steps leave their lanes: they run after them (below).
 after=""
 kept=""
@@ -364,7 +438,7 @@ res() {
 for st in $order; do
     [ "${GATE_NO_RETRY:-}" = 1 ] && break
     res "$st"
-    [ "$r" = ok ] || [ "$r" = skip ] && continue
+    [ "$r" = ok ] || [ "$r" = skip ] || [ "$r" = reused ] && continue
     mv "$run/$st.log" "$run/$st.first.log"
     echo "note  $st red: one retry alone, after the lanes"
     step "$st"
@@ -382,6 +456,7 @@ for st in $order; do
     case $r in
     ok) txt="ok" ;;
     retry) txt="ok (reintento a solas)" ;;
+    reused) txt="ok (reusado)" ;;
     skip) txt="SKIP"; skipped="$skipped $st" ;;
     nores) txt="FAIL (no .res: lane died)"; red="$red $st" ;;
     *) txt="FAIL"; red="$red $st" ;;
@@ -391,6 +466,8 @@ for st in $order; do
     # rustc's panic hint (a CLI's broken pipe in hot-daily prints one).
     grep -a '^note:' "$run/$st.log" 2>/dev/null | grep -v 'RUST_BACKTRACE' | sed 's/^/               /'
     cols="$cols $st=$r:$s"
+    # A step green on this run is green for this key (reuse, above).
+    case $r in ok | retry | skip) [ -z "$ckey" ] || printf "%s\t%s\t%s\t%s\t%s\n" "$ckey" "$st" "$r" "$s" "$(date "+%F %T") $short" >>"$greens" ;; esac
     # The tmp dir a red first run kept, once its retry is green.
     case $r in ok | retry)
         for k in $(sed -n 's/^kept: //p' "$run/$st.first.log" "$run/$st.log" 2>/dev/null); do
@@ -403,5 +480,6 @@ result=green
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "${sha%${sha#????????}}" \
     "$( [ "${GATE_HERE:-}" = 1 ] && echo here || echo fixed )" "${GATE_JOBS:-lanes}" \
     "$build_s" "$total" "$result" "${cols# }" >>"$state/times.tsv"
+[ -n "$red" ] || write_result green
 [ -z "$red" ] || red_exit "$red"
 if [ -n "$skipped" ]; then echo "gate: green, SKIPPED:$skipped"; else echo "gate: green"; fi
