@@ -523,6 +523,10 @@ pub struct Workspace {
     /// render, so a visibility change can re-sync without a render (a
     /// hidden window draws no frames).
     web_covered: bool,
+    /// The window is on another workspace or minimized (see
+    /// `observe_window_visibility`): the once-a-second follow of the
+    /// focused pane's folder rests meanwhile.
+    window_hidden: bool,
     sidebar: Option<Entity<FileTreeView>>,
     sidebar_memory_active: bool,
     sidebar_memory: Option<(Entity<MemoryView>, Subscription)>,
@@ -722,7 +726,8 @@ impl Workspace {
             // doesn't. A hidden window draws no frames, so this re-syncs
             // without waiting for a render.
             cx.observe_window_visibility(window, |this, visibility, _, cx| {
-                this.sync_web_views(this.web_covered || !visibility.is_visible(), cx)
+                this.window_hidden = !visibility.is_visible();
+                this.sync_web_views(this.web_covered || this.window_hidden, cx)
             }),
         ];
         lifecycle.push(
@@ -739,6 +744,7 @@ impl Workspace {
             overlay: None,
             web_shown: Default::default(),
             web_covered: false,
+            window_hidden: false,
             sidebar: None,
             sidebar_memory_active: presentation.dock == LayoutTool::Engram,
             sidebar_memory: None,
