@@ -221,9 +221,18 @@ echo "== 1b. a zterm shell attached in a desktop tab that is not the shown one (
 shell=$(z tab new --cwd "$w1" | jq -r .pane)
 attaches() { pgrep -f "pane-attach $shell --session $S( |\$)" | wc -l; }
 one_attach() { [ "$(attaches)" = 1 ]; }
-sleep 1
-wtype -s 300 -M alt 2 -m alt; sleep 0.4
-wait_for 6 one_attach || fail "1b: Alt+2 left $(attaches) pane-attach for the shell pane $shell (wanted 1)"
+# The desktop learns of the new tab from zterm's events: a fixed 1 s was
+# not always enough under load, Alt+2 went to a tab the desktop did not have
+# yet and nothing attached (hot-follow:a red 6 times on 03/12, green alone).
+# Alt+2 again while nothing is attached (pressing it on the shown tab is a
+# no-op); two attaches, or none after ~12 s, is still the #77 failure.
+sleep 0.3
+for _ in 1 2 3 4 5 6; do
+    wtype -s 300 -M alt 2 -m alt
+    wait_for 2 one_attach && break
+    [ "$(attaches)" = 0 ] || break
+done
+one_attach || fail "1b: Alt+2 left $(attaches) pane-attach for the shell pane $shell (wanted 1)"
 wtype -s 300 -M alt 1 -m alt; sleep 1
 wait_for 4 is_box "hola hot" || fail "1b: back on the chat, the box holds '$(box)'"
 
