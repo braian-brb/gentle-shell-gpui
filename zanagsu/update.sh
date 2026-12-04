@@ -1,85 +1,55 @@
 #!/bin/sh
-# zanagsu: bring upstream's latest main under the zanagsu patches and rebuild.
-# Never pushes. On a rebase conflict, a failed build or a red gate the
-# previous desktop stays and notify-send says what broke.
+# zanagsu: bring upstream's latest main into the zanagsu patches. Never pushes.
 #
-# The gate (zanagsu/gate.sh, every app e2e, ~10 min, outside the sandbox) runs
-# on the new build before anything reaches the live desktop: a rebase git
-# merged without a word can undo a zanagsu fix. UPDATE_SKIP_GATE=1 installs
-# without it (the gate itself broken, an urgent upstream fix), and says so.
+# zanagsu is a merge history (the integration queue lands every branch with a
+# merge) and a hook refuses to move it outside the queue, so this no longer
+# rebases: it merges origin/main into its own branch, zanagsu-upstream-<sha>,
+# in its own worktree (zanagsu/wt.sh), checks that it builds and hands it to
+# the queue with every gate lane (cola.sh pedir ... todas). The queue gates it
+# and installs the new live desktop; a red gate bounces it like any branch.
+#
+# On a conflict the worktree is left mid-merge: resolve there (ZANAGSU.md,
+# "Updating"), commit, and run this again: it picks the branch up where it is.
+# Outside the sandbox (fetch, wt.sh, the queue).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 UPSTREAM=https://github.com/Gentleman-Programming/gentle-shell-gpui.git
-
-back() {
-  [ -n "${start:-}" ] && git checkout -q "$start" 2>/dev/null
-  return 0
-}
+COLA=${COLA:-$HOME/Dev/zanagsu.dots/claude/integra/cola.sh}
 
 fail() {
-  back
   echo "update.sh: $1" >&2
   command -v notify-send >/dev/null && notify-send "gentle-shell-gpui (zanagsu)" "$1"
   exit 1
 }
 
-[ -z "$(git status --porcelain --untracked-files=no)" ] || fail "uncommitted changes; nothing done"
-# Where to come back to: the branch, or the commit when detached.
-start=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
 # https without the user's insteadOf (the sandbox may hide ~/.ssh).
 GIT_CONFIG_GLOBAL=/dev/null git fetch "$UPSTREAM" main:refs/remotes/origin/main ||
   fail "git fetch failed"
-git switch -q zanagsu || fail "can't switch to the zanagsu branch"
-old=$(git rev-parse HEAD)
-if ! git rebase origin/main; then
-  stuck=$(git log -1 --format='%h %s' REBASE_HEAD 2>/dev/null)
-  git rebase --abort
-  fail "rebase conflict at ${stuck:-?}; aborted, previous binary kept"
+up=$(git rev-parse --short=8 origin/main)
+if git merge-base --is-ancestor origin/main refs/heads/zanagsu; then
+  echo "update.sh: zanagsu already has origin/main ($up)"
+  exit 0
 fi
-# The daily desktop's hot mode (ZANAGSU.md, patch 16): base + app built in
-# target/hot-daily, then target/dist. Only when both built does anything
-# reach what the running desktop watches (target/hot-daily/live); a failed
-# dist build leaves target/dist as it was and installs no hot build either.
-if ! HOT_DAILY=1 HOT_LINKER=${HOT_LINKER:-lld} sh zanagsu/hot-app.sh; then
-  git reset -q --hard "$old"
-  fail "hot build failed on $(git rev-parse --short origin/main); branch back to ${old%${old#???????}}, previous desktop kept"
+name=upstream-$up
+branch=zanagsu-$name
+dir=$(git rev-parse --path-format=absolute --git-common-dir)
+dir=$(dirname "$dir")-wt/$name
+if [ ! -d "$dir" ]; then
+  git show-ref -q --verify "refs/heads/$branch" || git branch "$branch" refs/heads/zanagsu ||
+    fail "can't create $branch"
+  sh zanagsu/wt.sh "$name" "$branch" || fail "wt.sh failed for $branch"
 fi
-# The claude profile's bridge, under the name the profile spawns, built
-# after the gate and before the install (app and bridge land together). Optional: a
-# checkout without the crate just says so.
-bridge() {
-  [ -f crates/claude-direct/Cargo.toml ] || { echo "update.sh: no crates/claude-direct, the claude profile has no bridge"; return 0; }
-  if ! cargo build --profile dist --locked -p claude-direct; then
-    echo "update.sh: claude-direct failed to build; previous bridge kept" >&2
-    return 0
+cd "$dir" || fail "no worktree at $dir"
+# The backup: zanagsu as it was before this upstream.
+git tag -f "pre-update-main-$up" refs/heads/zanagsu >/dev/null
+if [ -e "$(git rev-parse --git-path MERGE_HEAD)" ]; then
+  fail "$dir is still mid-merge: resolve, commit, run again"
+fi
+if ! git merge-base --is-ancestor origin/main HEAD; then
+  if ! git merge --no-edit -m "merge: upstream main $up" origin/main; then
+    fail "merge conflicts in $dir ($(git diff --name-only --diff-filter=U | wc -l) files); resolve there, commit, run again"
   fi
-  dst=target/dist/gsg-claude-direct
-  src=$dst
-  [ -f "$src" ] || src=target/dist/claude-direct
-  if [ -f "$src" ]; then
-    [ "$src" = "$dst" ] || cp "$src" "$dst"
-    echo "update.sh: built $dst"
-  else
-    echo "update.sh: claude-direct built no binary; the claude profile has none" >&2
-  fi
-}
-# The gate builds the rebased HEAD in its own fixed checkout
-# (~/Dev/gentle-shell-gpui-gate) and runs its e2e there: target/dist, where
-# the live desktop launches its bridge from and the hot base falls back to,
-# stays untouched until the gate is green.
-if [ "${UPDATE_SKIP_GATE:-}" = 1 ]; then
-  echo "update.sh: UPDATE_SKIP_GATE=1: installing without the gate" >&2
-  command -v notify-send >/dev/null && notify-send "gentle-shell-gpui (zanagsu)" "update without the gate (UPDATE_SKIP_GATE=1)"
-elif ! sh zanagsu/gate.sh; then
-  git reset -q --hard "$old"
-  fail "gate RED on $(git rev-parse --short origin/main) (logs: ${TMPDIR:-/tmp}/gate-last/); branch back to ${old%${old#???????}}, nothing installed"
 fi
-# A failed cargo build leaves target/dist's binary as it was.
-if ! cargo build --profile dist --locked -p gentle-shell-gpui; then
-  git reset -q --hard "$old"
-  fail "build failed on $(git rev-parse --short origin/main); branch back to ${old%${old#???????}}, previous binary kept"
-fi
-bridge
-HOT_DAILY=1 sh zanagsu/hot-app.sh install || fail "could not install target/hot-daily/live"
-back
-echo "update.sh: built target/dist/gentle-shell-gpui on $(git rev-parse --short origin/main)"
+cargo build --locked -p gentle-shell-gpui || fail "$branch does not build ($dir)"
+sh "$COLA" pedir gentle-shell-gpui "$branch" todas || fail "the queue refused $branch"
+echo "update.sh: $branch handed to the queue (cola.sh ver)"

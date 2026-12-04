@@ -575,22 +575,30 @@ runs in the calling tree, `GATE_JOBS=1` in series; logs in
 
 ## Updating
 
-`sh zanagsu/update.sh`: fetches upstream's `main` over https, rebases
-`zanagsu` on it and builds `target/dist/gentle-shell-gpui`. On a conflict it
-aborts the rebase; on a failed build it puts the branch back; it always returns to the branch it started on and builds with `--locked`; either way the
-previous binary stays and `notify-send` says what broke. It never pushes.
-Before installing, it runs `zanagsu/gate.sh` on the new build (outside the
-sandbox): red puts the branch back, rebuilds the previous
-`target/dist` and installs nothing. `UPDATE_SKIP_GATE=1` installs without
-the gate (when the gate itself is what broke) and says so in a notification.
-The bridge is built before the gate and the install, so app and bridge land
-together.
-When `crates/claude-direct` is in the checkout it builds the `claude`
-profile's bridge too and leaves it beside the app binary as
-`target/dist/gsg-claude-direct`; a checkout without the crate prints one line
-and moves on, and the app build's result doesn't depend on the bridge.
+`sh zanagsu/update.sh` (outside the sandbox): fetches upstream's `main` over
+https and, when `zanagsu` doesn't have it yet, tags `zanagsu` as
+`pre-update-main-<sha>`, merges `origin/main` into its own branch
+`zanagsu-upstream-<sha>` in its own worktree (`zanagsu/wt.sh`), checks that it
+builds and hands it to the queue with every gate lane (`cola.sh pedir
+gentle-shell-gpui <branch> todas`). The queue gates it and installs the new
+live desktop like any other branch; it never pushes. It merges instead of
+rebasing: `zanagsu` is a history of queue merges, and the hook refuses to
+move it outside the queue.
 
-A conflict is almost always one hook line: keep upstream's version, put the
-`// zanagsu:` line back where it fits, `git rebase --continue`, then
-`cargo clippy --workspace --all-targets --locked -- -D warnings` and
-`cargo test --workspace --locked`.
+On a conflict the worktree is left mid-merge and `notify-send` says so:
+resolve there, commit, and run `update.sh` again, which picks the branch up.
+`rerere` is on, so a resolution recorded once is replayed the next time. The
+rule: upstream's structure (now i18n: `language::text(cx, "key")`) and our
+patch on top; when upstream does the same thing better, take upstream and
+drop ours. After the merge commit, `cargo check --workspace --all-targets
+--locked` usually still has semantic breaks (a struct literal in upstream's
+new tests missing our fields, a signature that now takes `cx`), and
+`node scripts/check-locales.mjs` must pass: our UI text goes through
+`language::text` with keys in every `crates/core/locales/*.json`, or, for
+now, in `known_untranslated` of `scripts/locale-literals.allow.json`.
+
+Before a big update, a backup outside the repo: a bundle of every branch,
+the layer as one diff (`git diff <merge-base> zanagsu`), the live binaries
+and the profiles' data folders (the 2026-12-04 one, with `VOLVER-ATRAS.md`
+and `CATALOGO.md`, which patches upstream replaced and which clash, is in
+`~/backups/gentle-shell-gpui-zanagsu-20261204/`).
