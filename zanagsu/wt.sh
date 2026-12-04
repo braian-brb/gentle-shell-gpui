@@ -54,14 +54,15 @@ seed() {
         'for f; do [ -f "$S/$f" ] && cmp -s "$S/$f" "$f" && touch -h -r "$S/$f" "$f"; done; true' sh)
     echo "wt: seeded from $src ($(($(date +%s) - t0)) s)"
     # rustc's incremental cache doesn't survive the move to another folder:
-    # the first edit would rebuild the app crate in ~30 s instead of ~5 s.
-    # A background build of the workspace crates (nice 10, cargo's lock
+    # the first edit would rebuild the app crate in ~30 s instead of ~5 s
+    # (and the first cargo test its test build in ~30 s more).
+    # A background build and test build (nice 10, cargo's lock
     # orders it with yours) pays that now. WT_WARM=0 skips it.
     if [ "${WT_WARM:-1}" = 1 ] && [ -d "$dst/target/debug" ]; then
         (cd "$dst" && for f in crates/*/src/lib.rs crates/*/src/main.rs; do
             if [ -f "$f" ]; then touch "$f"; fi
         done
-        setsid nohup cargo build -q --locked -p gentle-shell-gpui >target/.wt-warm.log 2>&1 &)
+        setsid nohup sh -c "cargo build -q --locked -p gentle-shell-gpui && cargo test -q --locked -p gentle-shell-gpui --lib --no-run" >target/.wt-warm.log 2>&1 &)
         echo "wt: warming target/debug in the background (target/.wt-warm.log)"
     fi
 }
