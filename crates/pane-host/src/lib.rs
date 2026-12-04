@@ -609,9 +609,19 @@ impl EventStream {
 
 impl Drop for EventStream {
     fn drop(&mut self) {
-        if let Source::Child { child, .. } = &mut self.source {
-            let _ = child.kill();
-            let _ = child.wait();
+        let source = std::mem::replace(&mut self.source, Source::Lines(Box::new(|| None)));
+        let Source::Child { mut child, reader } = source else {
+            return;
+        };
+        drop(reader);
+        let _ = child.kill();
+        // zanagsu #63: reaping it waits for it to end (a process being
+        // brought back from swap takes its time), which is no reason to hold
+        // whoever dropped the stream; one already gone is reaped here.
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
         }
     }
 }
