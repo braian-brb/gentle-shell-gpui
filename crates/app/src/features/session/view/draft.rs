@@ -363,7 +363,10 @@ impl SessionView {
                     now = host.draft(pane);
                 }
                 if !takes_push(now.as_deref(), push.known.as_deref()) {
-                    trace(format_args!("push {:?} over {:?}: box wins {now:?}", push.text, push.known));
+                    trace(format_args!(
+                        "push {:?} over {:?}: box wins {now:?}",
+                        push.text, push.known
+                    ));
                     epoch.fetch_add(1, Ordering::SeqCst);
                     if tx.send(Msg::BoxWins(now)).is_err() {
                         return;
@@ -373,7 +376,10 @@ impl SessionView {
                 // Only the difference is typed: the end typed on, or erased.
                 let from = push.known.as_deref().unwrap_or_default();
                 let typed = host.edit_draft(pane, from, &push.text).is_ok();
-                trace(format_args!("push {:?} over {from:?} (box {now:?}): typed {typed}", push.text));
+                trace(format_args!(
+                    "push {:?} over {from:?} (box {now:?}): typed {typed}",
+                    push.text
+                ));
                 epoch.fetch_add(1, Ordering::SeqCst);
                 let text = typed.then_some(push.text);
                 if tx.send(Msg::Pushed(text)).is_err() {
@@ -441,7 +447,11 @@ impl SessionView {
     }
 
     /// Send the prompts that were held, in order.
-    pub(in crate::features::session) fn send_held(&mut self, held: Vec<(String, Vec<Attachment>)>, cx: &mut Context<Self>) {
+    pub(in crate::features::session) fn send_held(
+        &mut self,
+        held: Vec<(String, Vec<Attachment>)>,
+        cx: &mut Context<Self>,
+    ) {
         for (message, images) in held {
             // A held `!cmd`: no images, and Claude Code takes a leading `!` as
             // its bash mode however it was typed.
@@ -589,7 +599,11 @@ impl SessionView {
         } else {
             None
         };
-        self.draft.typing_empty_reads = if emptied.is_some() { self.draft.typing_empty_reads + 1 } else { 0 };
+        self.draft.typing_empty_reads = if emptied.is_some() {
+            self.draft.typing_empty_reads + 1
+        } else {
+            0
+        };
         if self.draft.typing() {
             // zanagsu: the box was submitted or emptied in the pane (`/clear`
             // and Enter there) and the person started typing here before the
@@ -640,8 +654,13 @@ impl SessionView {
         // zanagsu: the same while the composer owns the draft (see
         // `first_read`): the box is learned, the composer never replaced.
         if self.draft.known.is_none()
-            && let Some(push) =
-                first_read(owns, self.draft.edited, &composer, &text, self.draft.knew(&text))
+            && let Some(push) = first_read(
+                owns,
+                self.draft.edited,
+                &composer,
+                &text,
+                self.draft.knew(&text),
+            )
         {
             self.draft.know(text);
             if push {
@@ -721,7 +740,9 @@ impl SessionView {
         // zanagsu: a box emptied in the pane under what the person typed
         // after its old text: only that old text goes (see `draft_apply`).
         // `known` is gone with the push that lost track: the last box seen.
-        if let Some(rest) = emptied_under_typing(self.draft.seen.back().map(String::as_str), &text, &composer) {
+        if let Some(rest) =
+            emptied_under_typing(self.draft.seen.back().map(String::as_str), &text, &composer)
+        {
             self.draft_drop_emptied(rest, window, cx);
             return;
         }
@@ -770,10 +791,7 @@ impl SessionView {
         let end = joined.len();
         self.set_composer_text(joined, end, window, cx);
         self.draft.know(text);
-        self.note(
-            language::text(cx, "session.draft.pane_text_tail"),
-            cx,
-        );
+        self.note(language::text(cx, "session.draft.pane_text_tail"), cx);
         true
     }
 
@@ -787,10 +805,7 @@ impl SessionView {
             return;
         }
         self.prompt_history.record(composer);
-        self.note(
-            language::text(cx, "session.draft.replaced_by_pane"),
-            cx,
-        );
+        self.note(language::text(cx, "session.draft.replaced_by_pane"), cx);
     }
 
     /// Type what the person wrote here into the pane, once they stopped.
@@ -1134,7 +1149,9 @@ fn find_pasted(
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftShare, box_numbers, emptied_under_typing, first_read, same, shows_sent, takes_push};
+    use super::{
+        DraftShare, box_numbers, emptied_under_typing, first_read, same, shows_sent, takes_push,
+    };
 
     /// The person typed in the composer and somebody typed in zterm meanwhile:
     /// the box is not what this side last saw, so it wins and no push goes.
@@ -1165,7 +1182,10 @@ mod tests {
     /// A space removed or added inside a word is a real change.
     #[test]
     fn a_break_read_as_a_wrap_is_the_same_draft() {
-        assert!(same("una línea larga\nsegunda cosa", "una línea larga segunda cosa"));
+        assert!(same(
+            "una línea larga\nsegunda cosa",
+            "una línea larga segunda cosa"
+        ));
         assert!(same("hola ", "hola"));
         assert!(!same("hola mundo", "holamundo"));
         assert!(!same("https://a.com/xy", "https://a.com/x y"));
@@ -1236,9 +1256,15 @@ mod tests {
             emptied_under_typing(Some("/clear"), "", "/clearresponde").as_deref(),
             Some("responde")
         );
-        assert_eq!(emptied_under_typing(Some("/"), "", "/r").as_deref(), Some("r"));
+        assert_eq!(
+            emptied_under_typing(Some("/"), "", "/r").as_deref(),
+            Some("r")
+        );
         // The box still holds text, or this side knew it empty: nothing.
-        assert_eq!(emptied_under_typing(Some("/clear"), "/clear", "/clearx"), None);
+        assert_eq!(
+            emptied_under_typing(Some("/clear"), "/clear", "/clearx"),
+            None
+        );
         assert_eq!(emptied_under_typing(Some(""), "", "hola"), None);
         assert_eq!(emptied_under_typing(None, "", "hola"), None);
         // The person edited the box's text itself: theirs, not touched.
@@ -1261,7 +1287,10 @@ mod tests {
         // the empty box is learned, the old draft never typed back into it.
         assert_eq!(first_read(true, false, "hola", "", false), Some(false));
         // The box holds text written in zterm: not learned here (never wiped).
-        assert_eq!(first_read(true, true, "hola", "escrito en zterm", false), None);
+        assert_eq!(
+            first_read(true, true, "hola", "escrito en zterm", false),
+            None
+        );
         // The box shows what the composer has: learned, nothing to push.
         assert_eq!(first_read(true, false, "hola", "hola", false), Some(false));
         // Not focused nor edited: the ordinary path, as before.

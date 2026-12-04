@@ -1485,7 +1485,11 @@ impl SessionView {
             .border_1()
             .border_color(ui::border())
             .child(tab_button("agents-tab", tab_agents, AgentsTab::Agents))
-            .child(tab_button("chat-tab", language::text(cx, "session.agents.tab.chat"), AgentsTab::Chat))
+            .child(tab_button(
+                "chat-tab",
+                language::text(cx, "session.agents.tab.chat"),
+                AgentsTab::Chat,
+            ))
             .child(tab_button(
                 "activity-tab",
                 tab_activity,
@@ -1530,21 +1534,19 @@ impl SessionView {
             .p_3()
             .gap_3()
             .child(tabs)
-            .child(
-                {
-                    let area = div().id("agents-left").flex_1().min_h_0();
-                    // zanagsu: the Chat tab keeps its own handle (kept at its end), so it
-                    // scrolls itself: the kit's scroll_y() would track its own handle.
-                    if tab == AgentsTab::Chat {
-                        area.overflow_y_scroll()
-                            .track_scroll(&self.agents_panel.chat_scroll)
-                            .child(left_body)
-                            .into_any_element()
-                    } else {
-                        area.scroll_y().child(left_body).into_any_element()
-                    }
-                },
-            );
+            .child({
+                let area = div().id("agents-left").flex_1().min_h_0();
+                // zanagsu: the Chat tab keeps its own handle (kept at its end), so it
+                // scrolls itself: the kit's scroll_y() would track its own handle.
+                if tab == AgentsTab::Chat {
+                    area.overflow_y_scroll()
+                        .track_scroll(&self.agents_panel.chat_scroll)
+                        .child(left_body)
+                        .into_any_element()
+                } else {
+                    area.scroll_y().child(left_body).into_any_element()
+                }
+            });
 
         let right = v_flex()
             .id("agents-detail")
@@ -2256,9 +2258,16 @@ impl SessionView {
         self.draw_diagrams(jobs, cx);
         let earlier = (thread.dropped > 0 || truncated).then(|| {
             let text = if thread.dropped > 0 {
-                format!("… {} {}", thread.dropped, language::text(cx, "session.agents.thread.dropped"))
+                format!(
+                    "… {} {}",
+                    thread.dropped,
+                    language::text(cx, "session.agents.thread.dropped")
+                )
             } else {
-                format!("… {}", language::text(cx, "session.agents.thread.not_shown"))
+                format!(
+                    "… {}",
+                    language::text(cx, "session.agents.thread.not_shown")
+                )
             };
             h_flex()
                 .justify_center()
@@ -2312,130 +2321,136 @@ impl SessionView {
             .px_1();
         if thread.dropped > 0 || truncated {
             let text = if thread.dropped > 0 {
-                format!("… {} {}", thread.dropped, language::text(cx, "session.agents.thread.dropped"))
+                format!(
+                    "… {} {}",
+                    thread.dropped,
+                    language::text(cx, "session.agents.thread.dropped")
+                )
             } else {
-                format!("… {}", language::text(cx, "session.agents.thread.not_shown"))
+                format!(
+                    "… {}",
+                    language::text(cx, "session.agents.thread.not_shown")
+                )
             };
             column = column.child(div().text_xs().text_color(ui::faint()).child(text));
         }
         for (ix, item) in thread.items.iter().enumerate() {
-            column =
-                column.child(match item {
-                    ThreadItem::Text { text } => {
-                        self.thread_text(first + ix, text, &env, &mut jobs, cx)
-                    }
-                    ThreadItem::Thinking { text } => {
-                        thought_text(text.trim().to_string().into()).into_any_element()
-                    }
-                    ThreadItem::Note { text } => div()
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child(text.clone())
-                        .into_any_element(),
-                    ThreadItem::Tool {
-                        name,
-                        args,
-                        running,
-                        is_error,
-                        output,
-                    } => {
-                        let key = (id.clone(), ix);
-                        let open = self.agents_panel.expanded_tools.contains(&key);
-                        let status: AnyElement = if *running {
-                            ui::spinner(Size::XSmall, ui::accent()).into_any_element()
-                        } else if *is_error {
-                            Icon::new(IconName::X)
-                                .xsmall()
-                                .text_color(ui::danger())
-                                .into_any_element()
-                        } else {
-                            Icon::new(IconName::Check)
-                                .xsmall()
-                                .text_color(ui::success())
-                                .into_any_element()
-                        };
-                        let body = output.clone().unwrap_or_default();
-                        let (shown, hidden) = ui::tail(&body, if open { 40 } else { 3 });
-                        ui::card()
-                            .overflow_hidden()
-                            .child(
-                                h_flex()
-                                    .id(SharedString::from(format!("thread-{id}-{ix}")))
-                                    .px_3()
-                                    .py_1p5()
-                                    .gap_2()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(ui::surface_hover()))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !this.agents_panel.expanded_tools.remove(&key) {
-                                            this.agents_panel.expanded_tools.insert(key.clone());
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        Icon::new(if open {
-                                            IconName::ChevronDown
-                                        } else {
-                                            IconName::ChevronRight
-                                        })
-                                        .xsmall()
-                                        .text_color(ui::faint()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(ui::champagne())
-                                            .child(name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .font_family(ui::mono())
-                                            .text_size(ui::code_rems(12.))
-                                            .text_color(ui::muted())
-                                            .child(ThreadItem::tool_subject(args)),
-                                    )
-                                    .child(status),
-                            )
-                            .when(!shown.trim().is_empty(), |d| {
-                                d.child(
-                                    v_flex()
-                                        .px_3()
-                                        .py_1p5()
-                                        .border_t_1()
-                                        .border_color(ui::border())
-                                        .bg(ui::well())
+            column = column.child(match item {
+                ThreadItem::Text { text } => {
+                    self.thread_text(first + ix, text, &env, &mut jobs, cx)
+                }
+                ThreadItem::Thinking { text } => {
+                    thought_text(text.trim().to_string().into()).into_any_element()
+                }
+                ThreadItem::Note { text } => div()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(text.clone())
+                    .into_any_element(),
+                ThreadItem::Tool {
+                    name,
+                    args,
+                    running,
+                    is_error,
+                    output,
+                } => {
+                    let key = (id.clone(), ix);
+                    let open = self.agents_panel.expanded_tools.contains(&key);
+                    let status: AnyElement = if *running {
+                        ui::spinner(Size::XSmall, ui::accent()).into_any_element()
+                    } else if *is_error {
+                        Icon::new(IconName::X)
+                            .xsmall()
+                            .text_color(ui::danger())
+                            .into_any_element()
+                    } else {
+                        Icon::new(IconName::Check)
+                            .xsmall()
+                            .text_color(ui::success())
+                            .into_any_element()
+                    };
+                    let body = output.clone().unwrap_or_default();
+                    let (shown, hidden) = ui::tail(&body, if open { 40 } else { 3 });
+                    ui::card()
+                        .overflow_hidden()
+                        .child(
+                            h_flex()
+                                .id(SharedString::from(format!("thread-{id}-{ix}")))
+                                .px_3()
+                                .py_1p5()
+                                .gap_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(ui::surface_hover()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.agents_panel.expanded_tools.remove(&key) {
+                                        this.agents_panel.expanded_tools.insert(key.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .xsmall()
+                                    .text_color(ui::faint()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ui::champagne())
+                                        .child(name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
                                         .font_family(ui::mono())
                                         .text_size(ui::code_rems(12.))
                                         .text_color(ui::muted())
-                                        .when(hidden > 0, |d| {
-                                            d.child(
-                                                div()
-                                                    .text_color(ui::faint())
-                                                    .child(format!("… {hidden} {}", language::text(cx, "session.agents.thread.more_lines"))),
-                                            )
-                                        })
-                                        .children(shown.lines().map(|l| {
-                                            div().whitespace_nowrap().child(l.to_string())
-                                        })),
+                                        .child(ThreadItem::tool_subject(args)),
                                 )
-                            })
-                            .into_any_element()
-                    }
-                    ThreadItem::Other => div().into_any_element(),
-                });
+                                .child(status),
+                        )
+                        .when(!shown.trim().is_empty(), |d| {
+                            d.child(
+                                v_flex()
+                                    .px_3()
+                                    .py_1p5()
+                                    .border_t_1()
+                                    .border_color(ui::border())
+                                    .bg(ui::well())
+                                    .overflow_hidden()
+                                    .font_family(ui::mono())
+                                    .text_size(ui::code_rems(12.))
+                                    .text_color(ui::muted())
+                                    .when(hidden > 0, |d| {
+                                        d.child(div().text_color(ui::faint()).child(format!(
+                                            "… {hidden} {}",
+                                            language::text(cx, "session.agents.thread.more_lines")
+                                        )))
+                                    })
+                                    .children(
+                                        shown.lines().map(|l| {
+                                            div().whitespace_nowrap().child(l.to_string())
+                                        }),
+                                    ),
+                            )
+                        })
+                        .into_any_element()
+                }
+                ThreadItem::Other => div().into_any_element(),
+            });
         }
         self.draw_diagrams(jobs, cx);
         column.into_any_element()
     }
-
 }
 
 /// Tern's model pill: outlined, rounded, with a small leading dot.

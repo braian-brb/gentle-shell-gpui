@@ -36,8 +36,8 @@ mod composer;
 mod dialogs;
 mod draft; // zanagsu: the draft shared with the followed pane
 mod effort;
-mod history_picker;
 mod file_thumbs; // zanagsu: file thumbnails
+mod history_picker;
 mod image_preview; // zanagsu: image preview
 mod live;
 mod model_picker;
@@ -156,7 +156,9 @@ pub(super) fn sync_markdown_block(
         return;
     }
     // A diagram drawn since replaced its source: the start changed too.
-    let tail = (*was_drawn == drawn).then(|| grown_tail(pushed, shown)).flatten();
+    let tail = (*was_drawn == drawn)
+        .then(|| grown_tail(pushed, shown))
+        .flatten();
     state.update(cx, |state, cx| match tail {
         Some(tail) => state.push_str(tail, cx),
         None => state.set_text(shown, cx),
@@ -179,9 +181,7 @@ pub(super) fn sync_markdown_block(
 /// wrapping). Appending its tail past the old length drew `(6666 s)` or ate
 /// text (`y fae ) y faltan 6:`).
 pub(super) fn grown_tail<'a>(pushed: &str, shown: &'a str) -> Option<&'a str> {
-    shown
-        .strip_prefix(pushed)
-        .filter(|tail| !tail.is_empty())
+    shown.strip_prefix(pushed).filter(|tail| !tail.is_empty())
 }
 
 /// The Markdown for `key`, made from `shown` the first time it shows.
@@ -225,12 +225,14 @@ pub(super) struct CodeCard {
 impl CodeCard {
     pub(super) fn parse(source: &str) -> Self {
         use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
-        let block = parse_markdown(source, Arc::default()).ok().and_then(|nodes| {
-            nodes.into_iter().find_map(|node| match node {
-                BlockNode::CodeBlock(block) => Some(block),
-                _ => None,
-            })
-        });
+        let block = parse_markdown(source, Arc::default())
+            .ok()
+            .and_then(|nodes| {
+                nodes.into_iter().find_map(|node| match node {
+                    BlockNode::CodeBlock(block) => Some(block),
+                    _ => None,
+                })
+            });
         let preview = block
             .as_ref()
             .and_then(|block| code_preview(&block.code(), block.lang().as_deref()));
@@ -344,7 +346,9 @@ impl SessionView {
                 // glibc keeps the freed heap otherwise (+83 MB after opening
                 // a 50 000-record conversation and going back to a small one).
                 // Off the UI thread: trimming a big heap takes milliseconds.
-                cx.background_executor().spawn(async { trim_heap() }).detach();
+                cx.background_executor()
+                    .spawn(async { trim_heap() })
+                    .detach();
             }
             let from = dirty.from.min(self.transcript.items.len());
             self.segment_plans.get_mut().retain(|&(ix, _), _| ix < from);
@@ -1262,10 +1266,7 @@ impl SessionView {
                     .cloned()
                     .collect::<Vec<_>>()
                     .join("\n");
-                (
-                    stopped,
-                    format!("{exit} {code}.\n{stderr}"),
-                )
+                (stopped, format!("{exit} {code}.\n{stderr}"))
             }
         };
         Some(
@@ -2116,7 +2117,12 @@ impl SessionView {
                 },
             )
             .children(media_row(cx))
-            .child(status_footer(spec.status, spec.reason.clone(), duration, cx))
+            .child(status_footer(
+                spec.status,
+                spec.reason.clone(),
+                duration,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -3634,7 +3640,9 @@ fn card_spec(item: &Item, cx: &App) -> Option<CardSpec> {
                 (false, Some(0)) => ToolStatus::Done,
                 _ => ToolStatus::Failed,
             },
-            reason: (!running && *exit_code != Some(0)).then_some(reason).flatten(),
+            reason: (!running && *exit_code != Some(0))
+                .then_some(reason)
+                .flatten(),
             input_rows: BodyLines::default(),
             output_rows: BodyLines::default(),
         }),
@@ -3906,8 +3914,18 @@ fn clock(elapsed: Duration) -> String {
 /// last non-empty line of its output.
 fn failure_reason(output: &str) -> Option<String> {
     const MARKS: [&str; 12] = [
-        "fatal", "error", "denied", "not found", "no such", "not permitted", "cannot",
-        "can't", "failed", "panicked", "exit code", "invalid",
+        "fatal",
+        "error",
+        "denied",
+        "not found",
+        "no such",
+        "not permitted",
+        "cannot",
+        "can't",
+        "failed",
+        "panicked",
+        "exit code",
+        "invalid",
     ];
     let lines = || output.lines().map(str::trim).filter(|l| !l.is_empty());
     let line = lines()
@@ -3997,16 +4015,15 @@ fn user_bubble(
     skill: Option<(bool, Stateful<Div>)>,
     embedded: &Arc<crate::features::files::EmbeddedImages>,
     preview: Option<WeakEntity<SessionView>>, // zanagsu: image preview
-    cwd: &std::path::Path, // zanagsu: file thumbnails
+    cwd: &std::path::Path,                    // zanagsu: file thumbnails
 ) -> Div {
     let markdown = shown.visible(open);
     let files = &shown.files;
     // zanagsu: video and PDF paths typed in the text show as chips too.
-    let typed_media: Vec<std::path::PathBuf> =
-        file_thumbs::media_in(&shown.markdown, cwd, false)
-            .into_iter()
-            .filter(|found| !files.iter().any(|f| file_thumbs::resolve(f, cwd) == *found))
-            .collect();
+    let typed_media: Vec<std::path::PathBuf> = file_thumbs::media_in(&shown.markdown, cwd, false)
+        .into_iter()
+        .filter(|found| !files.iter().any(|f| file_thumbs::resolve(f, cwd) == *found))
+        .collect();
     let skill_body = skill
         .as_ref()
         .filter(|(open, _)| *open)
@@ -4035,47 +4052,48 @@ fn user_bubble(
             .when(
                 !images.is_empty() || !files.is_empty() || !typed_media.is_empty(),
                 |this| {
-                this.child(
-                    h_flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .children(images.into_iter().enumerate().map(|(n, image)| {
-                            // zanagsu: image preview
-                            image_preview::preview_on_click(
-                                image_tile(image.clone(), rems(160. / 16.), rems(120. / 16.)),
-                                ("bubble-image", ix * 64 + n),
+                    this.child(
+                        h_flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .children(images.into_iter().enumerate().map(|(n, image)| {
+                                // zanagsu: image preview
+                                image_preview::preview_on_click(
+                                    image_tile(image.clone(), rems(160. / 16.), rems(120. / 16.)),
+                                    ("bubble-image", ix * 64 + n),
+                                    preview.clone(),
+                                    image,
+                                )
+                                .debug_selector(move || format!("user-image-{ix}-{n}"))
+                                .child(number_badge(n + 1))
+                            }))
+                            .children(files.iter().enumerate().map(|(n, path)| {
+                                let (_, name) = ui::split_path(std::path::Path::new(&path[..]));
+                                // Named by what it names, so no count of files
+                                // can make one message's tile an id the next
+                                // message's file has too (S14/R2).
+                                let id = format!("user-file-{ix}-{n}");
+                                // zanagsu: its thumbnail, and a click opens it.
+                                let file = file_thumbs::resolve(path, cwd);
+                                let tile = file_tile(
+                                    id.clone(),
+                                    &name,
+                                    path.clone(),
+                                    FileStrip::Bubble,
+                                    Some(&file),
+                                );
+                                file_thumbs::open_on_click(tile, file, preview.clone())
+                                    .debug_selector(move || id.clone())
+                            }))
+                            .children(file_thumbs::tiles(
+                                &format!("user-media-{ix}"),
+                                &typed_media,
                                 preview.clone(),
-                                image,
-                            )
-                            .debug_selector(move || format!("user-image-{ix}-{n}"))
-                            .child(number_badge(n + 1))
-                        }))
-                        .children(files.iter().enumerate().map(|(n, path)| {
-                            let (_, name) = ui::split_path(std::path::Path::new(&path[..]));
-                            // Named by what it names, so no count of files
-                            // can make one message's tile an id the next
-                            // message's file has too (S14/R2).
-                            let id = format!("user-file-{ix}-{n}");
-                            // zanagsu: its thumbnail, and a click opens it.
-                            let file = file_thumbs::resolve(path, cwd);
-                            let tile = file_tile(
-                                id.clone(),
-                                &name,
-                                path.clone(),
-                                FileStrip::Bubble,
-                                Some(&file),
-                            );
-                            file_thumbs::open_on_click(tile, file, preview.clone())
-                                .debug_selector(move || id.clone())
-                        }))
-                        .children(file_thumbs::tiles(
-                            &format!("user-media-{ix}"),
-                            &typed_media,
-                            preview.clone(),
-                        )),
-                )
-            })
+                            )),
+                    )
+                },
+            )
             .when(!markdown.trim().is_empty(), |this| {
                 this.child(
                     div()
@@ -4213,12 +4231,18 @@ pub(super) fn file_tile(
                 .items_center()
                 .justify_center()
                 .gap_1()
-                .child(Icon::new(IconName::File).size(text.glyph).text_color(ui::faint()))
+                .child(
+                    Icon::new(IconName::File)
+                        .size(text.glyph)
+                        .text_color(ui::faint()),
+                )
                 .child(
                     div()
                         .text_size(text.caps)
                         .text_color(ui::faint())
-                        .child(Localized(|cx| language::text(cx, "session.view.file_not_found"))),
+                        .child(Localized(|cx| {
+                            language::text(cx, "session.view.file_not_found")
+                        })),
                 )
                 .into_any_element(),
             None => glyph().into_any_element(),
@@ -4249,7 +4273,9 @@ pub(super) fn file_tile(
                             .bg(gpui_kit::black().opacity(0.6))
                             .text_size(text.caps)
                             .text_color(gpui_kit::white())
-                            .child(Localized(|cx| language::text(cx, "session.view.video_badge"))),
+                            .child(Localized(|cx| {
+                                language::text(cx, "session.view.video_badge")
+                            })),
                     )
                 })
                 .into_any_element(),
@@ -4499,7 +4525,10 @@ fn thought_peek(text: &str) -> SharedString {
     if count <= CHARS {
         return flat.into();
     }
-    let cut = flat.char_indices().nth(count - CHARS).map_or(0, |(at, _)| at);
+    let cut = flat
+        .char_indices()
+        .nth(count - CHARS)
+        .map_or(0, |(at, _)| at);
     let tail = &flat[cut..];
     let tail = tail.split_once(' ').map_or(tail, |(_, rest)| rest);
     format!("… {tail}").into()
@@ -5273,7 +5302,7 @@ mod tests {
                     Some((self.0, gpui_kit::div().id("skill-toggle").child("docs"))),
                     &Default::default(),
                     None,
-                        std::path::Path::new("/"),
+                    std::path::Path::new("/"),
                 ))
             }
         }

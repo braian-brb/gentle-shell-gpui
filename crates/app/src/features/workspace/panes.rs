@@ -332,7 +332,11 @@ impl Workspace {
                 self.open_agent_activity(id, session, helper.clone(), window, cx);
             }
             // zanagsu: a helper's thread as its own tab.
-            SessionEvent::OpenHelperPane { helper, label, pane } => {
+            SessionEvent::OpenHelperPane {
+                helper,
+                label,
+                pane,
+            } => {
                 let label = label.clone();
                 self.open_helper_pane(helper.clone(), label, *pane, session.clone(), window, cx);
             }
@@ -644,9 +648,9 @@ impl Workspace {
             let children = || rows.iter().filter(|row| row.parent == Some(number));
             let pane = children()
                 .find(|row| {
-                    label
-                        .as_deref()
-                        .is_some_and(|l| crate::features::session::helper_open::pane_runs_helper(&row.label, l))
+                    label.as_deref().is_some_and(|l| {
+                        crate::features::session::helper_open::pane_runs_helper(&row.label, l)
+                    })
                 })
                 .or_else(|| children().next())
                 .cloned();
@@ -872,7 +876,11 @@ impl Workspace {
         // the host's list: the tab waits (unbuilt, still saved) for it.
         if self.zterm_link.session().is_some()
             && !self.zterm_link.listed()
-            && saved.layout.leaves().iter().any(|pane| pane.zterm.is_some())
+            && saved
+                .layout
+                .leaves()
+                .iter()
+                .any(|pane| pane.zterm.is_some())
         {
             return;
         }
@@ -944,7 +952,11 @@ impl Workspace {
             self.ensure_tab_built(space_index, active, window, cx);
             // #77: a tab waiting for the host's list stays as it is; the
             // first list shows it (`zterm_build_waiting`).
-            if self.spaces[space_index].tabs.get(active).is_some_and(|t| t.id == waiting && !t.is_built()) {
+            if self.spaces[space_index]
+                .tabs
+                .get(active)
+                .is_some_and(|t| t.id == waiting && !t.is_built())
+            {
                 break;
             }
         }
@@ -2127,7 +2139,9 @@ mod tests {
         ));
         assert!(!conversation.exists());
         let saved = SavedPane {
-                keep: None, zterm: None, zterm_key: None, // zanagsu
+            keep: None,
+            zterm: None,
+            zterm_key: None, // zanagsu
 
             kind: PaneKind::Agent,
             cwd: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\shop"),

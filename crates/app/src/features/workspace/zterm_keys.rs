@@ -197,9 +197,11 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &RenameSpace, window, cx| {
             this.zterm_start_rename(false, window, cx)
         }))
-        .on_action(cx.listener(|this, _: &RenameTab, window, cx| {
-            this.zterm_start_rename(true, window, cx)
-        }))
+        .on_action(
+            cx.listener(|this, _: &RenameTab, window, cx| {
+                this.zterm_start_rename(true, window, cx)
+            }),
+        )
         .on_action(cx.listener(|this, _: &NewSpace, window, cx| {
             // The sidebar shows zterm's spaces: the space is made there (a
             // desktop workspace would not show), in the focused shell's folder.
@@ -607,7 +609,10 @@ mod shell_keys_tests {
             cx.bind_keys(shell_keys());
         });
         fn first(cx: &mut TestAppContext, contexts: &[&str], key: &'static str) -> Option<String> {
-            let contexts: Vec<_> = contexts.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
+            let contexts: Vec<_> = contexts
+                .iter()
+                .map(|c| KeyContext::parse(c).unwrap())
+                .collect();
             cx.update(|cx| {
                 cx.key_bindings()
                     .borrow()

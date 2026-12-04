@@ -184,7 +184,8 @@ impl FollowPi {
     }
 
     fn respond(&self, out: &mut impl Write, id: Value, command: &str, data: Value) -> Result<()> {
-        let mut response = json!({"id": id, "type": "response", "command": command, "success": true});
+        let mut response =
+            json!({"id": id, "type": "response", "command": command, "success": true});
         if !data.is_null() {
             response["data"] = data;
         }
@@ -254,7 +255,10 @@ impl FollowPi {
                     Some(provider) => format!("{provider}/{requested}"),
                     None => requested.to_string(),
                 };
-                if let Err(error) = self.host.send(self.pane, &format!("/model {reference}"), true) {
+                if let Err(error) = self
+                    .host
+                    .send(self.pane, &format!("/model {reference}"), true)
+                {
                     return self.fail(out, id, kind, &format!("{error:#}"));
                 }
                 let data = self.model_object();
@@ -265,7 +269,10 @@ impl FollowPi {
                 if level.is_empty() {
                     return self.fail(out, id, kind, "set_thinking_level names no level");
                 }
-                if let Err(error) = self.host.send(self.pane, &format!("/thinking {level}"), true) {
+                if let Err(error) = self
+                    .host
+                    .send(self.pane, &format!("/thinking {level}"), true)
+                {
                     return self.fail(out, id, kind, &format!("{error:#}"));
                 }
                 self.respond(out, id, kind, Value::Null)
@@ -415,7 +422,11 @@ impl FollowPi {
             if entry["message"]["role"] == "user" {
                 self.open_turn(out)?;
                 let text = text_of(&entry["message"]);
-                if let Some(ix) = self.queued.iter().position(|queued| queued.trim() == text.trim()) {
+                if let Some(ix) = self
+                    .queued
+                    .iter()
+                    .position(|queued| queued.trim() == text.trim())
+                {
                     self.queued.remove(ix);
                     self.publish_queue(out)?;
                 }
@@ -448,7 +459,10 @@ impl FollowPi {
         if now.1 != self.shown.1
             && let Some(level) = &now.1
         {
-            self.write(out, &json!({"type": "thinking_level_changed", "level": level}))?;
+            self.write(
+                out,
+                &json!({"type": "thinking_level_changed", "level": level}),
+            )?;
         }
         self.shown = now;
         Ok(())
@@ -644,7 +658,11 @@ fn start_model(launched: Option<String>) -> Value {
 }
 
 fn last_model(entries: &[Value]) -> Value {
-    entries.iter().rev().find_map(model_in).unwrap_or(Value::Null)
+    entries
+        .iter()
+        .rev()
+        .find_map(model_in)
+        .unwrap_or(Value::Null)
 }
 
 fn last_thinking(entries: &[Value]) -> Option<String> {
@@ -670,8 +688,13 @@ fn text_of(message: &Value) -> String {
 /// Where the branch's last assistant message starts when one of its tool
 /// calls has no result yet.
 fn unfinished_from(messages: &[Value]) -> Option<usize> {
-    let ix = messages.iter().rposition(|message| message["role"] == "assistant")?;
-    let calls = messages[ix]["content"].as_array()?.iter().filter(|block| block["type"] == "toolCall");
+    let ix = messages
+        .iter()
+        .rposition(|message| message["role"] == "assistant")?;
+    let calls = messages[ix]["content"]
+        .as_array()?
+        .iter()
+        .filter(|block| block["type"] == "toolCall");
     let answered: Vec<&Value> = messages[ix + 1..]
         .iter()
         .filter(|message| message["role"] == "toolResult")
@@ -679,7 +702,9 @@ fn unfinished_from(messages: &[Value]) -> Option<usize> {
         .collect();
     let mut calls = calls.peekable();
     calls.peek()?;
-    calls.any(|call| !answered.contains(&&call["id"])).then_some(ix)
+    calls
+        .any(|call| !answered.contains(&&call["id"]))
+        .then_some(ix)
 }
 
 /// One message the session file grew by, as the events Pi's RPC would have
@@ -719,7 +744,12 @@ fn assistant_events(message: &Value) -> Vec<Value> {
         event["contentIndex"] = json!(index);
         json!({"type": "message_update", "usage": usage, "assistantMessageEvent": event})
     };
-    for (index, block) in message["content"].as_array().into_iter().flatten().enumerate() {
+    for (index, block) in message["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
         match block["type"].as_str() {
             Some("text") => {
                 let text = block["text"].as_str().unwrap_or_default();
@@ -806,11 +836,17 @@ mod tests {
             anyhow::bail!("no events in a test")
         }
         fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()> {
-            self.calls.lock().unwrap().push(format!("send {pane} {text} {submit}"));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("send {pane} {text} {submit}"));
             Ok(())
         }
         fn keys(&self, pane: u64, keys: &[&str]) -> Result<()> {
-            self.calls.lock().unwrap().push(format!("keys {pane} {keys:?}"));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("keys {pane} {keys:?}"));
             Ok(())
         }
         fn answer(&self, pane: u64, choice: Option<&str>, text: Option<&str>) -> Result<()> {
@@ -841,9 +877,8 @@ mod tests {
         let replayed = String::from_utf8_lossy(&out)
             .lines()
             .filter(|line| {
-                serde_json::from_str::<Value>(line).is_ok_and(|v| {
-                    v["type"].as_str().is_none_or(|kind| !meta.contains(&kind))
-                })
+                serde_json::from_str::<Value>(line)
+                    .is_ok_and(|v| v["type"].as_str().is_none_or(|kind| !meta.contains(&kind)))
             })
             .count();
         assert_eq!(replayed, 0, "the seed is history, not events: {out:?}");
@@ -863,7 +898,9 @@ mod tests {
             .map(|event| match event["type"].as_str() {
                 Some("message_update") => format!(
                     "update:{}",
-                    event["assistantMessageEvent"]["type"].as_str().unwrap_or_default()
+                    event["assistantMessageEvent"]["type"]
+                        .as_str()
+                        .unwrap_or_default()
                 ),
                 Some(kind) => kind.to_string(),
                 None => String::new(),
@@ -881,7 +918,12 @@ mod tests {
             .collect();
         // The abandoned branch (`b1`) is not the conversation.
         assert_eq!(roles, ["user", "assistant", "toolResult", "assistant"]);
-        assert!(!follow.messages.iter().any(|m| text_of(m).contains("abandoned")));
+        assert!(
+            !follow
+                .messages
+                .iter()
+                .any(|m| text_of(m).contains("abandoned"))
+        );
         assert_eq!(follow.model["id"], "deepseek-v4-flash");
         assert_eq!(follow.model["provider"], "nan");
     }
@@ -895,7 +937,10 @@ mod tests {
             r#"{"type":"message","id":"a3","parentId":"u2","timestamp":"t","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hm"},{"type":"toolCall","id":"call_2","name":"bash","arguments":{"command":"ls"}}],"api":"x","provider":"nan","model":"m","usage":{"input":1,"output":2},"stopReason":"toolUse","timestamp":2}}"#,
             r#"{"type":"message","id":"r2","parentId":"a3","timestamp":"t","message":{"role":"toolResult","toolCallId":"call_2","toolName":"bash","content":[{"type":"text","text":"a\nb"}],"isError":false,"timestamp":3}}"#,
         ];
-        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         writeln!(file, "{}", lines.join("\n")).unwrap();
         // Half a line waits for its end.
         write!(file, r#"{{"type":"message","id":"a4""#).unwrap();
@@ -905,7 +950,12 @@ mod tests {
         // zanagsu: the model the live turn tells is metadata, not conversation.
         let events: Vec<_> = events
             .into_iter()
-            .filter(|event| !matches!(event["type"].as_str(), Some("model_changed" | "thinking_level_changed")))
+            .filter(|event| {
+                !matches!(
+                    event["type"].as_str(),
+                    Some("model_changed" | "thinking_level_changed")
+                )
+            })
             .collect();
         assert_eq!(
             types(&events),
@@ -935,7 +985,10 @@ mod tests {
         let (mut follow, calls) = follow(&fixture());
         let mut out = Vec::new();
         follow
-            .command(&json!({"id": "1", "type": "prompt", "message": "hola"}), &mut out)
+            .command(
+                &json!({"id": "1", "type": "prompt", "message": "hola"}),
+                &mut out,
+            )
             .unwrap();
         assert_eq!(calls.lock().unwrap().as_slice(), ["send 7 hola true"]);
         let done = PaneEvent {
@@ -956,7 +1009,9 @@ mod tests {
         );
         assert_eq!(events[0]["data"]["disposition"], "started");
         // An abort with nothing running presses nothing.
-        follow.command(&json!({"id": "2", "type": "abort"}), &mut out).unwrap();
+        follow
+            .command(&json!({"id": "2", "type": "abort"}), &mut out)
+            .unwrap();
         assert_eq!(calls.lock().unwrap().len(), 1);
     }
 
@@ -987,8 +1042,14 @@ mod tests {
         assert_eq!(dialog["options"], json!(["red", "blue"]));
         let id = dialog["id"].clone();
         follow
-            .command(&json!({"type": "extension_ui_response", "id": id, "value": "blue"}), &mut out)
+            .command(
+                &json!({"type": "extension_ui_response", "id": id, "value": "blue"}),
+                &mut out,
+            )
             .unwrap();
-        assert_eq!(calls.lock().unwrap().as_slice(), ["answer 7 Some(\"2\") None"]);
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            ["answer 7 Some(\"2\") None"]
+        );
     }
 }

@@ -899,7 +899,8 @@ impl Bridge {
         command: &Value,
         out: &mut impl Write,
     ) -> Result<Option<Value>> {
-        let (Some(mut asking), Some(pending)) = (self.questions.remove(id), self.pending.remove(id))
+        let (Some(mut asking), Some(pending)) =
+            (self.questions.remove(id), self.pending.remove(id))
         else {
             return Ok(None);
         };
@@ -913,7 +914,8 @@ impl Bridge {
             }
             questions::Step::Done(answers) => {
                 let mut input = pending.input.clone();
-                input["answers"] = Value::Object(questions::answers_map(&asking.questions, &answers));
+                input["answers"] =
+                    Value::Object(questions::answers_map(&asking.questions, &answers));
                 let answered = Pending { input, ..pending };
                 permissions::answer(&answered, Some(permissions::OPTIONS[0]))
             }
@@ -1073,7 +1075,10 @@ mod tests {
             .unwrap();
         let reply: Value =
             serde_json::from_str(String::from_utf8_lossy(&out).lines().last().unwrap()).unwrap();
-        assert_eq!(reply["data"]["contextUsage"]["autoCompactLeft"], 10, "{reply}");
+        assert_eq!(
+            reply["data"]["contextUsage"]["autoCompactLeft"], 10,
+            "{reply}"
+        );
     }
 
     /// zanagsu: a direct tab asks every question of an `AskUserQuestion`
@@ -1102,7 +1107,10 @@ mod tests {
             serde_json::from_str(String::from_utf8_lossy(out).lines().last().unwrap()).unwrap()
         };
         let first = last(&out);
-        assert_eq!(first["title"], "(1/2) Database: Which database should the service use?");
+        assert_eq!(
+            first["title"],
+            "(1/2) Database: Which database should the service use?"
+        );
         let mut step = |id: &Value, value: &str, out: &mut Vec<u8>| {
             bridge
                 .answer_question(
@@ -1130,7 +1138,10 @@ mod tests {
                 "Which features should ship first?": "Auth, Export",
             })
         );
-        assert_eq!(decision["updatedInput"]["questions"][1]["multiSelect"], true);
+        assert_eq!(
+            decision["updatedInput"]["questions"][1]["multiSelect"],
+            true
+        );
     }
 
     #[test]

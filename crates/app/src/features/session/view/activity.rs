@@ -269,17 +269,23 @@ impl SessionView {
             // it, just left of the changes chip.
             .when_some(
                 // zanagsu: auto-compact turned off: nothing to count down to.
-                self.usage.auto_compact_left.filter(|_| self.usage.auto_compaction != Some(false)),
+                self.usage
+                    .auto_compact_left
+                    .filter(|_| self.usage.auto_compaction != Some(false)),
                 |this, left| {
-                this.child(
-                    div()
-                        .debug_selector(|| "auto-compact-left".into())
-                        .flex_none()
-                        .px_1()
-                        .text_color(ui::muted())
-                        .child(language::text(cx, "session.activity.auto_compact_left").replace("{}", &left.to_string())),
-                )
-            })
+                    this.child(
+                        div()
+                            .debug_selector(|| "auto-compact-left".into())
+                            .flex_none()
+                            .px_1()
+                            .text_color(ui::muted())
+                            .child(
+                                language::text(cx, "session.activity.auto_compact_left")
+                                    .replace("{}", &left.to_string()),
+                            ),
+                    )
+                },
+            )
             // The working tree has changes: `±` and the count; a click
             // opens the review.
             .when(!collapse, |this| {
@@ -410,7 +416,10 @@ impl SessionView {
                 .text_color(ui::muted())
                 .when(busy, |d| d.child(dot()))
                 .child(ui::spinner(gpui_kit::component::Size::XSmall, ui::muted()))
-                .child(language::text(cx, "session.activity.jobs_running").replace("{}", &jobs.len().to_string()))
+                .child(
+                    language::text(cx, "session.activity.jobs_running")
+                        .replace("{}", &jobs.len().to_string()),
+                )
                 .child(dot())
                 .child(
                     div()
@@ -481,9 +490,15 @@ impl SessionView {
             .enumerate()
             .map(|(ix, row)| {
                 let heading = if ix == 0 && first_finished > 0 {
-                    Some(("running", language::text(cx, "session.activity.jobs_heading_running")))
+                    Some((
+                        "running",
+                        language::text(cx, "session.activity.jobs_heading_running"),
+                    ))
                 } else if ix == first_finished {
-                    Some(("finished", language::text(cx, "session.activity.jobs_heading_finished")))
+                    Some((
+                        "finished",
+                        language::text(cx, "session.activity.jobs_heading_finished"),
+                    ))
                 } else {
                     None
                 };
@@ -1187,7 +1202,11 @@ impl ChipPopoverOptions {
     }
 
     /// The card opens and closes through `open` and `set`, not on its own.
-    pub(super) fn open_flag(mut self, open: bool, set: std::rc::Rc<dyn Fn(bool, &mut App)>) -> Self {
+    pub(super) fn open_flag(
+        mut self,
+        open: bool,
+        set: std::rc::Rc<dyn Fn(bool, &mut App)>,
+    ) -> Self {
         self.open_flag = Some((open, set));
         self
     }

@@ -123,8 +123,16 @@ pub fn summarize(name: &str, args: &Value, details: &Value) -> ToolSummary {
             // zanagsu: what a Claude Code call is about (`skill`, a saved
             // memory's `title`, a subagent's `description`) before its prompt.
             let subject = [
-                "path", "command", "query", "url", "pattern", "skill", "title", "description",
-                "prompt", "task",
+                "path",
+                "command",
+                "query",
+                "url",
+                "pattern",
+                "skill",
+                "title",
+                "description",
+                "prompt",
+                "task",
             ]
             .iter()
             .find_map(|k| args[*k].as_str().filter(|s| !s.trim().is_empty()))
@@ -227,7 +235,11 @@ mod tests {
             (summary.title.as_str(), summary.subject.as_str()),
             ("engram · mem_search", "gentle shell")
         );
-        let summary = summarize("mcp__engram__mem_get_observation", &json!({"id": 6240}), &json!({}));
+        let summary = summarize(
+            "mcp__engram__mem_get_observation",
+            &json!({"id": 6240}),
+            &json!({}),
+        );
         assert_eq!(summary.subject, "id 6240");
         let summary = summarize(
             "Agent",

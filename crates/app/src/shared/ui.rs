@@ -558,8 +558,9 @@ pub fn apply_theme(cx: &mut App) {
         theme.radius_lg = px(12. * scale);
         // zanagsu (#10): the caret blinks while the person types or moves
         // it, and stays lit 5 s after: an idle window draws no frames.
-        theme.cursor_blink = gpui_kit::base::input::CursorBlink::blinking(std::time::Duration::from_millis(500))
-            .with_idle_timeout(std::time::Duration::from_secs(5));
+        theme.cursor_blink =
+            gpui_kit::base::input::CursorBlink::blinking(std::time::Duration::from_millis(500))
+                .with_idle_timeout(std::time::Duration::from_secs(5));
     });
 }
 
@@ -2075,7 +2076,10 @@ mod tests {
     fn working_glyph_steps_out_and_back() {
         let at = |frame: f32| working_glyph_at((frame + 0.5) * WORKING_FRAME.as_secs_f32());
         let steps: Vec<_> = (0..11).map(|i| at(i as f32)).collect();
-        assert_eq!(steps, ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢", "·"]);
+        assert_eq!(
+            steps,
+            ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢", "·"]
+        );
     }
 
     /// A hand-made popover's keys, in a window: a list starting on row 1, a

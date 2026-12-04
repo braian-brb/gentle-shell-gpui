@@ -79,11 +79,18 @@ impl CtlConn {
         let stream = std::os::unix::net::UnixStream::connect(path)?;
         stream.set_read_timeout(Some(CTL_TIMEOUT))?;
         stream.set_write_timeout(Some(CTL_TIMEOUT))?;
-        Ok(Self { stream, next: 1, wrote: false })
+        Ok(Self {
+            stream,
+            next: 1,
+            wrote: false,
+        })
     }
 
     /// One request and its reply: `Ok(Err(said))` is the server's own no.
-    fn request(&mut self, req: &serde_json::Value) -> std::io::Result<std::result::Result<serde_json::Value, String>> {
+    fn request(
+        &mut self,
+        req: &serde_json::Value,
+    ) -> std::io::Result<std::result::Result<serde_json::Value, String>> {
         use std::io::Write;
         let id = self.next;
         self.next += 1;
@@ -124,7 +131,10 @@ fn read_frame(reader: &mut impl std::io::Read) -> std::io::Result<(u8, u64, Vec<
     reader.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;
     if !(9..=(64 << 20)).contains(&len) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "zterm frame of impossible length"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "zterm frame of impossible length",
+        ));
     }
     let mut body = vec![0u8; len];
     reader.read_exact(&mut body)?;
@@ -164,7 +174,10 @@ fn event_frame(kind: u8, id: u64, data: &[u8]) -> EventFrame {
 
 /// zanagsu #4: a connection subscribed with `{"cmd":"events"}`, with no read
 /// timeout (it waits for the next event as long as it takes).
-fn subscribe(path: &std::path::Path, req: &str) -> std::io::Result<std::io::BufReader<std::os::unix::net::UnixStream>> {
+fn subscribe(
+    path: &std::path::Path,
+    req: &str,
+) -> std::io::Result<std::io::BufReader<std::os::unix::net::UnixStream>> {
     use std::io::Write;
     let mut stream = std::os::unix::net::UnixStream::connect(path)?;
     stream.set_write_timeout(Some(CTL_TIMEOUT))?;
@@ -346,14 +359,21 @@ impl ZtermHost {
             "ansi": false,
         });
         Some(match self.ctl(&req)? {
-            Ok(reply) => Ok(reply["text"].as_str().unwrap_or_default().trim().to_string()),
+            Ok(reply) => Ok(reply["text"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()),
             Err(said) => Err(anyhow!("{said}")),
         })
     }
 
     /// zanagsu #1: one request over the kept ctl connection. `None` when the
     /// server cannot be reached that way; `Some(Err(said))` is its own no.
-    fn ctl(&self, req: &serde_json::Value) -> Option<std::result::Result<serde_json::Value, String>> {
+    fn ctl(
+        &self,
+        req: &serde_json::Value,
+    ) -> Option<std::result::Result<serde_json::Value, String>> {
         let mut conn = self.ctl.lock().ok()?;
         // A kept connection that broke (the server upgraded in place: `exec`
         // cuts every connection) is opened once more, like zterm's own retry.
@@ -390,7 +410,13 @@ impl ZtermHost {
     fn ctl_ls(&self) -> Option<String> {
         let reply = self.ctl(&serde_json::json!({ "cmd": "ls" }))?.ok()?;
         let panes = reply["panes"].as_array()?;
-        Some(panes.iter().map(|pane| pane.to_string()).collect::<Vec<_>>().join("\n"))
+        Some(
+            panes
+                .iter()
+                .map(|pane| pane.to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
     }
 
     /// zanagsu #55: an order (`send`, `keys`, a rename, `focus`) over the
@@ -405,12 +431,17 @@ impl ZtermHost {
     /// connection as the command sends it: all in one write with no pause,
     /// else one key per request `delay` apart (30 ms is the command's own).
     fn press(&self, pane: u64, keys: &[&str], delay: u64) -> Result<()> {
-        let batches: Vec<&[&str]> = if delay == 0 { vec![keys] } else { keys.chunks(1).collect() };
+        let batches: Vec<&[&str]> = if delay == 0 {
+            vec![keys]
+        } else {
+            keys.chunks(1).collect()
+        };
         for (ix, batch) in batches.iter().enumerate() {
             if ix > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(delay));
             }
-            let req = serde_json::json!({ "cmd": "keys", "pane": pane, "keys": batch, "mark": ix == 0 });
+            let req =
+                serde_json::json!({ "cmd": "keys", "pane": pane, "keys": batch, "mark": ix == 0 });
             match self.ctl_order(req) {
                 Some(answer) => answer?,
                 // No socket on the first key: the command does them all. Past
@@ -442,7 +473,9 @@ impl ZtermHost {
             Some(dir) => PathBuf::from(dir).join("zterm"),
             None => {
                 use std::os::unix::fs::MetadataExt;
-                let uid = std::fs::metadata("/proc/self").map(|meta| meta.uid()).unwrap_or_default();
+                let uid = std::fs::metadata("/proc/self")
+                    .map(|meta| meta.uid())
+                    .unwrap_or_default();
                 PathBuf::from(format!("/tmp/zterm-{uid}"))
             }
         };
@@ -461,7 +494,9 @@ impl ZtermHost {
         // and `send` refuses an ask but `keys` does not.
         let box_now = self.screen_draft(pane)?;
         if !box_now.as_deref().is_some_and(|now| box_holds(now, draft)) {
-            return Err(anyhow!("zterm pane {pane} no longer shows the box it was asked to edit; nothing was typed"));
+            return Err(anyhow!(
+                "zterm pane {pane} no longer shows the box it was asked to edit; nothing was typed"
+            ));
         }
         let mut keys = Vec::new();
         for _ in 1..draft.split('\n').count() {
@@ -551,11 +586,13 @@ impl PaneHost for ZtermHost {
         // session yet (started before the hook sent `sid:`/`tp:`, or idle
         // since): Claude Code's own record of the process says it.
         for pane in &mut panes {
-            if pane.transcript.is_none() && is_claude(pane.agent.as_deref())
-                && let Some((session_id, transcript)) = claude_session(pane.id, &self.session) {
-                    pane.session_id.get_or_insert(session_id);
-                    pane.transcript = Some(transcript);
-                }
+            if pane.transcript.is_none()
+                && is_claude(pane.agent.as_deref())
+                && let Some((session_id, transcript)) = claude_session(pane.id, &self.session)
+            {
+                pane.session_id.get_or_insert(session_id);
+                pane.transcript = Some(transcript);
+            }
         }
         Ok(panes)
     }
@@ -596,7 +633,9 @@ impl PaneHost for ZtermHost {
         // zanagsu #4: over the session's socket when it is there; the
         // process when it is not (no server where this process looks, a
         // test's fake zterm that only speaks the CLI).
-        let req = serde_json::json!({ "cmd": "events", "panes": panes, "agents": false, "text": false }).to_string();
+        let req =
+            serde_json::json!({ "cmd": "events", "panes": panes, "agents": false, "text": false })
+                .to_string();
         let socket = self.socket();
         match subscribe(&socket, &req) {
             Ok(reader) => {
@@ -680,7 +719,11 @@ impl PaneHost for ZtermHost {
             Some(draft) => draft,
             // Not the box on screen (a dialog, the welcome): typing there would
             // land somewhere else.
-            None => return Err(anyhow!("zterm pane {pane} shows no input box; nothing was typed")),
+            None => {
+                return Err(anyhow!(
+                    "zterm pane {pane} shows no input box; nothing was typed"
+                ));
+            }
         };
         let number = pane.to_string();
         // zanagsu: emptied with backspace from its end when it is short. Any
@@ -780,7 +823,8 @@ impl PaneHost for ZtermHost {
     fn move_space(&self, space: u64, by: i64) -> Result<()> {
         let space = space.to_string();
         let to = if by > 0 { "down" } else { "up" };
-        self.output(&["space", "move", space.as_str(), to]).map(|_| ())
+        self.output(&["space", "move", space.as_str(), to])
+            .map(|_| ())
     }
 
     fn rename_space(&self, space: u64, name: &str) -> Result<()> {
@@ -791,7 +835,8 @@ impl PaneHost for ZtermHost {
             return reply.map(|_| ());
         }
         // zanagsu: `--` after the session, so a name like `--x` is a name.
-        self.output_text(&["space", "rename", space.as_str()], name.trim()).map(|_| ())
+        self.output_text(&["space", "rename", space.as_str()], name.trim())
+            .map(|_| ())
     }
 
     fn rename_tab(&self, pane: u64, name: &str) -> Result<()> {
@@ -800,7 +845,8 @@ impl PaneHost for ZtermHost {
             return reply.map(|_| ());
         }
         let pane = pane.to_string();
-        self.output_text(&["tab", "rename", pane.as_str()], name.trim()).map(|_| ())
+        self.output_text(&["tab", "rename", pane.as_str()], name.trim())
+            .map(|_| ())
     }
 
     fn focus(&self, pane: u64) -> Result<()> {
@@ -1069,8 +1115,10 @@ fn interactive_claude(cmdline: &[u8]) -> bool {
     let base = |path: &str| path.rsplit('/').next().unwrap_or_default().to_string();
     // An install that is a script runs as `node …/claude` (or a shell).
     let named = base(&program) == "claude"
-        || (matches!(base(&program).as_str(), "node" | "bun" | "sh" | "bash" | "dash")
-            && args.next().is_some_and(|script| base(&script) == "claude"));
+        || (matches!(
+            base(&program).as_str(),
+            "node" | "bun" | "sh" | "bash" | "dash"
+        ) && args.next().is_some_and(|script| base(&script) == "claude"));
     named && !args.any(|arg| arg == "-p" || arg == "--print")
 }
 
@@ -1150,7 +1198,10 @@ mod tests {
         assert_eq!(draft_diff("abc d", "abc"), (" d", ""));
         assert_eq!(draft_diff("abc", "abc"), ("", ""));
         // A space the box read lost at a wrap: erased from there, not all.
-        assert_eq!(draft_diff("fluido.ahora", "fluido. ahora l"), ("ahora", " ahora l"));
+        assert_eq!(
+            draft_diff("fluido.ahora", "fluido. ahora l"),
+            ("ahora", " ahora l")
+        );
         assert_eq!(draft_diff("", "hola"), ("", "hola"));
         assert_eq!(draft_diff("canción", "cancion"), ("ón", "on"));
         assert_eq!(draft_diff("más", "má"), ("s", ""));
@@ -1172,7 +1223,10 @@ mod tests {
             model_arg(b"claude\0--model\0claude-opus-5-5\0--effort\0medium\0").as_deref(),
             Some("claude-opus-5-5")
         );
-        assert_eq!(model_arg(b"gs\0--model=nan/glm5.3\0").as_deref(), Some("nan/glm5.3"));
+        assert_eq!(
+            model_arg(b"gs\0--model=nan/glm5.3\0").as_deref(),
+            Some("nan/glm5.3")
+        );
         assert_eq!(model_arg(b"sh\0-c\0claude --model opus\0"), None);
         assert_eq!(model_arg(b"claude\0--model\0"), None);
     }
@@ -1190,15 +1244,22 @@ mod tests {
 
     #[test]
     fn the_transcript_is_in_the_folder_named_after_the_cwd_or_found() {
-        let projects = std::env::temp_dir().join(format!("pane-host-projects-{}", std::process::id()));
+        let projects =
+            std::env::temp_dir().join(format!("pane-host-projects-{}", std::process::id()));
         let named = projects.join("-home-x-Dev-a-b");
         let other = projects.join("elsewhere");
         std::fs::create_dir_all(&named).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(named.join("s1.jsonl"), "").unwrap();
         std::fs::write(other.join("s2.jsonl"), "").unwrap();
-        assert_eq!(transcript_path(&projects, "/home/x/Dev/a.b", "s1"), Some(named.join("s1.jsonl")));
-        assert_eq!(transcript_path(&projects, "/home/x/Dev/a.b", "s2"), Some(other.join("s2.jsonl")));
+        assert_eq!(
+            transcript_path(&projects, "/home/x/Dev/a.b", "s1"),
+            Some(named.join("s1.jsonl"))
+        );
+        assert_eq!(
+            transcript_path(&projects, "/home/x/Dev/a.b", "s2"),
+            Some(other.join("s2.jsonl"))
+        );
         assert_eq!(transcript_path(&projects, "/home/x/Dev/a.b", "s3"), None);
         std::fs::remove_dir_all(&projects).unwrap();
     }
@@ -1228,8 +1289,13 @@ mod tests {
             let (kind, id, data) = read_frame(&mut reader).unwrap();
             event_frame(kind, id, &data)
         };
-        let EventFrame::Event(line) = next() else { panic!("an event") };
-        assert_eq!(crate::parse_event(&line).map(|event| (event.ev, event.pane)), Some(("open".to_string(), 3)));
+        let EventFrame::Event(line) = next() else {
+            panic!("an event")
+        };
+        assert_eq!(
+            crate::parse_event(&line).map(|event| (event.ev, event.pane)),
+            Some(("open".to_string(), 3))
+        );
         assert_eq!(next(), EventFrame::Other);
         assert_eq!(next(), EventFrame::Other);
         assert_eq!(next(), EventFrame::Refused);
@@ -1242,10 +1308,17 @@ mod tests {
     fn a_cut_subscription_falls_back_on_the_process() {
         use std::io::Write;
         let (mut server, client) = std::os::unix::net::UnixStream::pair().unwrap();
-        server.write_all(&frame(CTL_REPLY, 1, r#"{"ev":"state","pane":4,"state":"working"}"#)).unwrap();
+        server
+            .write_all(&frame(
+                CTL_REPLY,
+                1,
+                r#"{"ev":"state","pane":4,"state":"working"}"#,
+            ))
+            .unwrap();
         let fake = std::env::temp_dir().join(format!("pane-host-events-{}.sh", std::process::id()));
         std::fs::write(&fake, "#!/bin/sh\necho '{\"ev\":\"close\",\"pane\":4}'\n").unwrap();
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let mut events = SocketEvents {
             socket: PathBuf::from("/nonexistent/zterm.sock"),
             req: String::new(),

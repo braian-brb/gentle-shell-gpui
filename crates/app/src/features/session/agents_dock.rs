@@ -160,23 +160,21 @@ impl SessionView {
             .size_full()
             .min_h_0()
             .child(head)
-            .child(
-                {
-                    let area = div().id("agents-dock-thread").flex_1().min_h_0();
-                    // zanagsu: the panel's thread is a chat, kept at its end: it scrolls
-                    // itself with that handle (scroll_y() would track the kit's own).
-                    if self.agents_window_on_activity() {
-                        area.scroll_y().px_2().pb_2().child(body).into_any_element()
-                    } else {
-                        area.overflow_y_scroll()
-                            .track_scroll(&self.agents_panel.chat_scroll)
-                            .px_2()
-                            .pb_2()
-                            .child(body)
-                            .into_any_element()
-                    }
-                },
-            )
+            .child({
+                let area = div().id("agents-dock-thread").flex_1().min_h_0();
+                // zanagsu: the panel's thread is a chat, kept at its end: it scrolls
+                // itself with that handle (scroll_y() would track the kit's own).
+                if self.agents_window_on_activity() {
+                    area.scroll_y().px_2().pb_2().child(body).into_any_element()
+                } else {
+                    area.overflow_y_scroll()
+                        .track_scroll(&self.agents_panel.chat_scroll)
+                        .px_2()
+                        .pb_2()
+                        .child(body)
+                        .into_any_element()
+                }
+            })
             .into_any_element()
     }
 }

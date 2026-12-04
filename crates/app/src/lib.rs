@@ -210,7 +210,12 @@ pub(crate) fn hot_main(first: bool) {
         eprintln!("gentle-shell-gpui: relaunched for a new hot base; restoring the last workspace");
     }
     let request = if relaunch {
-        instance::OpenRequest { folder: None, prompt: None, url: None, device: None }
+        instance::OpenRequest {
+            folder: None,
+            prompt: None,
+            url: None,
+            device: None,
+        }
     } else {
         instance::OpenRequest {
             folder: cli::requested_folder(&cli),

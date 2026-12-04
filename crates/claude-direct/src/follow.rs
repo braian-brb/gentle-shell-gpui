@@ -328,7 +328,9 @@ impl Follow {
         loop {
             let got = receiver.recv_timeout(self.poll());
             self.quiet_rounds = match got {
-                Err(mpsc::RecvTimeoutError::Timeout) if self.poll() == POLL_QUIET => self.quiet_rounds.wrapping_add(1),
+                Err(mpsc::RecvTimeoutError::Timeout) if self.poll() == POLL_QUIET => {
+                    self.quiet_rounds.wrapping_add(1)
+                }
                 _ => 0,
             };
             match got {
@@ -752,7 +754,8 @@ impl Follow {
     /// it eats the next Esc. The tick says yes to it, and the chip moves on
     /// the `Set model to` record.
     fn type_model(&mut self, model: &str) -> Result<()> {
-        self.host.send(self.pane, &format!("/model {model}"), true)?;
+        self.host
+            .send(self.pane, &format!("/model {model}"), true)?;
         self.pending_model = Some((model.to_string(), Instant::now()));
         Ok(())
     }
@@ -801,7 +804,10 @@ impl Follow {
             return Ok(());
         }
         self.reported_effort = Some(level.clone());
-        self.write(out, &json!({"type": "thinking_level_changed", "level": level}))
+        self.write(
+            out,
+            &json!({"type": "thinking_level_changed", "level": level}),
+        )
     }
 
     /// The pane's model as the app's picker knows it. `reasoning: true`: the
@@ -886,7 +892,10 @@ impl Follow {
     /// (`permission_mode_changed` on the widget, an `external` change: it was
     /// made in the terminal).
     fn note_permission_mode(&mut self, record: &Value, out: &mut impl Write) -> Result<()> {
-        let Some(mode) = record["permissionMode"].as_str().filter(|_| record["type"] == "user") else {
+        let Some(mode) = record["permissionMode"]
+            .as_str()
+            .filter(|_| record["type"] == "user")
+        else {
             return Ok(());
         };
         if self.permission_mode.as_deref() == Some(mode) {
@@ -914,7 +923,10 @@ impl Follow {
         let fail = |code: &str, message: String| (code.to_string(), message);
         let Some(target) = crate::permissions::claude_mode(wire).filter(|_| wire != "super-yolo")
         else {
-            return Err(fail("invalid_params", format!("this tab does not take permission mode `{wire}`")));
+            return Err(fail(
+                "invalid_params",
+                format!("this tab does not take permission mode `{wire}`"),
+            ));
         };
         let pane_asks = self
             .host
@@ -922,11 +934,21 @@ impl Follow {
             .ok()
             .and_then(|panes| panes.into_iter().find(|info| info.id == self.pane))
             .is_some_and(|info| info.state.as_deref() == Some("ask"));
-        if self.ask.is_some() || self.question.is_some() || self.question_wait.is_some() || pane_asks {
-            return Err(fail("busy", "the pane waits on an answer; answer it first".to_string()));
+        if self.ask.is_some()
+            || self.question.is_some()
+            || self.question_wait.is_some()
+            || pane_asks
+        {
+            return Err(fail(
+                "busy",
+                "the pane waits on an answer; answer it first".to_string(),
+            ));
         }
         let Some(screen) = self.host.screen(self.pane) else {
-            return Err(fail("host_error", "the pane's screen could not be read".to_string()));
+            return Err(fail(
+                "host_error",
+                "the pane's screen could not be read".to_string(),
+            ));
         };
         let start = footer_mode(&screen);
         let mut current = start;
@@ -935,7 +957,9 @@ impl Follow {
             if presses == PERMISSION_TRIES {
                 return Err(fail(
                     "not_reached",
-                    format!("Claude Code's footer did not show `{target}` after {PERMISSION_TRIES} shift+tab"),
+                    format!(
+                        "Claude Code's footer did not show `{target}` after {PERMISSION_TRIES} shift+tab"
+                    ),
                 ));
             }
             if let Err(error) = self.host.keys(self.pane, &["shift+tab"]) {
@@ -959,7 +983,9 @@ impl Follow {
             if current == start {
                 return Err(fail(
                     "not_reached",
-                    format!("Claude Code's shift+tab went round back to `{start}` without `{target}`"),
+                    format!(
+                        "Claude Code's shift+tab went round back to `{start}` without `{target}`"
+                    ),
                 ));
             }
         }
@@ -990,7 +1016,10 @@ impl Follow {
         let default = settings_file()
             .and_then(|s| s["permissions"]["defaultMode"].as_str().map(str::to_string))
             .unwrap_or_else(|| "default".to_string());
-        let mode = self.permission_mode.clone().unwrap_or_else(|| default.clone());
+        let mode = self
+            .permission_mode
+            .clone()
+            .unwrap_or_else(|| default.clone());
         json!({"mode": crate::permissions::wire_mode(&mode), "default_mode": crate::permissions::wire_mode(&default), "claude_mode": mode})
     }
 
@@ -2427,7 +2456,8 @@ fn settings_facts() -> (bool, Option<String>) {
     // modification time or size changed. #53: and it is `stat`ed at most
     // every `SETTINGS_LOOK`.
     type Stamp = Option<(PathBuf, std::time::SystemTime, u64)>;
-    static SEEN: std::sync::Mutex<Option<(Stamp, (bool, Option<String>), Instant)>> = std::sync::Mutex::new(None);
+    static SEEN: std::sync::Mutex<Option<(Stamp, (bool, Option<String>), Instant)>> =
+        std::sync::Mutex::new(None);
     let Ok(mut seen) = SEEN.lock() else {
         return (false, None);
     };
@@ -2834,7 +2864,9 @@ fn quoted(summary: &str) -> Option<String> {
 fn kept_input(name: &str, input: &Value) -> Value {
     let keys: &[&str] = match name {
         "TaskStop" | "KillShell" | "KillBash" => &["task_id", "shell_id"],
-        "Bash" if input["run_in_background"] == true => &["run_in_background", "description", "command"],
+        "Bash" if input["run_in_background"] == true => {
+            &["run_in_background", "description", "command"]
+        }
         _ => return Value::Null,
     };
     Value::Object(
@@ -3100,10 +3132,13 @@ impl Stream {
         // record only its transcript view shows: one small row, never the
         // person's bubble with the whole summary in it.
         if record["isCompactSummary"] == true || record["isVisibleInTranscriptOnly"] == true {
-            return [self.close(), vec![json!({
-                "type": "message_end",
-                "message": {"role": "notice", "content": "Conversation compacted"},
-            })]]
+            return [
+                self.close(),
+                vec![json!({
+                    "type": "message_end",
+                    "message": {"role": "notice", "content": "Conversation compacted"},
+                })],
+            ]
             .concat();
         }
         let content = &record["message"]["content"];
@@ -3343,7 +3378,11 @@ impl Stream {
         // zanagsu: the same text grown at its end (the usual case while the
         // pane writes) goes as its new part; only a change above it (a line
         // re-wrapped, the head scrolled) sends the whole text again.
-        match self.live.as_ref().and_then(|(_, shown)| text.strip_prefix(shown.as_str())) {
+        match self
+            .live
+            .as_ref()
+            .and_then(|(_, shown)| text.strip_prefix(shown.as_str()))
+        {
             Some(tail) => events.push(self.update(index, "text_delta", json!({"delta": tail}))),
             None => events.push(self.update(index, "text_end", json!({"content": text}))),
         }
@@ -3677,7 +3716,9 @@ fn same_answer(screen: &str, record: &str) -> bool {
 /// zanagsu #3: [`same_answer`] with the record already [`bare`].
 fn same_bare_answer(screen: &str, record: &str) -> bool {
     let screen = bare(screen);
-    !screen.is_empty() && !record.is_empty() && (record.contains(&screen) || screen.contains(record))
+    !screen.is_empty()
+        && !record.is_empty()
+        && (record.contains(&screen) || screen.contains(record))
 }
 
 /// zanagsu: whether `text` (the pane's live item) is one of the texts of the
@@ -3763,10 +3804,7 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         }
         Some(end)
     };
-    let end = lines
-        .iter()
-        .position(|line| spinner(line))
-        .or_else(boxed)?;
+    let end = lines.iter().position(|line| spinner(line)).or_else(boxed)?;
     // zanagsu: a message sent mid-turn waits under the answer as its own
     // block (`▎ the message`, `▎ ✿ queued`, `⎿  Queued · …`): it is not the
     // item, and reading it as one left the answer without live text (frozen
@@ -3803,7 +3841,10 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         // item once a fenced answer's `●` scrolled off, the live block closed
         // (kept) a second later and its record ended it again (e2e-live #28,
         // twice with a code fence).
-        if lines[first..end].iter().any(|line| !line.is_empty() && !line.starts_with("  ")) {
+        if lines[first..end]
+            .iter()
+            .any(|line| !line.is_empty() && !line.starts_with("  "))
+        {
             return None;
         }
         let rest: Vec<String> = lines[first..end]
@@ -3829,7 +3870,10 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         true => {
             let head = (1..start).rev().find(|&at| {
                 let line = lines[at];
-                !line.is_empty() && !line.starts_with(' ') && !line.starts_with('─') && !is_card(line)
+                !line.is_empty()
+                    && !line.starts_with(' ')
+                    && !line.starts_with('─')
+                    && !is_card(line)
             })?;
             let below = (head + 1..start)
                 .find(|&at| is_card(lines[at]))
@@ -3887,7 +3931,10 @@ fn queued_top(lines: &[&str]) -> Option<usize> {
                 // the label is the whole row: a tool card or a prompt that
                 // only mentions "queued" (`▎ ⌘ grep -rn queued src/`) is not it.
                 let mut words = rest.split_whitespace().filter(|w| *w != "·").peekable();
-                if words.peek().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())) {
+                if words
+                    .peek()
+                    .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()))
+                {
                     words.next();
                 }
                 // after the word: its time (`6s`, `1m 4s`), the sent time and
@@ -3895,9 +3942,15 @@ fn queued_top(lines: &[&str]) -> Option<usize> {
                 // (`█`, `│`, `━`) at the row's end
                 let tail = |w: &str| {
                     let digits = w.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-                    let time = !digits.is_empty() && digits.len() < w.len() && digits.chars().all(|c| c.is_ascii_digit());
-                    let clock = w.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '/') && w.contains([':', '/']);
-                    let bar = w.chars().count() == 1 && w.chars().all(|c| ('\u{2500}'..='\u{259f}').contains(&c));
+                    let time = !digits.is_empty()
+                        && digits.len() < w.len()
+                        && digits.chars().all(|c| c.is_ascii_digit());
+                    let clock = w
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == ':' || c == '/')
+                        && w.contains([':', '/']);
+                    let bar = w.chars().count() == 1
+                        && w.chars().all(|c| ('\u{2500}'..='\u{259f}').contains(&c));
                     time || clock || bar
                 };
                 glyph.chars().count() == 1
@@ -3921,7 +3974,11 @@ fn is_card(line: &str) -> bool {
     let Some(rest) = line.trim_end().strip_prefix("▎ ") else {
         return false;
     };
-    if elapsed_status(line) || line.contains("… (") || line.trim_end().ends_with('…') || rest.trim().is_empty() {
+    if elapsed_status(line)
+        || line.contains("… (")
+        || line.trim_end().ends_with('…')
+        || rest.trim().is_empty()
+    {
         return false;
     }
     let mut chars = rest.chars();
@@ -4068,20 +4125,41 @@ mod tests {
         .join("\n");
         let (_, text) = live_item(&scr).unwrap();
         assert!(text.starts_with("▎ L28-9: Una cafetera"), "{text}");
-        assert!(text.ends_with("▎ L28-11: El viento mueve las cortinas de la ventana abierta"), "{text}");
+        assert!(
+            text.ends_with("▎ L28-11: El viento mueve las cortinas de la ventana abierta"),
+            "{text}"
+        );
         assert!(!text.contains("MSG-28"), "{text}");
         // Fence rows that start with a symbol and a space (a list, a
         // heading, a prompt, a quote, a table) or with code's own indent are
         // still the answer's text, not tool cards.
-        for row in ["- item", "# x", "$ cmd", "> cita", "* x", "| a | b |", "    return x", "• punto"] {
+        for row in [
+            "- item",
+            "# x",
+            "$ cmd",
+            "> cita",
+            "* x",
+            "| a | b |",
+            "    return x",
+            "• punto",
+        ] {
             let fenced = scr.replace("  ▎ silencio.", &format!("  ▎ {row}"));
-            let (_, text) = live_item(&fenced).unwrap_or_else(|| panic!("no item with `  ▎ {row}`"));
+            let (_, text) =
+                live_item(&fenced).unwrap_or_else(|| panic!("no item with `  ▎ {row}`"));
             assert!(text.contains(&format!("▎ {row}")), "{row}: {text}");
-            assert!(text.ends_with("▎ L28-11: El viento mueve las cortinas de la ventana abierta"), "{text}");
+            assert!(
+                text.ends_with("▎ L28-11: El viento mueve las cortinas de la ventana abierta"),
+                "{text}"
+            );
         }
         // A tool card (Claude Code draws it at column 0) in those rows is
         // still no answer.
-        for card in ["▎  read a.txt  ✓ 0.2s", "▎ • Write {}", "▎ $ echo hola", "▎ \u{f15c} read a.txt  ✓ 0.2s"] {
+        for card in [
+            "▎  read a.txt  ✓ 0.2s",
+            "▎ • Write {}",
+            "▎ $ echo hola",
+            "▎ \u{f15c} read a.txt  ✓ 0.2s",
+        ] {
             let card = scr.replace("  ▎ silencio.", card);
             assert_eq!(live_item(&card), None, "{card}");
         }
@@ -4126,29 +4204,49 @@ mod tests {
         assert_eq!(live_item(&scr), None);
         // Scrolled (no `●`, no spinner) above the rule and a `› ` box: the
         // box counts from its rule, the indented rows are the answer.
-        let scr = " ✿ work  ~/w  rail\n\n  L-13: trece\n  L-14: catorce\n\n─ ✿ working ────\n\n› \n";
+        let scr =
+            " ✿ work  ~/w  rail\n\n  L-13: trece\n  L-14: catorce\n\n─ ✿ working ────\n\n› \n";
         let (_, text) = live_item(scr).unwrap();
         assert_eq!(text, "L-13: trece\nL-14: catorce");
         // A message sent mid-answer waits under it: the answer is the item.
         let (_, text) = live_item(&screen("queued-mid-answer.txt")).unwrap();
         assert!(text.ends_with("L28-12: El soporte técnico resp"), "{text}");
-        assert!(!text.contains("MSG-28") && !text.contains("Queued"), "{text}");
+        assert!(
+            !text.contains("MSG-28") && !text.contains("Queued"),
+            "{text}"
+        );
         // Claude Code 2.1.336: the label carries its seconds.
         let timed = screen("queued-mid-answer.txt").replace("▎ ✿ queued\n", "▎ ✿ queued · 1s\n");
         let (_, text) = live_item(&timed).unwrap();
-        assert!(text.ends_with("L28-12: El soporte técnico resp") && !text.contains("MSG-28"), "{text}");
+        assert!(
+            text.ends_with("L28-12: El soporte técnico resp") && !text.contains("MSG-28"),
+            "{text}"
+        );
         // Only the whole label counts: a card or a prompt that mentions
         // "queued" is not where the waiting messages start.
         assert_eq!(queued_top(&["▎ ✿ queued · 1m 4s"]), Some(0));
         assert_eq!(queued_top(&["▎ ✿ 2 queued 6s"]), Some(0));
         // the pane's scrollbar closes the row (e2e-live #28 on 03/12)
-        assert_eq!(queued_top(&["▎ ✿ queued · 1s                                                    █"]), Some(0));
-        assert_eq!(queued_top(&["▎ ✿ queued · 1s          20:33 · 03/12/2026  │"]), Some(0));
-        let barred = screen("queued-mid-answer.txt").replace("▎ ✿ queued\n", "▎ ✿ queued · 1s                 █\n");
+        assert_eq!(
+            queued_top(&["▎ ✿ queued · 1s                                                    █"]),
+            Some(0)
+        );
+        assert_eq!(
+            queued_top(&["▎ ✿ queued · 1s          20:33 · 03/12/2026  │"]),
+            Some(0)
+        );
+        let barred = screen("queued-mid-answer.txt")
+            .replace("▎ ✿ queued\n", "▎ ✿ queued · 1s                 █\n");
         let (_, text) = live_item(&barred).unwrap();
-        assert!(text.ends_with("L28-12: El soporte técnico resp") && !text.contains("MSG-28"), "{text}");
+        assert!(
+            text.ends_with("L28-12: El soporte técnico resp") && !text.contains("MSG-28"),
+            "{text}"
+        );
         assert_eq!(queued_top(&["▎ ⌘ grep -rn queued src/  ✓ 0.2s"]), None);
-        assert_eq!(queued_top(&["▎ > los jobs quedan queued y no arrancan   04:28 · 03/12/2026"]), None);
+        assert_eq!(
+            queued_top(&["▎ > los jobs quedan queued y no arrancan   04:28 · 03/12/2026"]),
+            None
+        );
         // The head of an answer streaming in, no spinner (just the rule).
         let (head, text) = live_item(&screen("answer-head.txt")).unwrap();
         assert_eq!(head, "● 1. Sonó el despertador.");
@@ -4188,16 +4286,28 @@ mod tests {
         assert!(text.ends_with("15. El número"), "{text}");
         // zanagsu: a tool card under the text (its arguments being written,
         // or done) is not the item: the text before the tool still is.
-        for card in ["▎ • Write {}", "▎  write big.txt   ✓ 0.1s", "▎ \u{f15c} read a.txt  ✓ 0.2s"] {
-            let scr = format!("▎ hola\n\n● PASO: voy a escribir\n  big.txt\n{card}\n\n─ ✿ working ─\n› \n");
+        for card in [
+            "▎ • Write {}",
+            "▎  write big.txt   ✓ 0.1s",
+            "▎ \u{f15c} read a.txt  ✓ 0.2s",
+        ] {
+            let scr = format!(
+                "▎ hola\n\n● PASO: voy a escribir\n  big.txt\n{card}\n\n─ ✿ working ─\n› \n"
+            );
             assert_eq!(
                 live_item(&scr),
-                Some(("● PASO: voy a escribir".to_string(), "PASO: voy a escribir\nbig.txt".to_string())),
+                Some((
+                    "● PASO: voy a escribir".to_string(),
+                    "PASO: voy a escribir\nbig.txt".to_string()
+                )),
                 "{card}"
             );
         }
         // Only a card since the prompt: nothing to show.
-        assert_eq!(live_item("▎ hola\n\n▎ • Write {}\n\n─ ✿ working ─\n› \n"), None);
+        assert_eq!(
+            live_item("▎ hola\n\n▎ • Write {}\n\n─ ✿ working ─\n› \n"),
+            None
+        );
     }
 
     /// A host in memory: nobody runs anything, and what the caller did shows
@@ -4263,7 +4373,9 @@ mod tests {
         }
         fn send_noted(&self, pane: u64, text: &str, submit: bool) -> Result<Option<&'static str>> {
             self.send(pane, text, submit)?;
-            Ok(self.blind.then_some("This pane has no hook: there is no telling whether it is done."))
+            Ok(self
+                .blind
+                .then_some("This pane has no hook: there is no telling whether it is done."))
         }
 
         fn send(&self, pane: u64, text: &str, submit: bool) -> Result<()> {
@@ -4314,7 +4426,8 @@ mod tests {
             events_from(&out)
                 .iter()
                 // zanagsu: and the model the history names (note_model).
-                .all(|event| event["method"] == "setWidget" || event["type"] == "model_changed"
+                .all(|event| event["method"] == "setWidget"
+                    || event["type"] == "model_changed"
                     || event["type"] == "thinking_level_changed"),
             "the seed is history, not events"
         );
@@ -4384,30 +4497,53 @@ mod tests {
     fn a_renumbered_pane_after_ready_is_gone() {
         let path = copy("follow-switch-a.jsonl");
         let (mut follow, _) = follow(FakeHost::watch(&path));
-        let ready = PaneEvent { ev: "ready".to_string(), ..PaneEvent::default() };
+        let ready = PaneEvent {
+            ev: "ready".to_string(),
+            ..PaneEvent::default()
+        };
         assert_eq!(follow.claude_session.as_deref(), Some("abc"));
         assert!(!follow.pane_left(&ready), "the same session stays");
         follow.claude_session = Some("other".to_string());
-        assert!(follow.pane_left(&ready), "another session in pane 7 is gone");
+        assert!(
+            follow.pane_left(&ready),
+            "another session in pane 7 is gone"
+        );
         // The pane followed sat elsewhere: pane 7 is another one, renumbered.
         follow.place = Some((1, 2, "/w".to_string()));
-        assert!(follow.pane_left(&ready), "another pane under number 7 is gone");
+        assert!(
+            follow.pane_left(&ready),
+            "another pane under number 7 is gone"
+        );
         // The same place: the pane itself, after a `/clear` in the gap.
         follow.place = Some((0, 0, String::new()));
-        assert!(!follow.pane_left(&ready), "the same pane after a /clear stays");
+        assert!(
+            !follow.pane_left(&ready),
+            "the same pane after a /clear stays"
+        );
         // ... and the tab moves to the transcript the list names now.
         let second = copy("follow-ready-b.jsonl");
         follow.host = Box::new(FakeHost::watch(&second));
         follow.on_event(&ready, &mut Vec::new()).unwrap();
         assert_eq!(follow.transcript.as_deref(), Some(second.as_path()));
         follow.place = None;
-        let state = PaneEvent { ev: "state".to_string(), pane: 7, ..PaneEvent::default() };
+        let state = PaneEvent {
+            ev: "state".to_string(),
+            pane: 7,
+            ..PaneEvent::default()
+        };
         assert!(!follow.pane_left(&state), "only a ready looks again");
-        let mut listed = PaneInfo { session_id: None, transcript: Some("/x/b.jsonl".to_string()), ..PaneInfo::default() };
+        let mut listed = PaneInfo {
+            session_id: None,
+            transcript: Some("/x/b.jsonl".to_string()),
+            ..PaneInfo::default()
+        };
         assert!(other_session(&listed, None, Some(Path::new("/x/a.jsonl"))));
         assert!(!other_session(&listed, None, Some(Path::new("/x/b.jsonl"))));
         listed.transcript = None;
-        assert!(!other_session(&listed, Some("abc"), Some(Path::new("/x/a.jsonl"))), "nothing known is not another");
+        assert!(
+            !other_session(&listed, Some("abc"), Some(Path::new("/x/a.jsonl"))),
+            "nothing known is not another"
+        );
     }
 
     /// zanagsu (#44): two Claude Code in split, same zterm tab and folder;
@@ -4428,18 +4564,45 @@ mod tests {
         let ours = Path::new("/x/a.jsonl");
         // Followed pane 1 ran session a. The restart swapped the numbers.
         let swapped = [pane(1, "b"), pane(2, "a")];
-        assert!(left_on_ready(&swapped, 1, Some("a"), Some(ours), Some(&place)), "the place matched the other Claude");
+        assert!(
+            left_on_ready(&swapped, 1, Some("a"), Some(ours), Some(&place)),
+            "the place matched the other Claude"
+        );
         // Same numbers: stays.
         let same = [pane(1, "a"), pane(2, "b")];
-        assert!(!left_on_ready(&same, 1, Some("a"), Some(ours), Some(&place)));
+        assert!(!left_on_ready(
+            &same,
+            1,
+            Some("a"),
+            Some(ours),
+            Some(&place)
+        ));
         // A `/clear` while the stream was down: a new session, the old one is
         // nowhere, same place: the same pane.
         let cleared = [pane(1, "c"), pane(2, "b")];
-        assert!(!left_on_ready(&cleared, 1, Some("a"), Some(ours), Some(&place)));
+        assert!(!left_on_ready(
+            &cleared,
+            1,
+            Some("a"),
+            Some(ours),
+            Some(&place)
+        ));
         // Gone, or another session somewhere else.
-        assert!(left_on_ready(&[pane(2, "b")], 1, Some("a"), Some(ours), Some(&place)));
+        assert!(left_on_ready(
+            &[pane(2, "b")],
+            1,
+            Some("a"),
+            Some(ours),
+            Some(&place)
+        ));
         let elsewhere = (1, 2, "/w".to_string());
-        assert!(left_on_ready(&cleared, 1, Some("a"), Some(ours), Some(&elsewhere)));
+        assert!(left_on_ready(
+            &cleared,
+            1,
+            Some("a"),
+            Some(ours),
+            Some(&elsewhere)
+        ));
         // Nothing known about the followed session yet: not taken for another.
         assert!(!left_on_ready(&swapped, 1, None, None, Some(&place)));
     }
@@ -4986,7 +5149,12 @@ mod tests {
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "BBBB"}},
             {"type": "text", "text": "en donde corre? [Image #3] [Image #4]"}
         ]);
-        writeln!(file, "{}", json!({"type": "user", "message": {"role": "user", "content": prompt}})).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type": "user", "message": {"role": "user", "content": prompt}})
+        )
+        .unwrap();
         file.flush().unwrap();
         let working =
             pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"working"}"#).unwrap();
@@ -4999,12 +5167,11 @@ mod tests {
         let events = events_from(&out);
         assert!(follow.busy, "{events:?}");
         let texts = live_texts(&events);
+        assert!(!texts.iter().any(|text| text.contains("Dale")), "{texts:?}");
         assert!(
-            !texts.iter().any(|text| text.contains("Dale")),
-            "{texts:?}"
-        );
-        assert!(
-            !of_type(&events, "message_end").iter().any(|end| end["message"]["role"] == "assistant"),
+            !of_type(&events, "message_end")
+                .iter()
+                .any(|end| end["message"]["role"] == "assistant"),
             "{events:?}"
         );
         let _ = std::fs::remove_file(path);
@@ -5018,8 +5185,14 @@ mod tests {
         // answer's, and their clock does not keep the turn open.
         let scr = screen("background-agent-idle.txt");
         let (_, text) = live_item(&scr).unwrap();
-        assert!(!text.contains("general-purpose") && !text.contains("main"), "{text}");
-        assert!(text.ends_with("esperando el arreglo de la tanda 1."), "{text}");
+        assert!(
+            !text.contains("general-purpose") && !text.contains("main"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("esperando el arreglo de la tanda 1."),
+            "{text}"
+        );
 
         let path = copy("follow-background-agent.jsonl");
         let host = FakeHost::watch(&path);
@@ -5054,7 +5227,9 @@ mod tests {
         assert!(!follow.busy, "the turn never closed: {events:?}");
         assert_eq!(of_type(&events, "agent_settled").len(), 1, "{events:?}");
         assert!(
-            !live_texts(&events).iter().any(|text| text.contains("general-purpose")),
+            !live_texts(&events)
+                .iter()
+                .any(|text| text.contains("general-purpose")),
             "{events:?}"
         );
         let _ = std::fs::remove_file(path);
@@ -5174,7 +5349,11 @@ mod tests {
             )
             .unwrap();
         assert!(
-            calls.lock().unwrap().iter().any(|call| call.ends_with("/model claude-sonnet-5-5 true")),
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.ends_with("/model claude-sonnet-5-5 true")),
             "{:?}",
             calls.lock().unwrap()
         );
@@ -5185,9 +5364,17 @@ mod tests {
                 &mut out,
             )
             .unwrap();
-        let answer = events_from(&out).into_iter().find(|event| event["id"] == "2").unwrap();
+        let answer = events_from(&out)
+            .into_iter()
+            .find(|event| event["id"] == "2")
+            .unwrap();
         assert_eq!(answer["success"], false);
-        assert!(answer["error"].as_str().unwrap().contains("another backend"));
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .contains("another backend")
+        );
     }
 
     /// zanagsu #87: a prompt zterm sent blind (the pane has no hook) leaves a
@@ -5200,7 +5387,10 @@ mod tests {
         });
         let mut out = Vec::new();
         blind
-            .command(&json!({"id": "1", "type": "prompt", "message": "hola"}), &mut out)
+            .command(
+                &json!({"id": "1", "type": "prompt", "message": "hola"}),
+                &mut out,
+            )
             .unwrap();
         let notices: Vec<_> = of_type(&events_from(&out), "message_end")
             .into_iter()
@@ -5209,13 +5399,18 @@ mod tests {
             .collect();
         assert_eq!(
             notices,
-            [json!("This pane has no hook: there is no telling whether it is done.")]
+            [json!(
+                "This pane has no hook: there is no telling whether it is done."
+            )]
         );
 
         let (mut seen, _calls) = follow(FakeHost::default());
         let mut out = Vec::new();
-        seen.command(&json!({"id": "1", "type": "prompt", "message": "hola"}), &mut out)
-            .unwrap();
+        seen.command(
+            &json!({"id": "1", "type": "prompt", "message": "hola"}),
+            &mut out,
+        )
+        .unwrap();
         assert!(of_type(&events_from(&out), "message_end").is_empty());
     }
 
@@ -5307,12 +5502,23 @@ mod tests {
                 &mut out,
             )
             .unwrap();
-        assert!(String::from_utf8_lossy(&out).contains("\"success\":true"), "{}", String::from_utf8_lossy(&out));
+        assert!(
+            String::from_utf8_lossy(&out).contains("\"success\":true"),
+            "{}",
+            String::from_utf8_lossy(&out)
+        );
         let typed = |calls: &Arc<Mutex<Vec<String>>>| {
-            calls.lock().unwrap().iter().filter(|call| call.contains("/model")).cloned().collect::<Vec<_>>()
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.contains("/model"))
+                .cloned()
+                .collect::<Vec<_>>()
         };
         assert!(typed(&calls).is_empty(), "{:?}", calls.lock().unwrap());
-        let working = pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"working"}"#).unwrap();
+        let working =
+            pane_host::parse_event(r#"{"ev":"state","pane":7,"state":"working"}"#).unwrap();
         follow.on_event(&working, &mut out).unwrap();
         assert_eq!(typed(&calls), ["send 7 /model claude-sonnet-5-5 true"]);
         // Sent once: the next state change types nothing more.
@@ -5407,7 +5613,9 @@ mod tests {
         let (mut follow, _) = follow(FakeHost::default());
         let note = "<task-notification>\n<task-id>bmon</task-id>\n<summary>Monitor event: \"MON gate\"</summary>\n</task-notification>";
         let mut out = Vec::new();
-        follow.record(&mid_turn(json!(note), "prompt"), &mut out).unwrap();
+        follow
+            .record(&mid_turn(json!(note), "prompt"), &mut out)
+            .unwrap();
         let events = events_from(&out);
         let ends = of_type(&events, "message_end");
         assert_eq!(ends.len(), 1, "{events:?}");
@@ -5721,7 +5929,8 @@ mod tests {
         assert!(
             events_from(&out)
                 .iter()
-                .all(|event| event["type"] != "extension_ui_request" || event["method"] == "setWidget"),
+                .all(|event| event["type"] != "extension_ui_request"
+                    || event["method"] == "setWidget"),
             "no dialog before the record: {}",
             String::from_utf8_lossy(&out)
         );
@@ -5746,7 +5955,9 @@ mod tests {
         follow.ask_waiting_question(&mut out).unwrap();
         follow.on_event(&ask, &mut out).unwrap();
         assert!(
-            events_from(&out).iter().all(|event| event["method"] != "select"),
+            events_from(&out)
+                .iter()
+                .all(|event| event["method"] != "select"),
             "{}",
             String::from_utf8_lossy(&out)
         );
@@ -5853,13 +6064,19 @@ mod tests {
     fn a_call_keeps_only_the_arguments_its_result_is_read_against() {
         let write = json!({"file_path": "/x", "content": "a lot"});
         assert_eq!(super::kept_input("Write", &write), Value::Null);
-        assert_eq!(super::kept_input("Bash", &json!({"command": "ls"})), Value::Null);
+        assert_eq!(
+            super::kept_input("Bash", &json!({"command": "ls"})),
+            Value::Null
+        );
         let bash = json!({"command": "make", "description": "build", "run_in_background": true, "timeout": 9});
         assert_eq!(
             super::kept_input("Bash", &bash),
             json!({"command": "make", "description": "build", "run_in_background": true})
         );
-        assert_eq!(super::kept_input("TaskStop", &json!({"task_id": "j1"})), json!({"task_id": "j1"}));
+        assert_eq!(
+            super::kept_input("TaskStop", &json!({"task_id": "j1"})),
+            json!({"task_id": "j1"})
+        );
     }
 
     #[test]
@@ -6281,18 +6498,29 @@ mod tests {
         calls.lock().unwrap().clear();
         let mut out = Vec::new();
         follow
-            .command(&json!({"id": "2", "type": "set_thinking_level", "level": "low"}), &mut out)
+            .command(
+                &json!({"id": "2", "type": "set_thinking_level", "level": "low"}),
+                &mut out,
+            )
             .unwrap();
-        assert_eq!(calls.lock().unwrap().clone(), vec!["send 7 /effort low true"]);
+        assert_eq!(
+            calls.lock().unwrap().clone(),
+            vec!["send 7 /effort low true"]
+        );
         assert_eq!(follow.state_object()["thinkingLevel"], "low");
         let mut out = Vec::new();
         follow
-            .command(&json!({"id": "3", "type": "get_available_thinking_levels"}), &mut out)
+            .command(
+                &json!({"id": "3", "type": "get_available_thinking_levels"}),
+                &mut out,
+            )
             .unwrap();
         let answer = events_from(&out);
-        assert_eq!(answer[0]["data"]["levels"], json!(["low", "medium", "high", "xhigh", "max"]));
+        assert_eq!(
+            answer[0]["data"]["levels"],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
     }
-
 }
 
 #[cfg(test)]

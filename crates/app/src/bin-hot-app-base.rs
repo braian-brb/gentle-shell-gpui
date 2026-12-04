@@ -3,8 +3,8 @@
 //! `libgentle_shell_gpui.so` (`gentle_hot_mount` replaces the window's root)
 //! and, when that file changes, loads the new build into the SAME window.
 //! Old builds are never unloaded.
-use std::path::{Path, PathBuf};
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use hot_deps::gpui_kit::*;
@@ -82,7 +82,10 @@ fn watch_app(path: &Path) -> Option<async_channel::Receiver<bool>> {
         let c = CString::new(p.as_os_str().as_bytes()).unwrap_or_default();
         unsafe { inotify_add_watch(fd, c.as_ptr(), mask) }
     };
-    let mut wd = add(&dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE_SELF | IN_MOVE_SELF);
+    let mut wd = add(
+        &dir,
+        IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE_SELF | IN_MOVE_SELF,
+    );
     let up_wd = add(&up, IN_MOVED_TO | IN_CREATE);
     if wd < 0 {
         unsafe { drop(std::fs::File::from_raw_fd(fd)) };
@@ -102,21 +105,38 @@ fn watch_app(path: &Path) -> Option<async_channel::Receiver<bool>> {
                     let mask = u32::from_ne_bytes(buf[i + 4..i + 8].try_into().unwrap());
                     let len = u32::from_ne_bytes(buf[i + 12..i + 16].try_into().unwrap()) as usize;
                     let raw = &buf[i + 16..(i + 16 + len).min(n)];
-                    let name = std::ffi::OsStr::from_bytes(&raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())]);
+                    let name = std::ffi::OsStr::from_bytes(
+                        &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())],
+                    );
                     i += 16 + len;
-                    let event = if w == wd && mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED) != 0 {
-                        // The folder itself went (update.sh's exchange): watch
-                        // the one that has its name now.
-                        wd = add(&dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE_SELF | IN_MOVE_SELF);
-                        Some(true)
-                    } else if w == wd && name == file {
-                        Some(mask & IN_MOVED_TO != 0)
-                    } else if w == up_wd && name == dir_name {
-                        wd = add(&dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE_SELF | IN_MOVE_SELF);
-                        Some(true)
-                    } else {
-                        None
-                    };
+                    let event =
+                        if w == wd && mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED) != 0 {
+                            // The folder itself went (update.sh's exchange): watch
+                            // the one that has its name now.
+                            wd = add(
+                                &dir,
+                                IN_CLOSE_WRITE
+                                    | IN_MOVED_TO
+                                    | IN_CREATE
+                                    | IN_DELETE_SELF
+                                    | IN_MOVE_SELF,
+                            );
+                            Some(true)
+                        } else if w == wd && name == file {
+                            Some(mask & IN_MOVED_TO != 0)
+                        } else if w == up_wd && name == dir_name {
+                            wd = add(
+                                &dir,
+                                IN_CLOSE_WRITE
+                                    | IN_MOVED_TO
+                                    | IN_CREATE
+                                    | IN_DELETE_SELF
+                                    | IN_MOVE_SELF,
+                            );
+                            Some(true)
+                        } else {
+                            None
+                        };
                     if let Some(whole) = event
                         && tx.send_blocking(whole).is_err()
                     {
@@ -136,9 +156,13 @@ fn watch_app(path: &Path) -> Option<async_channel::Receiver<bool>> {
 fn app_path() -> PathBuf {
     static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     PATH.get_or_init(|| {
-        std::env::var_os("HOT_APP_LIB").map(PathBuf::from).unwrap_or_else(|| {
-            std::env::current_exe().unwrap().with_file_name("libgentle_shell_gpui.so")
-        })
+        std::env::var_os("HOT_APP_LIB")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::current_exe()
+                    .unwrap()
+                    .with_file_name("libgentle_shell_gpui.so")
+            })
     })
     .clone()
 }
@@ -156,13 +180,18 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 fn load_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = app_path().parent().and_then(Path::parent).map(|d| d.join("hot-loaded"));
+        let dir = app_path()
+            .parent()
+            .and_then(Path::parent)
+            .map(|d| d.join("hot-loaded"));
         let Some(dir) = dir.filter(|d| std::fs::create_dir_all(d).is_ok()) else {
             return std::env::temp_dir();
         };
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let pid = name.strip_prefix("hot-app-").and_then(|r| r.split('-').next());
+            let pid = name
+                .strip_prefix("hot-app-")
+                .and_then(|r| r.split('-').next());
             if pid.is_some_and(|p| !Path::new("/proc").join(p).exists()) {
                 let _ = std::fs::remove_file(entry.path());
             }
@@ -190,7 +219,10 @@ fn open(k: usize) -> (Option<libloading::Library>, Result<Build, LoadErr>) {
     let src = app_path();
     let dst = load_dir().join(format!("hot-app-{}-{k}.so", std::process::id()));
     if let Err(e) = std::fs::copy(&src, &dst) {
-        return (None, Err(LoadErr::Copy(format!("copy {}: {e}", src.display()))));
+        return (
+            None,
+            Err(LoadErr::Copy(format!("copy {}: {e}", src.display()))),
+        );
     }
     let lib = unsafe { libloading::Library::new(&dst) };
     let _ = std::fs::remove_file(&dst);
@@ -203,13 +235,20 @@ fn open(k: usize) -> (Option<libloading::Library>, Result<Build, LoadErr>) {
         Err(e) => return (None, Err(LoadErr::Open(e.to_string()))),
     };
     if id != hot_deps::base_id() {
-        return (Some(lib), Err(LoadErr::OtherBase(String::from_utf8_lossy(&id).into_owned())));
+        return (
+            Some(lib),
+            Err(LoadErr::OtherBase(
+                String::from_utf8_lossy(&id).into_owned(),
+            )),
+        );
     }
     let mount: Mount = match unsafe { lib.get::<Mount>(b"gentle_hot_mount\0") } {
         Ok(s) => *s,
         Err(e) => return (None, Err(LoadErr::Open(e.to_string()))),
     };
-    let unmount = unsafe { lib.get::<Unmount>(b"gentle_hot_unmount\0") }.ok().map(|s| *s);
+    let unmount = unsafe { lib.get::<Unmount>(b"gentle_hot_unmount\0") }
+        .ok()
+        .map(|s| *s);
     (Some(lib), Ok(Build { mount, unmount }))
 }
 
@@ -227,10 +266,20 @@ fn page_out(k: usize) {
         return;
     }
     let name = format!("/hot-app-{}-{k}.so", std::process::id());
-    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else { return };
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
+        return;
+    };
     for line in maps.lines().filter(|l| l.contains(&name)) {
-        let Some((a, b)) = line.split_whitespace().next().and_then(|r| r.split_once('-')) else { continue };
-        let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16)) else { continue };
+        let Some((a, b)) = line
+            .split_whitespace()
+            .next()
+            .and_then(|r| r.split_once('-'))
+        else {
+            continue;
+        };
+        let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16)) else {
+            continue;
+        };
         unsafe { madvise(a as *mut _, b - a, MADV_PAGEOUT) };
     }
 }
@@ -250,8 +299,14 @@ fn log_path() -> PathBuf {
 fn report(msg: &str, alert: bool) {
     use std::io::Write as _;
     eprintln!("hot-app-base: {msg}");
-    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path()) {
+    let secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path())
+    {
         let _ = writeln!(f, "{secs} hot-app-base pid {}: {msg}", std::process::id());
     }
     // Spawned here (a fallback execs right after) and reaped off this thread.
@@ -306,7 +361,11 @@ fn busy_terminals() -> Vec<String> {
             continue;
         };
         // After the command's name: state ppid pgrp session tty_nr tpgid.
-        let f: Vec<&str> = stat.rsplit_once(')').map_or("", |(_, r)| r).split_whitespace().collect();
+        let f: Vec<&str> = stat
+            .rsplit_once(')')
+            .map_or("", |(_, r)| r)
+            .split_whitespace()
+            .collect();
         if f.len() < 6 || f[1] != me || f[3] != pid || f[4] == "0" || f[5] == f[2] || f[5] == "-1" {
             continue;
         }
@@ -319,7 +378,9 @@ fn busy_terminals() -> Vec<String> {
 /// zanagsu: how long a relaunch waits for the terminals and turns to end
 /// (`GS_RELOAD_CAP_SECS`, as the normal app's live reload; 10 min).
 fn relaunch_cap() -> Duration {
-    let secs = std::env::var("GS_RELOAD_CAP_SECS").ok().and_then(|v| v.parse().ok());
+    let secs = std::env::var("GS_RELOAD_CAP_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok());
     Duration::from_secs(secs.unwrap_or(600))
 }
 
@@ -327,7 +388,9 @@ fn relaunch_cap() -> Duration {
 /// which loads the 148 MB libhot_deps.so).
 async fn base_on_disk(cx: &mut AsyncApp, exe: &Path) -> Option<String> {
     let exe = exe.to_path_buf();
-    cx.background_executor().spawn(async move { exe_base_id(&exe) }).await
+    cx.background_executor()
+        .spawn(async move { exe_base_id(&exe) })
+        .await
 }
 
 fn exe_base_id(exe: &Path) -> Option<String> {
@@ -378,7 +441,13 @@ fn lib_path() -> Option<std::ffi::OsString> {
 /// zanagsu: the daily desktop's way out of hot mode: exec the normal binary.
 fn fallback(dist: Option<std::ffi::OsString>, why: &str) -> ! {
     let dist = dist.expect("daily");
-    report(&format!("hot app not loaded ({why}); exec {} with GSG_HOT=0", PathBuf::from(&dist).display()), true);
+    report(
+        &format!(
+            "hot app not loaded ({why}); exec {} with GSG_HOT=0",
+            PathBuf::from(&dist).display()
+        ),
+        true,
+    );
     let err = std::process::Command::new(&dist)
         .args(std::env::args_os().skip(1))
         .env("GSG_HOT", "0")
@@ -400,8 +469,12 @@ fn main() {
     // GSG_PROFILE_SET lists it) is the daily app's folder too.
     let inherited_dir = std::env::var("GSG_PROFILE_SET")
         .is_ok_and(|set| set.split(',').any(|k| k == "GENTLE_SHELL_GPUI_DATA_DIR"));
-    if daily.is_none() && (std::env::var_os("GENTLE_SHELL_GPUI_DATA_DIR").is_none() || inherited_dir) {
-        eprintln!("hot-app-base: set GENTLE_SHELL_GPUI_DATA_DIR to a data folder of its own (never the daily app's)");
+    if daily.is_none()
+        && (std::env::var_os("GENTLE_SHELL_GPUI_DATA_DIR").is_none() || inherited_dir)
+    {
+        eprintln!(
+            "hot-app-base: set GENTLE_SHELL_GPUI_DATA_DIR to a data folder of its own (never the daily app's)"
+        );
         std::process::exit(2);
     }
     // zanagsu: a relaunch for a new base (below): the first mount restores
@@ -419,7 +492,14 @@ fn main() {
     if let Some(ld) = std::env::var_os("LD_LIBRARY_PATH") {
         hot_deps::gentle_keep::process::set("hot-ld-library-path", ld);
     }
-    for key in ["GSG_HOT_DIST", "HOT_PROFILE", "HOT_DAILY", "LD_LIBRARY_PATH", "GENTLE_HOT_PREPARED", "GSG_HOT_RELAUNCH"] {
+    for key in [
+        "GSG_HOT_DIST",
+        "HOT_PROFILE",
+        "HOT_DAILY",
+        "LD_LIBRARY_PATH",
+        "GENTLE_HOT_PREPARED",
+        "GSG_HOT_RELAUNCH",
+    ] {
         // SAFETY: first thing in main, single-threaded.
         unsafe { std::env::remove_var(key) };
     }
@@ -429,10 +509,17 @@ fn main() {
     // target/hot/hot layout, which dev builds also write) goes back through
     // target/dist's launch, which execs the installed one.
     if let Some(dist) = &daily
-        && !exe.parent().is_some_and(|d| d.ends_with("target/hot-daily/live"))
+        && !exe
+            .parent()
+            .is_some_and(|d| d.ends_with("target/hot-daily/live"))
     {
-        eprintln!("hot-app-base: daily base outside target/hot-daily/live; back through {}", PathBuf::from(dist).display());
-        let err = std::process::Command::new(dist).args(std::env::args_os().skip(1)).exec();
+        eprintln!(
+            "hot-app-base: daily base outside target/hot-daily/live; back through {}",
+            PathBuf::from(dist).display()
+        );
+        let err = std::process::Command::new(dist)
+            .args(std::env::args_os().skip(1))
+            .exec();
         panic!("hot-app-base: exec of the normal binary failed: {err}");
     }
     // zanagsu: the daily desktop's launch lock (instance.lock in its data
@@ -443,10 +530,15 @@ fn main() {
     {
         let dir = PathBuf::from(dir);
         let _ = std::fs::create_dir_all(&dir);
-        if let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("instance.lock"))
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("instance.lock"))
             && file.lock().is_ok()
         {
-            let held: std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>> = std::sync::Arc::new(std::sync::Mutex::new(Some(file)));
+            let held: std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(Some(file)));
             hot_deps::gentle_keep::process::set("hot-launch-lock", held);
         }
     }
@@ -456,14 +548,20 @@ fn main() {
         // The daily desktop never stays closed: back to the normal binary
         // (close/open reloads) when the hot app doesn't load.
         Err(LoadErr::Copy(e) | LoadErr::Open(e)) if daily.is_some() => fallback(daily, &e),
-        Err(LoadErr::OtherBase(id)) if daily.is_some() => fallback(daily, &format!("app for base {id}")),
+        Err(LoadErr::OtherBase(id)) if daily.is_some() => {
+            fallback(daily, &format!("app for base {id}"))
+        }
         Err(LoadErr::Copy(e) | LoadErr::Open(e)) => panic!("hot-app-base: first load: {e}"),
         Err(LoadErr::OtherBase(id)) => panic!(
             "hot-app-base: first load: the app is for base {id}, this is {} (run zanagsu/hot-app.sh)",
             hot_deps::BASE_ID
         ),
     };
-    eprintln!("hot-app-base: pid {} base {} loaded build 1", std::process::id(), hot_deps::BASE_ID);
+    eprintln!(
+        "hot-app-base: pid {} base {} loaded build 1",
+        std::process::id(),
+        hot_deps::BASE_ID
+    );
     let assets = assets(&libs[0]);
     let app = application().with_assets(assets);
     // zanagsu: the daily desktop's windowing, as the normal app's (XWayland
@@ -528,9 +626,23 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
             // The daily desktop keeps the normal app's id (window rules).
-            app_id: Some(if daily() { "dev.gentle-shell.gpui" } else { "dev.gentle-shell.gpui.hot" }.into()),
+            app_id: Some(
+                if daily() {
+                    "dev.gentle-shell.gpui"
+                } else {
+                    "dev.gentle-shell.gpui.hot"
+                }
+                .into(),
+            ),
             titlebar: Some(TitlebarOptions {
-                title: Some(if daily() { "Gentle Shell" } else { "Gentle Shell (hot)" }.into()),
+                title: Some(
+                    if daily() {
+                        "Gentle Shell"
+                    } else {
+                        "Gentle Shell (hot)"
+                    }
+                    .into(),
+                ),
                 ..Default::default()
             }),
             // The daily desktop's frame, as the normal app's (app/mod.rs).
@@ -549,8 +661,13 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
             },
             ..Default::default()
         };
-        let handle: AnyWindowHandle = cx.open_window(options, |_, cx| cx.new(|_| Placeholder)).unwrap().into();
-        let _ = handle.update(cx, |_, window, cx| { mount_ui(&first, window, cx); });
+        let handle: AnyWindowHandle = cx
+            .open_window(options, |_, cx| cx.new(|_| Placeholder))
+            .unwrap()
+            .into();
+        let _ = handle.update(cx, |_, window, cx| {
+            mount_ui(&first, window, cx);
+        });
         cx.activate(true);
         let path = app_path();
         cx.spawn(async move |cx| {

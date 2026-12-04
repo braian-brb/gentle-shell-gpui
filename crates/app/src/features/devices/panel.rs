@@ -198,9 +198,7 @@ impl DevicePanel {
         // this only lands the slide once it has run its length.
         cx.notify();
         self._slide = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(slide_length(opening))
-                .await;
+            cx.background_executor().timer(slide_length(opening)).await;
             let _ = this.update(cx, |this, cx| {
                 cx.notify();
                 if this.slide.is_none() {

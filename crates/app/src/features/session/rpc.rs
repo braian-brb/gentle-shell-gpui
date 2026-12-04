@@ -1327,15 +1327,10 @@ impl SessionView {
                 };
                 match data["text"].as_str().filter(|t| !t.trim().is_empty()) {
                     Some(text) => this.copy_text(text.to_string(), cx),
-                    None => {
-                        this.toast(
-                            Notification::warning(language::text(
-                                cx,
-                                "session.rpc.no_answer_to_copy",
-                            )),
-                            cx,
-                        )
-                    }
+                    None => this.toast(
+                        Notification::warning(language::text(cx, "session.rpc.no_answer_to_copy")),
+                        cx,
+                    ),
                 }
             },
         );
@@ -1493,10 +1488,7 @@ impl SessionView {
         done: impl FnOnce(Result<(), String>, &mut App) + 'static,
     ) {
         if self.process().is_none() {
-            done(
-                Err(language::text(cx, "session.rpc.still_starting")),
-                cx,
-            );
+            done(Err(language::text(cx, "session.rpc.still_starting")), cx);
             return;
         }
         let command = json!({"type": "prompt", "message": text});

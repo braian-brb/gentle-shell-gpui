@@ -1709,12 +1709,17 @@ fn embedded_image(embedded: &EmbeddedImages, uri: &SharedUri) -> Option<ImageSou
     // the cap the least recently asked for goes, not all of them (each image
     // on screen would be decoded again).
     if cache.len() >= KEEP_IMAGES && !cache.contains_key(uri) {
-        let oldest = cache.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k.clone());
+        let oldest = cache
+            .iter()
+            .min_by_key(|(_, (_, used))| *used)
+            .map(|(k, _)| k.clone());
         if let Some(oldest) = oldest {
             cache.remove(&oldest);
         }
     }
-    let (image, used) = cache.entry(uri.clone()).or_insert_with(|| (data_image(uri), now));
+    let (image, used) = cache
+        .entry(uri.clone())
+        .or_insert_with(|| (data_image(uri), now));
     *used = now;
     image.clone().map(ImageSource::Image)
 }

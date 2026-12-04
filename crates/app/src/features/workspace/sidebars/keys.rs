@@ -360,7 +360,9 @@ mod tests {
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
                 layout: crate::shared::pane::PaneTree::Leaf(SavedPane {
-                keep: None, zterm: None, zterm_key: None, // zanagsu
+                    keep: None,
+                    zterm: None,
+                    zterm_key: None, // zanagsu
 
                     kind: PaneKind::Terminal,
                     cwd: std::env::temp_dir(),

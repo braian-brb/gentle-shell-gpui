@@ -879,7 +879,10 @@ fn the_jobs_card_closes_when_its_tab_leaves(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.close_jobs_card(cx));
     cx.run_until_parked();
     assert!(!view.read_with(cx, |view, _| view.live.jobs_open));
-    assert!(!drawn(cx, "jobs-card-row-job-mid"), "the card stayed open as its tab left");
+    assert!(
+        !drawn(cx, "jobs-card-row-job-mid"),
+        "the card stayed open as its tab left"
+    );
 }
 
 /// ↑/↓ move through the Jobs card and Enter opens the highlighted job.
@@ -6411,7 +6414,10 @@ fn the_bridge_output_fills_the_chat_the_helpers_and_the_jobs(cx: &mut TestAppCon
 fn a_long_draft_stays_inside_the_window(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
     let drafts = [
-        (1..=30).map(|n| format!("línea {n}")).collect::<Vec<_>>().join("\n"),
+        (1..=30)
+            .map(|n| format!("línea {n}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
         "palabra ".repeat(600),
     ];
     let mut tall_field = px(0.);
@@ -6422,7 +6428,10 @@ fn a_long_draft_stays_inside_the_window(cx: &mut TestAppContext) {
             type_text(&view, cx, draft);
             cx.run_until_parked();
             let field = cx.debug_bounds("composer-text").expect("composer drawn");
-            assert!(field.bottom() <= window_h, "{window_h:?}: field leaves the window: {field:?}");
+            assert!(
+                field.bottom() <= window_h,
+                "{window_h:?}: field leaves the window: {field:?}"
+            );
             assert!(
                 field.size.height <= window_h * 0.4,
                 "{window_h:?}: field takes over the pane: {field:?}"
@@ -6433,7 +6442,10 @@ fn a_long_draft_stays_inside_the_window(cx: &mut TestAppContext) {
         }
     }
     // A tall pane still gets the full cap: ten rows of 14 px text.
-    assert!(tall_field > px(180.), "the cap shrank on a tall pane: {tall_field:?}");
+    assert!(
+        tall_field > px(180.),
+        "the cap shrank on a tall pane: {tall_field:?}"
+    );
 }
 
 /// perf3 68, microbench (ignored): one render's Markdown work on a 64 KB
@@ -6462,7 +6474,10 @@ fn bench_markdown_segments() {
     let MarkdownPlan::Segmented(segments) = segment_source(&text) else {
         panic!("segmented")
     };
-    let code: Vec<_> = segments.iter().filter(|s| s.kind == SegmentKind::Code).collect();
+    let code: Vec<_> = segments
+        .iter()
+        .filter(|s| s.kind == SegmentKind::Code)
+        .collect();
     assert_eq!(code.len(), 10);
     let renders = 200;
     // Before: the plan's key was the whole source (compare + kept copy), and
@@ -6482,7 +6497,12 @@ fn bench_markdown_segments() {
     let key = SourceKey::of(&text);
     let cards: Vec<_> = code
         .iter()
-        .map(|s| (SourceKey::of(&text[s.range.clone()]), Rc::new(CodeCard::parse(&text[s.range.clone()]))))
+        .map(|s| {
+            (
+                SourceKey::of(&text[s.range.clone()]),
+                Rc::new(CodeCard::parse(&text[s.range.clone()])),
+            )
+        })
         .collect();
     let start = std::time::Instant::now();
     for _ in 0..renders {
@@ -6494,7 +6514,10 @@ fn bench_markdown_segments() {
         }
     }
     let after = start.elapsed() / renders;
-    println!("perf3 68: per render, 64 KB / 10 code blocks: before {before:?}, after {after:?}; kept source {} B -> 0", kept.len());
+    println!(
+        "perf3 68: per render, 64 KB / 10 code blocks: before {before:?}, after {after:?}; kept source {} B -> 0",
+        kept.len()
+    );
 }
 
 #[gpui::test]

@@ -720,8 +720,10 @@ impl Transcript {
                         let result = results.get(&id);
                         let failed = result.is_some_and(|r| r["isError"] == true);
                         // zanagsu: Claude Code's tools as the cards know them.
-                        let (name, args) =
-                            crate::tools::claude_call(&str_field(block, "name"), &block["arguments"]);
+                        let (name, args) = crate::tools::claude_call(
+                            &str_field(block, "name"),
+                            &block["arguments"],
+                        );
                         self.items.push(Item::Tool {
                             name,
                             args,
@@ -1315,17 +1317,34 @@ mod tests {
     #[test]
     fn a_message_end_for_another_id_is_not_the_streaming_messages_end() {
         let mut t = Transcript::default();
-        t.apply(&json!({"type":"message_start","message":{"role":"assistant","id":"m2","content":[]}}));
+        t.apply(
+            &json!({"type":"message_start","message":{"role":"assistant","id":"m2","content":[]}}),
+        );
         t.apply(&json!({"type":"message_end","message":{"role":"assistant","id":"m1","content":[{"type":"text","text":"old"}]}}));
-        let Item::Assistant { blocks, streaming, .. } = &t.items[0] else { panic!() };
-        assert!(*streaming && blocks.is_empty(), "another message's end applied");
+        let Item::Assistant {
+            blocks, streaming, ..
+        } = &t.items[0]
+        else {
+            panic!()
+        };
+        assert!(
+            *streaming && blocks.is_empty(),
+            "another message's end applied"
+        );
         t.apply(&json!({"type":"message_end","message":{"role":"assistant","id":"m2","content":[{"type":"text","text":"new"}]}}));
-        let Item::Assistant { blocks, streaming, .. } = &t.items[0] else { panic!() };
+        let Item::Assistant {
+            blocks, streaming, ..
+        } = &t.items[0]
+        else {
+            panic!()
+        };
         assert!(!*streaming && blocks.len() == 1);
         // No id on either side: the streaming message, as before.
         t.apply(&json!({"type":"message_start","message":{"role":"assistant","content":[]}}));
         t.apply(&json!({"type":"message_end","message":{"role":"assistant","id":"m3","content":[{"type":"text","text":"x"}]}}));
-        let Item::Assistant { streaming, .. } = &t.items[1] else { panic!() };
+        let Item::Assistant { streaming, .. } = &t.items[1] else {
+            panic!()
+        };
         assert!(!*streaming);
     }
 
@@ -1354,7 +1373,9 @@ mod tests {
         ]);
         let status = |t: &Transcript, id: &str| {
             t.items.iter().find_map(|item| match item {
-                Item::Tool { call_id, status, .. } if call_id == id => Some(*status),
+                Item::Tool {
+                    call_id, status, ..
+                } if call_id == id => Some(*status),
                 _ => None,
             })
         };
@@ -1603,7 +1624,10 @@ mod tests {
         assert_eq!(t.user_at.get(&2), Some(&10_000));
         assert_eq!(
             t.turn_ends.get(&1),
-            Some(&TurnEnd { at_ms: 7_000, took_ms: Some(6_000) })
+            Some(&TurnEnd {
+                at_ms: 7_000,
+                took_ms: Some(6_000)
+            })
         );
         // The last turn never said it ended: no footer yet.
         assert_eq!(t.turn_ends.len(), 1);
@@ -1621,7 +1645,9 @@ mod tests {
         t.apply(&json!({"type": "message_start", "message": {"role": "assistant", "content": [], "replacesKept": true}}));
         t.apply(&json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "NUM-1 NUM-2"}]}}));
         assert_eq!(t.items.len(), 2);
-        assert!(matches!(&t.items[0], Item::Assistant { blocks, streaming: false, .. } if blocks == &vec![Block::Text("NUM-1 NUM-2".into())]));
+        assert!(
+            matches!(&t.items[0], Item::Assistant { blocks, streaming: false, .. } if blocks == &vec![Block::Text("NUM-1 NUM-2".into())])
+        );
         // Its duration, late, goes to the turn's footer.
         t.apply(&json!({"type": "turn_duration", "durationMs": 4321}));
         assert_eq!(t.turn_ends.get(&0).map(|end| end.took_ms), Some(Some(4321)));
@@ -1643,6 +1669,9 @@ mod tests {
         assert!(t.user_at.contains_key(&0));
         assert!(t.turn_ends.is_empty());
         t.apply(&json!({"type": "agent_settled", "durationMs": 6_000}));
-        assert_eq!(t.turn_ends.get(&1).map(|end| end.took_ms), Some(Some(6_000)));
+        assert_eq!(
+            t.turn_ends.get(&1).map(|end| end.took_ms),
+            Some(Some(6_000))
+        );
     }
 }

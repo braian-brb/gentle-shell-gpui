@@ -370,7 +370,10 @@ mod tests {
         let questions = parse(&fixture());
         assert_eq!(questions.len(), 2);
         assert_eq!(questions[0].header, "Database");
-        assert_eq!(questions[0].question, "Which database should the service use?");
+        assert_eq!(
+            questions[0].question,
+            "Which database should the service use?"
+        );
         assert!(!questions[0].multi_select);
         assert_eq!(questions[0].options.len(), 3);
         assert_eq!(questions[0].options[1].label, "SQLite");
@@ -386,7 +389,10 @@ mod tests {
         let mut asking = Asking::new(questions.clone(), "toolu_1".into(), "gsg-ask-1");
         let first = asking.start();
         assert_eq!(first["method"], "select");
-        assert_eq!(first["title"], "(1/2) Database: Which database should the service use?");
+        assert_eq!(
+            first["title"],
+            "(1/2) Database: Which database should the service use?"
+        );
         assert_eq!(
             first["options"],
             json!([
@@ -397,7 +403,10 @@ mod tests {
             ])
         );
         let second = dialog(pick(&mut asking, &first, "SQLite"));
-        assert_eq!(second["title"], "(2/2) Features: Which features should ship first?");
+        assert_eq!(
+            second["title"],
+            "(2/2) Features: Which features should ship first?"
+        );
         assert_eq!(second["options"][0], "[ ] Auth — Login and sessions");
         assert_eq!(second["options"].as_array().unwrap().last().unwrap(), DONE);
         // Toggle Auth and Search, then Auth off again, then Export on.
@@ -410,16 +419,36 @@ mod tests {
         let typing = dialog(pick(&mut asking, &second, "[ ] Other"));
         assert_eq!(typing["method"], "input");
         let second = dialog(asking.answer(&json!({"id": asking.id(), "value": "Webhooks"})));
-        assert!(second["options"].as_array().unwrap().contains(&json!("[x] Other: Webhooks")));
+        assert!(
+            second["options"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("[x] Other: Webhooks"))
+        );
         let Step::Done(answers) = pick(&mut asking, &second, DONE) else {
             panic!("expected the end");
         };
-        assert_eq!(answers[0], Answer { picked: vec![1], other: None });
-        assert_eq!(answers[1], Answer { picked: vec![1, 2], other: Some("Webhooks".into()) });
+        assert_eq!(
+            answers[0],
+            Answer {
+                picked: vec![1],
+                other: None
+            }
+        );
+        assert_eq!(
+            answers[1],
+            Answer {
+                picked: vec![1, 2],
+                other: Some("Webhooks".into())
+            }
+        );
 
         let map = answers_map(&questions, &answers);
         assert_eq!(map["Which database should the service use?"], "SQLite");
-        assert_eq!(map["Which features should ship first?"], "Search, Export, Webhooks");
+        assert_eq!(
+            map["Which features should ship first?"],
+            "Search, Export, Webhooks"
+        );
 
         let keys = keys(&questions, &answers);
         let press = |key: &str| Key::Press(key.to_string());
@@ -451,17 +480,30 @@ mod tests {
         let questions = parse(&fixture())[..1].to_vec();
         let mut asking = Asking::new(questions.clone(), "t".into(), "q");
         let first = asking.start();
-        assert_eq!(first["title"], "Database: Which database should the service use?");
+        assert_eq!(
+            first["title"],
+            "Database: Which database should the service use?"
+        );
         let typing = dialog(pick(&mut asking, &first, OTHER));
         assert_eq!(typing["method"], "input");
-        let Step::Done(answers) = asking.answer(&json!({"id": asking.id(), "value": "DuckDB"})) else {
+        let Step::Done(answers) = asking.answer(&json!({"id": asking.id(), "value": "DuckDB"}))
+        else {
             panic!("expected the end");
         };
-        assert_eq!(answers_map(&questions, &answers)["Which database should the service use?"], "DuckDB");
+        assert_eq!(
+            answers_map(&questions, &answers)["Which database should the service use?"],
+            "DuckDB"
+        );
         let press = |key: &str| Key::Press(key.to_string());
         assert_eq!(
             keys(&questions, &answers),
-            vec![press("down"), press("down"), press("down"), Key::Type("DuckDB".into()), press("enter")]
+            vec![
+                press("down"),
+                press("down"),
+                press("down"),
+                Key::Type("DuckDB".into()),
+                press("enter")
+            ]
         );
     }
 

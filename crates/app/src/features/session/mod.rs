@@ -23,8 +23,8 @@ mod attachments;
 pub(crate) mod builtins;
 mod events;
 mod fork;
-pub mod input_style;
 pub mod helper_open; // zanagsu: a helper click opens a tab or the Agents window
+pub mod input_style;
 mod lifecycle;
 
 // A UI test can keep a real session view without launching an RPC process.
@@ -205,12 +205,15 @@ pub struct SessionView {
     /// Length and hash of the source and segmentation plan for rendered
     /// blocks, discarded on transcript changes (perf3 68: a hash, not a copy
     /// of the source).
-    segment_plans:
-        std::cell::RefCell<HashMap<(usize, usize), (view::SourceKey, gentle_core::markdown::MarkdownPlan)>>,
+    segment_plans: std::cell::RefCell<
+        HashMap<(usize, usize), (view::SourceKey, gentle_core::markdown::MarkdownPlan)>,
+    >,
     /// Parsed code cards per (item, block, segment start), with the key of
     /// the segment they were parsed from: a render parses only the segments
     /// that changed (perf3 68). Discarded with `segment_plans`.
-    code_cards: std::cell::RefCell<HashMap<(usize, usize, usize), (view::SourceKey, std::rc::Rc<view::CodeCard>)>>,
+    code_cards: std::cell::RefCell<
+        HashMap<(usize, usize, usize), (view::SourceKey, std::rc::Rc<view::CodeCard>)>,
+    >,
     /// Which code spans in the answers name a file under `cwd` (see
     /// `view::paths`); remade with `cwd`.
     paths: std::sync::Arc<view::PathLookup>,
@@ -1298,7 +1301,9 @@ pub(in crate::features::session) fn to_desktop_mode(
         gentle_core::gentle_state::PermissionMode::SuperYolo => {
             pi_rpc::desktop_rpc::PermissionMode::SuperYolo
         }
-        gentle_core::gentle_state::PermissionMode::Plan => pi_rpc::desktop_rpc::PermissionMode::Plan,
+        gentle_core::gentle_state::PermissionMode::Plan => {
+            pi_rpc::desktop_rpc::PermissionMode::Plan
+        }
         gentle_core::gentle_state::PermissionMode::ClaudeAuto => {
             pi_rpc::desktop_rpc::PermissionMode::ClaudeAuto
         }
@@ -1322,7 +1327,9 @@ pub(in crate::features::session) fn from_desktop_mode(
         pi_rpc::desktop_rpc::PermissionMode::SuperYolo => {
             gentle_core::gentle_state::PermissionMode::SuperYolo
         }
-        pi_rpc::desktop_rpc::PermissionMode::Plan => gentle_core::gentle_state::PermissionMode::Plan,
+        pi_rpc::desktop_rpc::PermissionMode::Plan => {
+            gentle_core::gentle_state::PermissionMode::Plan
+        }
         pi_rpc::desktop_rpc::PermissionMode::ClaudeAuto => {
             gentle_core::gentle_state::PermissionMode::ClaudeAuto
         }
@@ -1388,7 +1395,8 @@ fn register_hot_busy(view: WeakEntity<SessionView>) {
 /// nothing else, so its key is in no layout): the new build's tab of the same
 /// pane sends them once its bridge is Ready, if they are fresh. They were
 /// lost: the Drop never sent them.
-type KeptHeld = std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, Vec<(String, Vec<String>)>)>>>;
+type KeptHeld =
+    std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, Vec<(String, Vec<String>)>)>>>;
 const HELD_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn held_key(follow: &ZtermFollow) -> String {
@@ -1436,9 +1444,17 @@ impl Drop for SessionView {
             if !held.is_empty() {
                 let held = held
                     .into_iter()
-                    .map(|(text, images)| (text, images.iter().map(|image| image.data.to_string()).collect()))
+                    .map(|(text, images)| {
+                        (
+                            text,
+                            images.iter().map(|image| image.data.to_string()).collect(),
+                        )
+                    })
                     .collect();
-                let slot: KeptHeld = std::sync::Arc::new(std::sync::Mutex::new(Some((std::time::Instant::now(), held))));
+                let slot: KeptHeld = std::sync::Arc::new(std::sync::Mutex::new(Some((
+                    std::time::Instant::now(),
+                    held,
+                ))));
                 gentle_keep::process::set(&held_key(follow), slot);
             }
         }
@@ -1450,13 +1466,18 @@ impl Drop for SessionView {
         // tab was reopened.
         if gentle_keep::reloading()
             && self.follow.is_none()
-            && let (Some(path), state::BackendStatus::Ready(process), Some(rx)) =
-                (self.session_file(), &self.backend.status, self.kept_rx.take())
+            && let (Some(path), state::BackendStatus::Ready(process), Some(rx)) = (
+                self.session_file(),
+                &self.backend.status,
+                self.kept_rx.take(),
+            )
         {
             let draft = std::mem::take(&mut self.parked_draft);
-            gentle_keep::park_with(keep_key(&path), (process.clone(), rx, draft) as KeptAgent, |(p, _, _): &KeptAgent| {
-                p.shutdown(std::time::Duration::from_secs(3))
-            });
+            gentle_keep::park_with(
+                keep_key(&path),
+                (process.clone(), rx, draft) as KeptAgent,
+                |(p, _, _): &KeptAgent| p.shutdown(std::time::Duration::from_secs(3)),
+            );
         }
     }
 }

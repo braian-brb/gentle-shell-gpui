@@ -123,71 +123,62 @@ impl SessionView {
                     .unwrap_or(0);
                 let keys = ui::PopoverKeys::new("mode-keys", start, window, cx);
                 let cursor = keys.cursor(cx);
-                let rows = modes
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .map(|(i, mode)| {
-                        let (icon, color) = mode_style(Some(mode));
-                        let weak = weak.clone();
-                        let is_current = default == Some(mode);
-                        h_flex()
-                            .id(("mode", i))
-                            .relative()
-                            .w_full()
-                            .gap_3()
-                            .px_2()
-                            .py_2()
-                            .rounded(rems(ui::ISLAND_ROW / 16.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(ui::surface_hover()))
-                            .when(i == cursor, |this| this.bg(ui::surface_hover()))
-                            .child(
-                                div()
-                                    .size(rems(28. / 16.))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_lg()
-                                    .bg(color.opacity(0.12))
-                                    .child(Icon::new(icon).small().text_color(color)),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(rems(13. / 16.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(ui::fg())
-                                            .child(name(mode, cx)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(rems(12. / 16.))
-                                            .text_color(ui::muted())
-                                            .child(if claude {
-                                                language::text(cx, mode.claude_description_key())
-                                            } else {
-                                                language::text(cx, mode.description_key())
-                                            }),
-                                    ),
-                            )
-                            .when(is_current, |this| {
-                                this.child(
-                                    Icon::new(IconName::Check).small().text_color(ui::accent()),
+                let rows = modes.iter().copied().enumerate().map(|(i, mode)| {
+                    let (icon, color) = mode_style(Some(mode));
+                    let weak = weak.clone();
+                    let is_current = default == Some(mode);
+                    h_flex()
+                        .id(("mode", i))
+                        .relative()
+                        .w_full()
+                        .gap_3()
+                        .px_2()
+                        .py_2()
+                        .rounded(rems(ui::ISLAND_ROW / 16.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ui::surface_hover()))
+                        .when(i == cursor, |this| this.bg(ui::surface_hover()))
+                        .child(
+                            div()
+                                .size(rems(28. / 16.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_lg()
+                                .bg(color.opacity(0.12))
+                                .child(Icon::new(icon).small().text_color(color)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(rems(13. / 16.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ui::fg())
+                                        .child(name(mode, cx)),
                                 )
-                            })
-                            .on_click(cx.listener(
-                                move |state: &mut PopoverState, _, window, cx| {
-                                    state.dismiss(window, cx);
-                                    let _ = weak
-                                        .update(cx, |this, cx| this.choose_mode(mode, window, cx));
-                                },
-                            ))
-                    });
+                                .child(
+                                    div()
+                                        .text_size(rems(12. / 16.))
+                                        .text_color(ui::muted())
+                                        .child(if claude {
+                                            language::text(cx, mode.claude_description_key())
+                                        } else {
+                                            language::text(cx, mode.description_key())
+                                        }),
+                                ),
+                        )
+                        .when(is_current, |this| {
+                            this.child(Icon::new(IconName::Check).small().text_color(ui::accent()))
+                        })
+                        .on_click(cx.listener(move |state: &mut PopoverState, _, window, cx| {
+                            state.dismiss(window, cx);
+                            let _ = weak.update(cx, |this, cx| this.choose_mode(mode, window, cx));
+                        }))
+                });
                 let content = v_flex()
                     .w_full()
                     .p(rems(6. / 16.))
@@ -221,15 +212,11 @@ impl SessionView {
                     );
                 let pick = weak.clone();
                 let list = modes.clone();
-                let content = keys.list(
-                    content,
-                    list.len(),
-                    move |i, state, window, cx| {
-                        state.dismiss(window, cx);
-                        let mode = list[i];
-                        let _ = pick.update(cx, |this, cx| this.choose_mode(mode, window, cx));
-                    },
-                );
+                let content = keys.list(content, list.len(), move |i, state, window, cx| {
+                    state.dismiss(window, cx);
+                    let mode = list[i];
+                    let _ = pick.update(cx, |this, cx| this.choose_mode(mode, window, cx));
+                });
                 ui::island(cx)
                     .w_full()
                     .child(ui::popover_in(
