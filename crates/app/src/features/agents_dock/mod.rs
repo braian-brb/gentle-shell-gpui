@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// The panel's close button was pressed.
 pub struct Close;
@@ -50,6 +50,9 @@ impl AgentsDock {
 impl Render for AgentsDock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::shared::diagnostics::render("AgentsDock");
+        let title = language::text(cx, "agents_dock.title");
+        let hide = language::text(cx, "agents_dock.hide");
+        let empty = language::text(cx, "agents_dock.empty");
         let session = self.session.as_ref().and_then(WeakEntity::upgrade);
         let tally = session
             .as_ref()
@@ -67,7 +70,7 @@ impl Render for AgentsDock {
                         .text_sm()
                         .text_center()
                         .text_color(ui::muted())
-                        .child("Open an agent tab to see its helpers."),
+                        .child(empty),
                 )
                 .into_any_element(),
         };
@@ -84,7 +87,7 @@ impl Render for AgentsDock {
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ui::fg())
-                            .child("Agents"),
+                            .child(title),
                     )
                     .child(
                         div()
@@ -110,7 +113,7 @@ impl Render for AgentsDock {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Hide panel")
+                            .tooltip(hide)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
                     ),
             )

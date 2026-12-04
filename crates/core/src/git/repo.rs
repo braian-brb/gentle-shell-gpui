@@ -1,6 +1,10 @@
 //! Where a folder sits inside its git repository: the path to show when the
-//! folder is nested in a larger one. Paths are compared as text so the same
-//! rules (and tests) hold on every operating system.
+//! folder is nested in a larger one, and which of the repository's worktrees
+//! holds it. Paths are compared as text so the same rules (and tests) hold on
+//! every operating system.
+
+use super::refs::Worktree;
+use crate::paths::{normalize, same, strip_dir};
 
 /// The repository's top level, shortened with `~` under `home`, when `root`
 /// is a folder strictly inside it; `None` when `root` is the top level itself
@@ -21,55 +25,57 @@ pub fn nested_repository(
     let root = normalize(root);
     let top = normalize(toplevel);
     strip_dir(&root, &top, ignore_case)?;
+    Some(shorten(top, home, ignore_case))
+}
+
+/// `path` for display: shortened with `~` under `home`, with forward
+/// slashes and no `\\?\` prefix.
+pub fn shortened(path: &str, home: Option<&str>, ignore_case: bool) -> String {
+    shorten(normalize(path), home, ignore_case)
+}
+
+fn shorten(path: String, home: Option<&str>, ignore_case: bool) -> String {
     if let Some(home) = home.map(normalize) {
-        if same(&top, &home, ignore_case) {
-            return Some("~".to_string());
+        if same(&path, &home, ignore_case) {
+            return "~".to_string();
         }
-        if let Some(rest) = strip_dir(&top, &home, ignore_case) {
-            return Some(format!("~/{rest}"));
+        if let Some(rest) = strip_dir(&path, &home, ignore_case) {
+            return format!("~/{rest}");
         }
     }
     // `/` and a drive root lose their slash when trimmed; give it back.
-    let root_only = top.is_empty() || (top.len() == 2 && top.ends_with(':'));
-    Some(if root_only { format!("{top}/") } else { top })
+    let root_only = path.is_empty() || (path.len() == 2 && path.ends_with(':'));
+    if root_only { format!("{path}/") } else { path }
 }
 
-/// Forward slashes, no `\\?\` prefix, no trailing slash (`/` becomes empty).
-fn normalize(path: &str) -> String {
-    // A backslash separates folders only in a Windows path (a drive letter or
-    // `\\`); on Unix it is part of a name.
-    let windows = path.starts_with("\\\\")
-        || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic());
-    let path = if windows {
-        path.replace('\\', "/")
-    } else {
-        path.to_string()
-    };
-    let path = match path.strip_prefix("//?/UNC/") {
-        Some(share) => format!("//{share}"),
-        None => path.strip_prefix("//?/").unwrap_or(&path).to_string(),
-    };
-    path.trim_end_matches('/').to_string()
-}
-
-fn same(a: &str, b: &str, ignore_case: bool) -> bool {
-    if ignore_case {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
-    }
-}
-
-/// What follows `dir/` in `path`, when `path` is strictly inside `dir`.
-fn strip_dir<'a>(path: &'a str, dir: &str, ignore_case: bool) -> Option<&'a str> {
-    let head = path.get(..dir.len())?;
-    let rest = path[dir.len()..].strip_prefix('/')?;
-    (same(head, dir, ignore_case) && !rest.is_empty()).then_some(rest)
+/// The worktree, among those git lists for a repository
+/// ([`super::refs::parse_worktrees`]), that holds `folder`: the deepest one
+/// that is `folder` or one of its parents, since a linked worktree can sit
+/// inside the main one's folder. A bare repository's entry holds no work
+/// tree. `None` when `folder` is in none of them.
+pub fn containing_worktree<'a>(
+    worktrees: &'a [Worktree],
+    folder: &str,
+    ignore_case: bool,
+) -> Option<&'a Worktree> {
+    let folder = normalize(folder);
+    worktrees
+        .iter()
+        .filter(|tree| !tree.bare)
+        .filter_map(|tree| {
+            let dir = normalize(&tree.path.to_string_lossy());
+            (same(&folder, &dir, ignore_case) || strip_dir(&folder, &dir, ignore_case).is_some())
+                .then_some((dir.len(), tree))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, tree)| tree)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::nested_repository;
+    use std::path::PathBuf;
+
+    use super::{Worktree, containing_worktree, nested_repository, shortened};
 
     fn nested(root: &str, top: &str) -> Option<String> {
         nested_repository(root, top, Some("/home/me"), false)
@@ -200,5 +206,93 @@ mod tests {
             None
         );
         assert_eq!(nested("/x/é", "/x/a"), None);
+    }
+
+    fn trees(paths: &[&str]) -> Vec<Worktree> {
+        paths
+            .iter()
+            .map(|path| Worktree {
+                path: PathBuf::from(path),
+                ..Worktree::default()
+            })
+            .collect()
+    }
+
+    fn holding<'a>(trees: &'a [Worktree], folder: &str, ignore_case: bool) -> Option<&'a str> {
+        containing_worktree(trees, folder, ignore_case).and_then(|tree| tree.path.to_str())
+    }
+
+    #[test]
+    fn a_folder_belongs_to_the_worktree_it_sits_in() {
+        let all = trees(&[
+            "/code/shop",
+            "/code/shop.worktrees/login",
+            "/code/shop.worktrees/login-2",
+        ]);
+        assert_eq!(holding(&all, "/code/shop", false), Some("/code/shop"));
+        assert_eq!(
+            holding(&all, "/code/shop/src/ui", false),
+            Some("/code/shop")
+        );
+        assert_eq!(
+            holding(&all, "/code/shop.worktrees/login/", false),
+            Some("/code/shop.worktrees/login")
+        );
+        assert_eq!(
+            holding(&all, "/code/shop.worktrees/login-2/src", false),
+            Some("/code/shop.worktrees/login-2")
+        );
+        // Sharing a name's start is not being inside.
+        assert_eq!(holding(&all, "/code/shop-old", false), None);
+        assert_eq!(holding(&all, "/code", false), None);
+    }
+
+    #[test]
+    fn a_worktree_inside_the_main_one_wins_over_it() {
+        let all = trees(&["/code/shop", "/code/shop/worktrees/hotfix"]);
+        assert_eq!(
+            holding(&all, "/code/shop/worktrees/hotfix/src", false),
+            Some("/code/shop/worktrees/hotfix")
+        );
+        assert_eq!(
+            holding(&all, "/code/shop/worktrees", false),
+            Some("/code/shop")
+        );
+    }
+
+    #[test]
+    fn a_bare_repository_holds_no_work_tree() {
+        let mut all = trees(&["/srv/repo.git", "/srv/wt"]);
+        all[0].bare = true;
+        assert_eq!(holding(&all, "/srv/repo.git/hooks", false), None);
+        assert_eq!(holding(&all, "/srv/wt", false), Some("/srv/wt"));
+    }
+
+    #[test]
+    fn windows_worktrees_match_any_separator_prefix_and_case() {
+        // git lists `C:/…`; a tab's folder comes with backslashes, a
+        // verbatim prefix or another letter case.
+        let all = trees(&["C:/src/app", "C:/src/worktrees/pbe-22048-1.65.2"]);
+        let tab = r"\\?\c:\SRC\worktrees\pbe-22048-1.65.2\crates";
+        assert_eq!(
+            holding(&all, tab, true),
+            Some("C:/src/worktrees/pbe-22048-1.65.2")
+        );
+        assert_eq!(holding(&all, tab, false), None);
+        assert_eq!(holding(&all, r"C:\src\app", true), Some("C:/src/app"));
+    }
+
+    #[test]
+    fn a_shown_path_is_shortened_under_home() {
+        let home = Some("/home/me");
+        assert_eq!(
+            shortened("/home/me/code/shop.worktrees/login/", home, false),
+            "~/code/shop.worktrees/login"
+        );
+        assert_eq!(shortened("/srv/wt", home, false), "/srv/wt");
+        assert_eq!(
+            shortened(r"\\?\C:\Users\Me\wt", Some(r"C:\Users\me"), true),
+            "~/wt"
+        );
     }
 }

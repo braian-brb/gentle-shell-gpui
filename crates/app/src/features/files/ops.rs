@@ -5,11 +5,40 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use gpui_kit::App;
+
+use crate::shared::language;
+
 /// What a paste does with the clipboard entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipMode {
     Copy,
     Cut,
+}
+
+/// The text these messages are made of: they carry a name or a path, and the
+/// jobs run off the UI thread, where there is no `&App` to read the interface
+/// language from. The tree builds these words before handing the job over.
+pub struct Words {
+    name_required: String,
+    not_valid_name: String,
+    cant_paste: String,
+    into_itself: String,
+    already_exists_in: String,
+    already_exists: String,
+}
+
+impl Words {
+    pub fn read(cx: &App) -> Self {
+        Self {
+            name_required: language::text(cx, "files.ops.name_required"),
+            not_valid_name: language::text(cx, "files.ops.not_valid_name"),
+            cant_paste: language::text(cx, "files.ops.cant_paste"),
+            into_itself: language::text(cx, "files.ops.into_itself"),
+            already_exists_in: language::text(cx, "files.ops.already_exists_in"),
+            already_exists: language::text(cx, "files.ops.already_exists"),
+        }
+    }
 }
 
 /// `path` relative to `root` with `/` separators: `.` for the root itself,
@@ -67,20 +96,25 @@ pub fn paste_destination(
     source_is_dir: bool,
     dir: &Path,
     mode: ClipMode,
+    words: &Words,
     exists: impl Fn(&Path) -> bool,
 ) -> Result<Option<PathBuf>, String> {
     let name = source
         .file_name()
-        .ok_or_else(|| format!("Can't paste {}", source.display()))?;
+        .ok_or_else(|| format!("{} {}", words.cant_paste, source.display()))?;
     let shown = name.to_string_lossy();
     let dest = dir.join(name);
     if source_is_dir && dir.starts_with(source) {
-        return Err(format!("Can't paste “{shown}” into itself"));
+        return Err(format!(
+            "{} “{shown}” {}",
+            words.cant_paste, words.into_itself
+        ));
     }
     match mode {
         ClipMode::Cut if dest == source => Ok(None),
         ClipMode::Cut if exists(&dest) => Err(format!(
-            "“{shown}” already exists in {}",
+            "“{shown}” {} {}",
+            words.already_exists_in,
             dir.file_name()
                 .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into())
         )),
@@ -92,27 +126,27 @@ pub fn paste_destination(
 
 /// `name` as a new single entry beside others: not empty, not `.`/`..`, no
 /// separators.
-pub fn check_name(name: &str) -> Result<&str, String> {
+pub fn check_name<'a>(name: &'a str, words: &Words) -> Result<&'a str, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("A name is required".into());
+        return Err(words.name_required.clone());
     }
     if name == "." || name == ".." || name.contains('/') || name.contains(std::path::MAIN_SEPARATOR)
     {
-        return Err(format!("“{name}” is not a valid name"));
+        return Err(format!("“{name}” {}", words.not_valid_name));
     }
     Ok(name)
 }
 
 /// A new entry typed into `dir`: `a/b/c.rs` creates the folders on the way.
-pub fn new_entry_path(dir: &Path, typed: &str) -> Result<PathBuf, String> {
+pub fn new_entry_path(dir: &Path, typed: &str, words: &Words) -> Result<PathBuf, String> {
     let typed = typed.trim().trim_end_matches('/');
     if typed.is_empty() {
-        return Err("A name is required".into());
+        return Err(words.name_required.clone());
     }
     let rel = Path::new(typed);
     if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
-        return Err(format!("“{typed}” is not a valid name"));
+        return Err(format!("“{typed}” {}", words.not_valid_name));
     }
     Ok(dir.join(rel))
 }
@@ -135,11 +169,11 @@ pub fn create(path: &Path, is_dir: bool) -> io::Result<()> {
 
 /// Rename in place, refusing to replace another entry. A case-only rename on
 /// a case-insensitive disk is allowed: both names are the same entry.
-pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename(from: &Path, to: &Path, words: &Words) -> io::Result<()> {
     if to != from && fs::symlink_metadata(to).is_ok() && !same_entry(from, to) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "an entry with that name already exists",
+            words.already_exists.clone(),
         ));
     }
     fs::rename(from, to)
@@ -176,20 +210,6 @@ pub fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Into the platform trash (the macOS Trash, the freedesktop trash, the
-/// Recycle Bin).
-pub fn trash(path: &Path) -> Result<(), String> {
-    #[allow(unused_mut)]
-    let mut context = trash::TrashContext::new();
-    // NSFileManager needs no Finder automation permission (and plays no sound).
-    #[cfg(target_os = "macos")]
-    trash::macos::TrashContextExtMacos::set_delete_method(
-        &mut context,
-        trash::macos::DeleteMethod::NsFileManager,
-    );
-    context.delete(path).map_err(|e| e.to_string())
-}
-
 fn remove_all(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.is_dir() {
         fs::remove_dir_all(path)
@@ -220,6 +240,56 @@ mod tests {
     fn taken(paths: &[&str]) -> impl Fn(&Path) -> bool {
         let set: HashSet<PathBuf> = paths.iter().map(PathBuf::from).collect();
         move |p| set.contains(p)
+    }
+
+    /// The words in English, as the catalog gives them.
+    fn words() -> Words {
+        Words {
+            name_required: "A name is required".into(),
+            not_valid_name: "is not a valid name".into(),
+            cant_paste: "Can't paste".into(),
+            into_itself: "into itself".into(),
+            already_exists_in: "already exists in".into(),
+            already_exists: "an entry with that name already exists".into(),
+        }
+    }
+
+    #[test]
+    fn messages_carry_the_name_or_path_they_are_about() {
+        let words = words();
+        assert_eq!(
+            check_name("a/b", &words).unwrap_err(),
+            "“a/b” is not a valid name"
+        );
+        assert_eq!(check_name("  ", &words).unwrap_err(), "A name is required");
+        assert_eq!(
+            new_entry_path(Path::new("/r"), " ", &words).unwrap_err(),
+            "A name is required"
+        );
+        assert_eq!(
+            paste_destination(
+                Path::new("/r/src"),
+                true,
+                Path::new("/r/src/deep"),
+                ClipMode::Copy,
+                &words,
+                taken(&[])
+            )
+            .unwrap_err(),
+            "Can't paste “src” into itself"
+        );
+        assert_eq!(
+            paste_destination(
+                Path::new("/r/a.rs"),
+                false,
+                Path::new("/r/src"),
+                ClipMode::Cut,
+                &words,
+                taken(&["/r/src/a.rs"])
+            )
+            .unwrap_err(),
+            "“a.rs” already exists in src"
+        );
     }
 
     #[test]
@@ -290,6 +360,7 @@ mod tests {
                 false,
                 Path::new("/r/src"),
                 ClipMode::Cut,
+                &words(),
                 &free
             ),
             Ok(Some(PathBuf::from("/r/src/a.rs")))
@@ -302,6 +373,7 @@ mod tests {
                 false,
                 Path::new("/r"),
                 ClipMode::Cut,
+                &words(),
                 &original
             ),
             Ok(None)
@@ -312,6 +384,7 @@ mod tests {
                 false,
                 Path::new("/r"),
                 ClipMode::Copy,
+                &words(),
                 &original
             ),
             Ok(Some(PathBuf::from("/r/a copy.rs")))
@@ -324,6 +397,7 @@ mod tests {
                 false,
                 Path::new("/r/src"),
                 ClipMode::Cut,
+                &words(),
                 clash
             )
             .is_err()
@@ -340,13 +414,21 @@ mod tests {
                     true,
                     Path::new("/r/src/deep"),
                     mode,
+                    &words(),
                     &free
                 )
                 .is_err()
             );
             assert!(
-                paste_destination(Path::new("/r/src"), true, Path::new("/r/src"), mode, &free)
-                    .is_err()
+                paste_destination(
+                    Path::new("/r/src"),
+                    true,
+                    Path::new("/r/src"),
+                    mode,
+                    &words(),
+                    &free
+                )
+                .is_err()
             );
         }
         // `/r/srcs` only shares a prefix.
@@ -356,6 +438,7 @@ mod tests {
                 true,
                 Path::new("/r/srcs"),
                 ClipMode::Cut,
+                &words(),
                 &free
             ),
             Ok(Some(PathBuf::from("/r/srcs/src")))
@@ -364,20 +447,21 @@ mod tests {
 
     #[test]
     fn names_are_single_entries_and_new_paths_stay_inside() {
-        assert_eq!(check_name("  lib.rs "), Ok("lib.rs"));
-        assert!(check_name("").is_err());
-        assert!(check_name("..").is_err());
-        assert!(check_name("a/b").is_err());
+        let words = words();
+        assert_eq!(check_name("  lib.rs ", &words), Ok("lib.rs"));
+        assert!(check_name("", &words).is_err());
+        assert!(check_name("..", &words).is_err());
+        assert!(check_name("a/b", &words).is_err());
         assert_eq!(
-            new_entry_path(Path::new("/r"), "a/b.rs"),
+            new_entry_path(Path::new("/r"), "a/b.rs", &words),
             Ok(PathBuf::from("/r/a/b.rs"))
         );
         assert_eq!(
-            new_entry_path(Path::new("/r"), "dir/"),
+            new_entry_path(Path::new("/r"), "dir/", &words),
             Ok(PathBuf::from("/r/dir"))
         );
-        assert!(new_entry_path(Path::new("/r"), "../x").is_err());
-        assert!(new_entry_path(Path::new("/r"), "/etc/x").is_err());
+        assert!(new_entry_path(Path::new("/r"), "../x", &words).is_err());
+        assert!(new_entry_path(Path::new("/r"), "/etc/x", &words).is_err());
     }
 
     #[test]
@@ -394,8 +478,13 @@ mod tests {
             "a"
         );
 
-        assert!(rename(&dir.join("b.rs"), &dir.join("src")).is_err());
-        rename(&dir.join("b.rs"), &dir.join("c.rs")).unwrap();
+        assert_eq!(
+            rename(&dir.join("b.rs"), &dir.join("src"), &words())
+                .unwrap_err()
+                .to_string(),
+            "an entry with that name already exists"
+        );
+        rename(&dir.join("b.rs"), &dir.join("c.rs"), &words()).unwrap();
         assert!(dir.join("c.rs").is_file());
 
         create(&dir.join("new/deep.rs"), false).unwrap();

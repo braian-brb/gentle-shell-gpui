@@ -106,17 +106,16 @@ fn launch_dir() -> Option<PathBuf> {
 /// where a shortcut may start the app and where a tab would hold the
 /// install open.
 fn launch_folder(launch: Option<PathBuf>, managed_root: Option<&Path>) -> Option<PathBuf> {
-    launch.filter(|p| p.parent().is_some() && !managed_root.is_some_and(|root| within(p, root)))
-}
-
-/// `path` is `root` or inside it, ignoring case (Windows paths).
-fn within(path: &Path, root: &Path) -> bool {
-    let lower = |path: &Path| -> Vec<String> {
-        path.components()
-            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
-            .collect()
-    };
-    lower(path).starts_with(&lower(root))
+    launch.filter(|p| {
+        p.parent().is_some()
+            && !managed_root.is_some_and(|root| {
+                gentle_core::paths::within(
+                    &p.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    cfg!(windows),
+                )
+            })
+    })
 }
 
 #[cfg(test)]

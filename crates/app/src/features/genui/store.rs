@@ -185,6 +185,26 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_and_renamed_long_templates_save_distinct_files() {
+        let dir = temp("long-templates");
+        let long = "Release checklist for Q3 production deployment v1";
+        let first = save_template(&dir, template(long)).unwrap();
+        let second = save_template(&dir, template(long)).unwrap();
+        assert_ne!(first, second);
+        let renamed = save_template(&dir, template("Short")).unwrap();
+        let renamed = rename_template(&dir, &renamed, long).unwrap();
+        assert_ne!(renamed, first);
+        assert_ne!(renamed, second);
+        let loaded = templates(&dir);
+        assert_eq!(loaded.len(), 3);
+        let names: Vec<&str> = loaded.iter().map(|(_, t)| t.name.as_str()).collect();
+        assert!(names.contains(&long));
+        assert!(names.iter().any(|n| n.ends_with(" (2)")));
+        assert!(names.iter().any(|n| n.ends_with(" (3)")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn pins_are_kept_per_session() {
         let dir = temp("pins");
         let a = dir.join("a.jsonl");

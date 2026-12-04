@@ -2,448 +2,525 @@
 //! the backend's slash commands.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::{Action, App};
 
 use gentle_core::commands::{self, SlashCommand};
 
-use crate::shared::ui;
+use crate::features::{session, workspace as ws};
+use crate::shared::{language, ui};
 
 use super::{BrowserCard, CardCommand, PaletteAction, Row, TabLayout};
 
-/// The app's own commands. `shortcuts` holds the keys bound right now to the
-/// commands that show them live (`detail` ends with them).
-pub(super) fn screen_rows(
-    tab_layout: TabLayout,
-    shortcuts: &[(PaletteAction, String)],
-) -> Vec<Row> {
-    let live = |detail: &str, action: &PaletteAction| match shortcuts
-        .iter()
-        .find(|(bound, _)| bound == action)
-    {
-        Some((_, keys)) => format!("{detail} ({keys})"),
-        None => detail.to_string(),
+/// The app's own rows; a row whose command has a shortcut names the keys
+/// bound to it right now (see `ui::action_keys`).
+pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
+    let t = |key: &'static str| language::text(cx, key);
+    let keyed = |detail: String, action: &dyn Action, context: Option<&str>| -> String {
+        ui::with_action_keys(&detail, action, context, cx).into()
     };
-    let row = |icon, title: &str, detail: &str, action| Row {
+    let row = |icon, title: String, detail: String, action| Row {
         icon,
-        title: title.into(),
+        title,
         meta: String::new(),
-        detail: detail.into(),
-        group: "Gentle Shell",
+        detail,
+        // The app's own name, the same in every language.
+        group: "Gentle Shell".into(),
         action,
+        pending: false,
         workspace: None,
         current: false,
     };
     let mut rows = vec![
         row(
             IconName::Users,
-            "Agents",
-            &format!(
-                "Helpers working for this session ({})",
-                ui::shortcut_shift("A")
+            t("palette.commands.agents"),
+            keyed(
+                t("palette.commands.agents_why"),
+                &session::ToggleAgents,
+                Some(session::CONTEXT),
             ),
             PaletteAction::Agents,
         ),
         row(
             IconName::Route,
-            "Profiles",
-            "Model and effort per agent; profiles as tabs",
+            t("palette.commands.profiles"),
+            t("palette.commands.profiles_why"),
             PaletteAction::Profiles,
         ),
         row(
             IconName::RotateCcwClock,
-            "Sessions",
-            "Resume a previous conversation",
+            t("palette.commands.sessions"),
+            keyed(t("palette.commands.sessions_why"), &ws::OpenSessions, None),
             PaletteAction::Sessions,
         ),
         row(
             IconName::Brain,
-            "Memory",
-            "Browse and search Engram, the persistent memory",
+            t("palette.commands.memory"),
+            t("palette.commands.memory_why"),
             PaletteAction::Memory,
         ),
         row(
             IconName::BookOpen,
-            "Architecture docs",
-            "ADRs, C4, data, states and flows, written and kept current by the agent",
+            t("palette.commands.docs"),
+            t("palette.commands.docs_why"),
             PaletteAction::Docs,
         ),
         row(
             IconName::GitGraph,
-            "Git",
-            "Commits as a graph, branches, tags, pull, push, cherry-pick, revert and reset",
+            t("palette.commands.git"),
+            t("palette.commands.git_why"),
             PaletteAction::History,
         ),
         row(
             IconName::Smartphone,
-            "Devices",
-            "Launch an Android emulator or iOS simulator and watch it",
+            t("palette.commands.devices"),
+            t("palette.commands.devices_why"),
             PaletteAction::Devices,
         ),
         row(
             IconName::Gauge,
-            "Usage & stats",
-            "Subscription windows and local token/cost stats",
+            t("palette.commands.usage"),
+            t("palette.commands.usage_why"),
             PaletteAction::Usage,
         ),
         row(
             IconName::KeyRound,
-            "Providers",
-            "Sign in with a subscription or an API key",
+            t("palette.commands.providers"),
+            t("palette.commands.providers_why"),
             PaletteAction::Providers,
         ),
         row(
             IconName::Settings,
-            "Settings",
-            "Gentle Shell configuration",
+            t("palette.commands.settings"),
+            keyed(t("palette.commands.settings_why"), &ws::OpenSettings, None),
             PaletteAction::Settings,
         ),
         row(
             IconName::Settings,
-            "Open keymap file",
-            "Your shortcuts and the leader key (keymap.json)",
+            t("palette.commands.open_keymap"),
+            t("palette.commands.open_keymap_why"),
             PaletteAction::OpenKeymap,
         ),
         row(
             IconName::RotateCcwClock,
-            "Reload keymap",
-            "Apply keymap.json now, without restarting",
+            t("palette.commands.reload_keymap"),
+            t("palette.commands.reload_keymap_why"),
             PaletteAction::ReloadKeymap,
         ),
         row(
             IconName::CircleCheck,
-            "Setup & requirements",
-            "Check Node, Gentle Shell, providers and extras; install what's missing",
+            t("palette.commands.setup"),
+            t("palette.commands.setup_why"),
             PaletteAction::Setup,
         ),
         row(
             IconName::Sparkles,
-            "Welcome screen",
-            "The first-run screen: the intro, then the install sequence",
+            t("palette.commands.welcome"),
+            t("palette.commands.welcome_why"),
             PaletteAction::Welcome,
         ),
         row(
             IconName::Folder,
-            "Browse folders",
-            &format!(
-                "Open Gentle Shell in any folder, oil-style ({})",
-                ui::shortcut("O")
-            ),
+            t("palette.commands.browse"),
+            keyed(t("palette.commands.browse_why"), &ws::OpenExplorer, None),
             PaletteAction::OpenExplorer,
         ),
         row(
             IconName::Terminal,
-            "Install `gsd` command",
-            "Type gsd in any terminal folder to open it here as a workspace",
+            t("palette.commands.install_gsd"),
+            t("palette.commands.install_gsd_why"),
             PaletteAction::InstallGsd,
+        ),
+        #[cfg(target_os = "linux")]
+        row(
+            IconName::Terminal,
+            t("palette.commands.desktop_entry_install"),
+            t("palette.commands.desktop_entry_install_why"),
+            PaletteAction::DesktopEntry { install: true },
+        ),
+        #[cfg(target_os = "linux")]
+        row(
+            IconName::Terminal,
+            t("palette.commands.desktop_entry_remove"),
+            t("palette.commands.desktop_entry_remove_why"),
+            PaletteAction::DesktopEntry { install: false },
         ),
         row(
             IconName::Plus,
-            "New session",
-            &format!(
-                "A fresh conversation in a new agent tab ({})",
-                ui::shortcut("N")
+            t("palette.commands.new_session"),
+            keyed(
+                t("palette.commands.new_session_why"),
+                &ws::NewTab,
+                Some(session::CONTEXT),
             ),
             PaletteAction::NewTab,
         ),
         row(
             IconName::Bot,
-            "New agent tab",
-            &format!("Another agent in the same folder ({})", ui::shortcut("T")),
+            t("palette.commands.new_agent_tab"),
+            keyed(t("palette.commands.new_agent_tab_why"), &ws::NewTab, None),
             PaletteAction::NewTab,
         ),
         row(
             IconName::SquareTerminal,
-            "New terminal tab",
-            "A shell in the same folder",
+            t("palette.commands.new_terminal_tab"),
+            keyed(
+                t("palette.commands.new_terminal_tab_why"),
+                &ws::NewTerminalTab,
+                None,
+            ),
             PaletteAction::NewTerminalTab,
         ),
         row(
             IconName::PenTool,
-            "New canvas tab",
-            &format!(
-                "A whiteboard for ink, shapes, notes and images ({})",
-                ui::platform_shortcut("⌘⇧E", "Ctrl+Alt+Shift+E")
+            t("palette.commands.new_canvas_tab"),
+            keyed(
+                t("palette.commands.new_canvas_tab_why"),
+                &ws::NewCanvasTab,
+                None,
             ),
             PaletteAction::NewCanvasTab,
         ),
         row(
             IconName::Building2,
-            "Gentle Tower",
-            "Every session as a floor of its project's building: tasks, talk, artifacts, cost",
+            t("palette.commands.tower"),
+            t("palette.commands.tower_why"),
             PaletteAction::Screen(gentle_core::commands::Screen::Tower),
         ),
         row(
             IconName::LayoutDashboard,
-            "New pane (tiled)",
-            &format!(
-                "Same kind of pane, tiled beside the focused one ({})",
-                ui::platform_shortcut("⌘D", "Ctrl+Shift+D")
-            ),
+            t("palette.commands.tile"),
+            keyed(t("palette.commands.tile_why"), &ws::TilePane, None),
             PaletteAction::TilePane,
         ),
         row(
             IconName::Columns2,
-            "Split right",
-            "Same kind of pane to the right of this one",
+            t("palette.commands.split_right"),
+            keyed(t("palette.commands.split_right_why"), &ws::SplitRight, None),
             PaletteAction::SplitRight,
         ),
         row(
             IconName::Columns2,
-            "Split left",
-            "Same kind of pane to the left of this one",
+            t("palette.commands.split_left"),
+            keyed(t("palette.commands.split_left_why"), &ws::SplitLeft, None),
             PaletteAction::SplitLeft,
         ),
         row(
             IconName::Rows2,
-            "Split down",
-            &format!(
-                "Same kind of pane below this one ({})",
-                ui::platform_shortcut("⌘⇧D", "Ctrl+Shift+E")
-            ),
+            t("palette.commands.split_down"),
+            keyed(t("palette.commands.split_down_why"), &ws::SplitDown, None),
             PaletteAction::SplitDown,
         ),
         row(
             IconName::Rows2,
-            "Split up",
-            "Same kind of pane above this one",
+            t("palette.commands.split_up"),
+            keyed(t("palette.commands.split_up_why"), &ws::SplitUp, None),
             PaletteAction::SplitUp,
         ),
         row(
             IconName::ArrowLeft,
-            "Focus pane left",
-            "Move focus to the pane on the left",
+            t("palette.commands.focus_left"),
+            keyed(
+                t("palette.commands.focus_left_why"),
+                &ws::FocusPaneLeft,
+                None,
+            ),
             PaletteAction::FocusPaneLeft,
         ),
         row(
             IconName::ArrowRight,
-            "Focus pane right",
-            "Move focus to the pane on the right",
+            t("palette.commands.focus_right"),
+            keyed(
+                t("palette.commands.focus_right_why"),
+                &ws::FocusPaneRight,
+                None,
+            ),
             PaletteAction::FocusPaneRight,
         ),
         row(
             IconName::ArrowUp,
-            "Focus pane up",
-            "Move focus to the pane above",
+            t("palette.commands.focus_up"),
+            keyed(t("palette.commands.focus_up_why"), &ws::FocusPaneUp, None),
             PaletteAction::FocusPaneUp,
         ),
         row(
             IconName::ArrowDown,
-            "Focus pane down",
-            "Move focus to the pane below",
+            t("palette.commands.focus_down"),
+            keyed(
+                t("palette.commands.focus_down_why"),
+                &ws::FocusPaneDown,
+                None,
+            ),
             PaletteAction::FocusPaneDown,
         ),
         row(
             IconName::ArrowLeftRight,
-            "Resize pane left",
-            "Move the focused pane's left edge",
+            t("palette.commands.resize_left"),
+            keyed(
+                t("palette.commands.resize_left_why"),
+                &ws::ResizePaneLeft,
+                None,
+            ),
             PaletteAction::ResizePaneLeft,
         ),
         row(
             IconName::ArrowLeftRight,
-            "Resize pane right",
-            "Move the focused pane's right edge",
+            t("palette.commands.resize_right"),
+            keyed(
+                t("palette.commands.resize_right_why"),
+                &ws::ResizePaneRight,
+                None,
+            ),
             PaletteAction::ResizePaneRight,
         ),
         row(
             IconName::ArrowUpDown,
-            "Resize pane up",
-            "Move the focused pane's top edge",
+            t("palette.commands.resize_up"),
+            keyed(t("palette.commands.resize_up_why"), &ws::ResizePaneUp, None),
             PaletteAction::ResizePaneUp,
         ),
         row(
             IconName::ArrowUpDown,
-            "Resize pane down",
-            "Move the focused pane's bottom edge",
+            t("palette.commands.resize_down"),
+            keyed(
+                t("palette.commands.resize_down_why"),
+                &ws::ResizePaneDown,
+                None,
+            ),
             PaletteAction::ResizePaneDown,
         ),
         row(
             IconName::LayoutDashboard,
-            "Pane mode",
-            "Sticky keys: hjkl move, HJKL resize, v s split, x close, Esc exits",
+            t("palette.commands.pane_mode"),
+            keyed(
+                t("palette.commands.pane_mode_why"),
+                &ws::TogglePaneMode,
+                None,
+            ),
             PaletteAction::TogglePaneMode,
         ),
         row(
             IconName::Bot,
-            "New agent pane",
-            "Split with an agent beside the focused pane",
+            t("palette.commands.new_agent_pane"),
+            keyed(
+                t("palette.commands.new_agent_pane_why"),
+                &ws::NewAgentPane,
+                None,
+            ),
             PaletteAction::NewAgentPane,
         ),
         row(
             IconName::SquareTerminal,
-            "New terminal pane",
-            "Split with a terminal beside the focused pane",
+            t("palette.commands.new_terminal_pane"),
+            keyed(
+                t("palette.commands.new_terminal_pane_why"),
+                &ws::NewTerminalPane,
+                None,
+            ),
             PaletteAction::NewTerminalPane,
         ),
         row(
             IconName::ExternalLink,
-            "Move pane to new tab",
-            "The focused pane leaves this split for a tab of its own",
+            t("palette.commands.move_to_new_tab"),
+            t("palette.commands.move_to_new_tab_why"),
             PaletteAction::MoveToNewTab,
         ),
         row(
             IconName::Ungroup,
-            "Unsplit tab",
-            "Every pane of this tab in a tab of its own",
+            t("palette.commands.unsplit_tab"),
+            t("palette.commands.unsplit_tab_why"),
             PaletteAction::UnsplitTab,
         ),
         row(
             IconName::X,
-            "Close pane",
-            &format!("The last pane closes its tab ({})", ui::shortcut("W")),
+            t("palette.commands.close_pane"),
+            keyed(t("palette.commands.close_pane_why"), &ws::ClosePane, None),
             PaletteAction::ClosePane,
         ),
         row(
             IconName::RotateCcwClock,
-            "Reopen closed pane",
-            &format!(
-                "The last pane or tab closed, where it was ({})",
-                ui::platform_shortcut("⌥⌘T", "Ctrl+Alt+Shift+T")
+            t("palette.commands.reopen_closed"),
+            keyed(
+                t("palette.commands.reopen_closed_why"),
+                &ws::ReopenClosed,
+                None,
             ),
             PaletteAction::ReopenClosed,
         ),
         match tab_layout {
             TabLayout::Horizontal => row(
                 IconName::PanelLeft,
-                "View: Show tabs vertically",
-                "Move tabs from the top bar into the left sidebar",
+                t("palette.commands.tabs_vertical"),
+                t("palette.commands.tabs_vertical_why"),
                 PaletteAction::SetTabLayout(TabLayout::Vertical),
             ),
             TabLayout::Vertical => row(
                 IconName::List,
-                "View: Show tabs horizontally",
-                "Move tabs from the sidebar back into the top bar",
+                t("palette.commands.tabs_horizontal"),
+                t("palette.commands.tabs_horizontal_why"),
                 PaletteAction::SetTabLayout(TabLayout::Horizontal),
             ),
         },
         row(
             IconName::PanelRight,
-            "View: Minimal layout",
-            "Switch to the saved Minimal preset",
+            t("palette.commands.layout_minimal"),
+            t("palette.commands.layout_minimal_why"),
             PaletteAction::SetLayoutPreset(crate::features::workspaces::LayoutPreset::Minimal),
         ),
         row(
             IconName::LayoutDashboard,
-            "View: Expanded layout",
-            "Switch to the saved Expanded preset",
+            t("palette.commands.layout_expanded"),
+            t("palette.commands.layout_expanded_why"),
             PaletteAction::SetLayoutPreset(crate::features::workspaces::LayoutPreset::Expanded),
         ),
         row(
             IconName::Files,
-            "Files",
-            "Show or hide the Files panel",
+            t("palette.commands.files"),
+            t("palette.commands.files_why"),
             PaletteAction::OpenFiles,
         ),
         row(
             IconName::GitBranch,
-            "Git changes",
-            "Show or hide Changes and Branches",
+            t("palette.commands.git_changes"),
+            t("palette.commands.git_changes_why"),
             PaletteAction::OpenGit,
         ),
         row(
             IconName::PanelRight,
-            "Toggle Files sidebar",
-            &format!(
-                "Show or hide Files / Changes / Branches on the right ({})",
-                ui::shortcut("B")
+            t("palette.commands.toggle_sidebar"),
+            keyed(
+                t("palette.commands.toggle_sidebar_why"),
+                &ws::ToggleSidebar,
+                None,
             ),
             PaletteAction::ToggleSidebar,
         ),
         row(
             IconName::MessageSquare,
-            "Focus composer",
-            &format!(
-                "Focus the active agent pane's composer ({})",
-                ui::platform_shortcut("⌘L", "Ctrl+Shift+L")
+            t("palette.commands.focus_composer"),
+            keyed(
+                t("palette.commands.focus_composer_why"),
+                &ws::FocusComposer,
+                None,
             ),
             PaletteAction::FocusComposer,
         ),
         row(
             IconName::Files,
-            "Focus Files",
-            &format!(
-                "Show the Files sidebar and focus the file tree ({})",
-                ui::platform_shortcut("⌘⇧B", "Ctrl+Shift+B")
-            ),
+            t("palette.commands.focus_files"),
+            keyed(t("palette.commands.focus_files_why"), &ws::FocusFiles, None),
             PaletteAction::FocusFiles,
         ),
         row(
             IconName::Diff,
-            "Focus Git changes",
-            &format!(
-                "Show the Files sidebar and focus the changes list ({})",
-                ui::platform_shortcut("⌘⇧G", "Ctrl+Shift+G")
+            t("palette.commands.focus_changes"),
+            keyed(
+                t("palette.commands.focus_changes_why"),
+                &ws::FocusChanges,
+                None,
             ),
             PaletteAction::FocusChanges,
         ),
         row(
             IconName::ArrowRight,
-            "Next tab",
-            "Switch to the next tab in this workspace",
+            t("palette.commands.next_tab"),
+            keyed(t("palette.commands.next_tab_why"), &ws::NextTab, None),
             PaletteAction::NextTab,
         ),
         row(
             IconName::ArrowLeft,
-            "Previous tab",
-            "Switch to the previous tab in this workspace",
+            t("palette.commands.prev_tab"),
+            keyed(t("palette.commands.prev_tab_why"), &ws::PrevTab, None),
             PaletteAction::PrevTab,
         ),
         row(
             IconName::ArrowRight,
-            "Next workspace",
-            &live(
-                "Switch to the next workspace in the sidebar",
-                &PaletteAction::NextWorkspace,
+            t("palette.commands.next_workspace"),
+            keyed(
+                t("palette.commands.next_workspace_why"),
+                &ws::NextWorkspace,
+                None,
             ),
             PaletteAction::NextWorkspace,
         ),
         row(
             IconName::ArrowLeft,
-            "Previous workspace",
-            &live(
-                "Switch to the previous workspace in the sidebar",
-                &PaletteAction::PrevWorkspace,
+            t("palette.commands.prev_workspace"),
+            keyed(
+                t("palette.commands.prev_workspace_why"),
+                &ws::PrevWorkspace,
+                None,
             ),
             PaletteAction::PrevWorkspace,
         ),
         row(
             IconName::Bot,
-            "Next agent",
-            &live(
-                "Switch to the next agent tab in this workspace",
-                &PaletteAction::NextAgent,
-            ),
+            t("palette.commands.next_agent"),
+            keyed(t("palette.commands.next_agent_why"), &ws::NextAgent, None),
             PaletteAction::NextAgent,
         ),
         row(
             IconName::Bot,
-            "Previous agent",
-            &live(
-                "Switch to the previous agent tab in this workspace",
-                &PaletteAction::PrevAgent,
-            ),
+            t("palette.commands.prev_agent"),
+            keyed(t("palette.commands.prev_agent_why"), &ws::PrevAgent, None),
             PaletteAction::PrevAgent,
         ),
         row(
             IconName::ArrowDown,
-            "Focus next pane",
-            "Move focus to the next pane in this tab",
+            t("palette.commands.focus_next_pane"),
+            keyed(
+                t("palette.commands.focus_next_pane_why"),
+                &ws::FocusNextPane,
+                None,
+            ),
             PaletteAction::FocusNextPane,
         ),
         row(
             IconName::ArrowUp,
-            "Focus previous pane",
-            "Move focus to the previous pane in this tab",
+            t("palette.commands.focus_prev_pane"),
+            keyed(
+                t("palette.commands.focus_prev_pane_why"),
+                &ws::FocusPrevPane,
+                None,
+            ),
             PaletteAction::FocusPrevPane,
         ),
     ];
-    for n in 1..=9 {
+    let tabs: [&dyn Action; 9] = [
+        &ws::ActivateTab1,
+        &ws::ActivateTab2,
+        &ws::ActivateTab3,
+        &ws::ActivateTab4,
+        &ws::ActivateTab5,
+        &ws::ActivateTab6,
+        &ws::ActivateTab7,
+        &ws::ActivateTab8,
+        &ws::ActivateTab9,
+    ];
+    for (n, action) in (1..=9).zip(tabs) {
         rows.push(row(
             IconName::Hash,
-            &format!("Go to tab {n}"),
-            &format!(
-                "Switch to a tab by number; 9 is the last tab ({})",
-                ui::shortcut(&n.to_string())
-            ),
+            format!("{} {n}", t("palette.commands.go_to_tab")),
+            keyed(t("palette.commands.go_to_tab_why"), action, None),
             PaletteAction::ActivateTab(n),
+        ));
+    }
+    rows.push(row(
+        IconName::PanelLeft,
+        t("palette.commands.browse_tabs"),
+        keyed(t("palette.commands.browse_tabs_why"), &ws::BrowseTabs, None),
+        PaletteAction::BrowseTabs,
+    ));
+    if tab_layout == TabLayout::Vertical {
+        rows.push(row(
+            IconName::PanelLeft,
+            t("palette.commands.compact_sidebar"),
+            keyed(
+                t("palette.commands.compact_sidebar_why"),
+                &ws::ToggleCompactSidebar,
+                None,
+            ),
+            PaletteAction::ToggleCompactSidebar,
         ));
     }
     rows
@@ -452,20 +529,21 @@ pub(super) fn screen_rows(
 /// The rows of the browser card that had the keyboard: what it can do now.
 /// A maximized card restores, a floating one maximizes (a docked one stays
 /// in its column); any hides or closes.
-pub(super) fn card_rows(card: BrowserCard) -> Vec<Row> {
+pub(super) fn card_rows(card: BrowserCard, cx: &App) -> Vec<Row> {
     let BrowserCard {
         stage,
         title,
         maximized,
         docked,
     } = card;
-    let row = |icon, name: &str, detail: String, command| Row {
+    let row = |icon, name: String, detail: String, command| Row {
         icon,
-        title: name.into(),
+        title: name,
         meta: String::new(),
         detail,
-        group: "Browser card",
+        group: language::text(cx, "palette.group.browser_card"),
         action: PaletteAction::BrowserCard { stage, command },
+        pending: false,
         workspace: None,
         current: false,
     };
@@ -473,28 +551,31 @@ pub(super) fn card_rows(card: BrowserCard) -> Vec<Row> {
     if maximized {
         rows.push(row(
             IconName::Minimize2,
-            "Restore browser card",
-            format!("{title} back to its size and place (Esc)"),
+            language::text(cx, "palette.card.restore"),
+            format!("{title} {}", language::text(cx, "palette.card.restore_why")),
             CardCommand::Restore,
         ));
     } else if !docked {
         rows.push(row(
             IconName::Maximize2,
-            "Maximize browser card",
-            format!("{title} fills the window (or double-click its header)"),
+            language::text(cx, "palette.card.maximize"),
+            format!(
+                "{title} {}",
+                language::text(cx, "palette.card.maximize_why")
+            ),
             CardCommand::Maximize,
         ));
     }
     rows.push(row(
         IconName::Minus,
-        "Hide browser card",
-        format!("{title} waits in the instance tray"),
+        language::text(cx, "palette.card.hide"),
+        format!("{title} {}", language::text(cx, "palette.card.hide_why")),
         CardCommand::Hide,
     ));
     rows.push(row(
         IconName::X,
-        "Close browser card",
-        format!("{title} closes, page and all"),
+        language::text(cx, "palette.card.close"),
+        format!("{title} {}", language::text(cx, "palette.card.close_why")),
         CardCommand::Close,
     ));
     rows
@@ -503,22 +584,35 @@ pub(super) fn card_rows(card: BrowserCard) -> Vec<Row> {
 /// The row of a slash command: `None` for commands that do nothing over RPC;
 /// terminal-only Gentle Shell ones open their native screen if available;
 /// unsupported commands stay visible as disabled SOON rows.
-pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
+pub(super) fn command_row(command: SlashCommand, cx: &App) -> Option<Row> {
     let pending = command.is_soon();
     let SlashCommand {
         name,
         description: detail,
+        source,
         ..
     } = command;
     if commands::hidden(&name) {
         return None;
     }
+    // The app's own built-ins carry a text key here; a backend command brings
+    // its own sentence.
+    let detail = match session::builtins::description_key(&name) {
+        Some(key) => language::text(cx, key),
+        None => detail,
+    };
     let (group, icon) = if name.starts_with("skill:") {
-        ("Skills", IconName::Zap)
+        (language::text(cx, "palette.group.skills"), IconName::Zap)
     } else if name.starts_with("gentle:") {
-        ("Gentle commands", IconName::Command)
+        (
+            language::text(cx, "palette.group.gentle_commands"),
+            IconName::Command,
+        )
     } else {
-        ("Commands", IconName::Command)
+        (
+            language::text(cx, "palette.group.commands"),
+            IconName::Command,
+        )
     };
     let action = match commands::route(&name) {
         Some(screen) => PaletteAction::Screen(screen),
@@ -527,14 +621,19 @@ pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
     Some(Row {
         icon,
         title: format!("/{name}"),
+        // A skill says where it comes from in place of SOON (skills are never
+        // pending).
         meta: if pending {
-            "SOON".to_string()
+            language::text(cx, "palette.soon")
+        } else if let Some(source) = &source {
+            session::skill_source_text(source, cx)
         } else {
             String::new()
         },
         detail,
         group,
         action,
+        pending,
         workspace: None,
         current: false,
     })
@@ -543,9 +642,28 @@ pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
 #[cfg(test)]
 mod tests {
     use gentle_core::commands::{Screen, SlashCommand};
+    use gpui_kit::{App, KeyBinding, TestAppContext};
 
     use super::super::{BrowserCard, CardCommand, PaletteAction, TabLayout};
     use super::{card_rows, command_row, screen_rows};
+    use crate::features::session;
+    use crate::features::workspace::{
+        NewTab, NextAgent, NextWorkspace, ToggleCompactSidebar, ToggleSidebar,
+    };
+
+    /// A row's detail and action, from the rows for `layout` right now.
+    fn row(
+        cx: &mut TestAppContext,
+        layout: TabLayout,
+        title: &str,
+    ) -> Option<(String, PaletteAction)> {
+        cx.update(|cx| {
+            screen_rows(layout, cx)
+                .into_iter()
+                .find(|row| row.title == title)
+                .map(|row| (row.detail, row.action))
+        })
+    }
 
     fn command(name: &str, detail: &str, terminal: bool) -> SlashCommand {
         SlashCommand {
@@ -553,15 +671,16 @@ mod tests {
             description: detail.into(),
             terminal,
             pending: false,
+            source: None,
         }
     }
 
-    fn action(name: &str) -> Option<PaletteAction> {
-        command_row(command(name, "detail", false)).map(|row| row.action)
+    fn action(name: &str, cx: &App) -> Option<PaletteAction> {
+        command_row(command(name, "detail", false), cx).map(|row| row.action)
     }
 
-    #[test]
-    fn tab_placement_command_matches_current_layout() {
+    #[gpui::test]
+    fn tab_placement_command_matches_current_layout(cx: &mut TestAppContext) {
         for (current, expected_title, target, absent) in [
             (
                 TabLayout::Horizontal,
@@ -576,7 +695,7 @@ mod tests {
                 "View: Show tabs vertically",
             ),
         ] {
-            let rows = screen_rows(current, &[]);
+            let rows = cx.update(|cx| screen_rows(current, cx));
             assert!(rows.iter().any(|row| {
                 row.title == expected_title && row.action == PaletteAction::SetTabLayout(target)
             }));
@@ -585,166 +704,282 @@ mod tests {
     }
 
     /// The workspace and agent commands show the keys bound to them now
-    /// (read from the live keymap by the caller), and none when unbound.
-    #[test]
-    fn workspace_and_agent_commands_show_their_live_keys() {
-        let keys = [
-            (PaletteAction::NextWorkspace, "⌃⌘]".to_string()),
-            (PaletteAction::NextAgent, "⌃Space ]".to_string()),
-        ];
-        let rows = screen_rows(TabLayout::Horizontal, &keys);
-        let row = |action: PaletteAction| {
-            rows.iter()
-                .find(|row| row.action == action)
-                .map(|row| (row.title.as_str(), row.detail.as_str()))
-                .unwrap_or_else(|| panic!("no row for {action:?}"))
+    /// (read from the live keymap), and none when unbound.
+    #[gpui::test]
+    fn workspace_and_agent_commands_show_their_live_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-alt-]", NextWorkspace, None),
+                KeyBinding::new("ctrl-space ]", NextAgent, None),
+            ])
+        });
+        let (chord, sequence) = if cfg!(target_os = "macos") {
+            ("⌃⌥]", "⌃Space ]")
+        } else {
+            ("Ctrl+Alt+]", "Ctrl+Space ]")
         };
+        let layout = TabLayout::Horizontal;
         assert_eq!(
-            row(PaletteAction::NextWorkspace),
-            (
-                "Next workspace",
-                "Switch to the next workspace in the sidebar (⌃⌘])"
-            )
+            row(cx, layout, "Next workspace"),
+            Some((
+                format!("Switch to the next workspace in the sidebar ({chord})"),
+                PaletteAction::NextWorkspace
+            ))
         );
         assert_eq!(
-            row(PaletteAction::PrevWorkspace),
-            (
-                "Previous workspace",
-                "Switch to the previous workspace in the sidebar"
-            )
+            row(cx, layout, "Previous workspace"),
+            Some((
+                "Switch to the previous workspace in the sidebar".to_string(),
+                PaletteAction::PrevWorkspace
+            ))
         );
         assert_eq!(
-            row(PaletteAction::NextAgent),
-            (
-                "Next agent",
-                "Switch to the next agent tab in this workspace (⌃Space ])"
-            )
+            row(cx, layout, "Next agent"),
+            Some((
+                format!("Switch to the next agent tab in this workspace ({sequence})"),
+                PaletteAction::NextAgent
+            ))
         );
         assert_eq!(
-            row(PaletteAction::PrevAgent),
-            (
-                "Previous agent",
-                "Switch to the previous agent tab in this workspace"
-            )
-        );
-    }
-
-    #[test]
-    fn backend_commands_skip_dead_ones_and_open_native_screens() {
-        assert_eq!(action("gentle:desktop"), None);
-        assert_eq!(action("gentle-ui:event"), None);
-        assert_eq!(action("gentle:guide"), None);
-        assert_eq!(action("gentle:panel"), None);
-        assert_eq!(
-            command_row(command("tree", "Pending", false)).unwrap().meta,
-            "SOON"
-        );
-        let mut future = command("gentle:future-terminal", "Future", false);
-        future.pending = gentle_core::commands::extension_pending(&future.name, Some(false));
-        assert_eq!(command_row(future).unwrap().meta, "SOON");
-        let mut external = command("custom:command", "Third-party command", false);
-        external.pending = gentle_core::commands::extension_pending(&external.name, Some(false));
-        let row = command_row(external).unwrap();
-        assert!(row.meta.is_empty());
-        assert_eq!(row.action, PaletteAction::Command("custom:command".into()));
-        assert_eq!(
-            action("gentle:usage"),
-            Some(PaletteAction::Screen(Screen::Usage))
-        );
-        assert_eq!(
-            action("gentle:profiles"),
-            Some(PaletteAction::Screen(Screen::Profiles))
-        );
-        assert_eq!(
-            action("gentle:doctor"),
-            Some(PaletteAction::Command("gentle:doctor".into()))
-        );
-        let row = command_row(command("gentle:stats", "Local stats", false)).unwrap();
-        assert_eq!(
-            (row.title.as_str(), row.detail.as_str(), row.meta.as_str()),
-            ("/gentle:stats", "Local stats", "")
+            row(cx, layout, "Previous agent"),
+            Some((
+                "Switch to the previous agent tab in this workspace".to_string(),
+                PaletteAction::PrevAgent
+            ))
         );
     }
 
-    #[test]
-    fn browser_card_offers_what_it_can_do_now() {
-        let actions = |maximized, docked| {
-            card_rows(BrowserCard {
-                stage: 3,
-                title: "localhost:5173".into(),
-                maximized,
-                docked,
-            })
-            .into_iter()
-            .map(|row| row.action)
-            .collect::<Vec<_>>()
-        };
-        let card = |command| PaletteAction::BrowserCard { stage: 3, command };
-        let (hide, close) = (card(CardCommand::Hide), card(CardCommand::Close));
-        assert_eq!(
-            actions(false, false),
-            [card(CardCommand::Maximize), hide.clone(), close.clone()]
-        );
-        assert_eq!(
-            actions(true, false),
-            [card(CardCommand::Restore), hide.clone(), close.clone()]
-        );
-        assert_eq!(actions(false, true), [hide, close]);
-    }
-
-    /// "New session" opens it in a new agent tab (⌘N), never in place of
-    /// the conversation shown.
-    #[test]
-    fn new_session_opens_a_new_agent_tab() {
-        let rows = screen_rows(TabLayout::Horizontal, &[]);
-        let row = rows.iter().find(|row| row.title == "New session").unwrap();
-        assert_eq!(row.action, PaletteAction::NewTab);
-        assert_eq!(
-            row.detail,
-            format!(
-                "A fresh conversation in a new agent tab ({})",
-                crate::shared::ui::shortcut("N")
-            )
-        );
-    }
-
-    #[test]
-    fn terminal_only_pi_built_ins_are_marked() {
-        let row = command_row(command("tree", "Navigate session tree", true)).unwrap();
-        assert_eq!(row.meta, "SOON");
-        assert_eq!(row.action, PaletteAction::Command("tree".into()));
-        assert_eq!(
-            command_row(command("tree", "Tree", false)).unwrap().meta,
-            "SOON"
-        );
-    }
-
-    #[test]
-    fn native_pi_screens_are_not_marked_terminal() {
-        for (name, screen) in [
-            ("model", Screen::Model),
-            ("thinking", Screen::Thinking),
-            ("settings", Screen::Settings),
-            ("resume", Screen::Resume),
-            ("login", Screen::Login),
-            ("logout", Screen::Logout),
-            ("session", Screen::SessionInfo),
-            ("fork", Screen::Fork),
-            ("hotkeys", Screen::Hotkeys),
-            ("changelog", Screen::Changelog),
-            ("bug", Screen::Bug),
-            ("gentle:music", Screen::Music),
-            ("gentle:customize", Screen::Settings),
-            ("history", Screen::PromptHistory),
-            ("gentle:persona", Screen::Persona),
-            ("gentle:status", Screen::Status),
-            ("gentle:mode", Screen::Permission),
-            ("gentle:yolo", Screen::Permission),
-            ("gentle:review-mode", Screen::ReviewMode),
-        ] {
-            let row = command_row(command(name, "Picker", true)).unwrap();
+    #[gpui::test]
+    fn backend_commands_skip_dead_ones_and_open_native_screens(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            assert_eq!(action("gentle:desktop", cx), None);
+            assert_eq!(action("gentle-ui:event", cx), None);
+            assert_eq!(action("gentle:guide", cx), None);
+            assert_eq!(action("gentle:panel", cx), None);
+            assert_eq!(
+                command_row(command("tree", "Pending", false), cx)
+                    .unwrap()
+                    .meta,
+                "SOON"
+            );
+            let mut future = command("gentle:future-terminal", "Future", false);
+            future.pending = gentle_core::commands::extension_pending(&future.name, Some(false));
+            assert_eq!(command_row(future, cx).unwrap().meta, "SOON");
+            let mut external = command("custom:command", "Third-party command", false);
+            external.pending =
+                gentle_core::commands::extension_pending(&external.name, Some(false));
+            let row = command_row(external, cx).unwrap();
             assert!(row.meta.is_empty());
-            assert_eq!(row.action, PaletteAction::Screen(screen));
-        }
+            assert_eq!(row.action, PaletteAction::Command("custom:command".into()));
+            assert_eq!(
+                action("gentle:usage", cx),
+                Some(PaletteAction::Screen(Screen::Usage))
+            );
+            assert_eq!(
+                action("gentle:profiles", cx),
+                Some(PaletteAction::Screen(Screen::Profiles))
+            );
+            assert_eq!(
+                action("gentle:doctor", cx),
+                Some(PaletteAction::Command("gentle:doctor".into()))
+            );
+            let row = command_row(command("gentle:stats", "Local stats", false), cx).unwrap();
+            assert_eq!(
+                (row.title.as_str(), row.detail.as_str(), row.meta.as_str()),
+                ("/gentle:stats", "Local stats", "")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_skill_row_says_where_the_skill_comes_from(cx: &mut TestAppContext) {
+        use gentle_core::skill_source::{SkillScope, SkillSource};
+        cx.update(|cx| {
+            let meta = |source| {
+                let mut skill = command("skill:docs", "Writes docs", false);
+                skill.source = Some(source);
+                command_row(skill, cx).unwrap().meta
+            };
+            assert_eq!(
+                meta(SkillSource::Package {
+                    spec: "npm:pi-btw".into(),
+                    scope: Some(SkillScope::Project),
+                }),
+                "npm:pi-btw · project"
+            );
+            assert_eq!(
+                meta(SkillSource::Launch {
+                    from: "gentle-pi".into()
+                }),
+                "gentle-pi · loaded at launch"
+            );
+            assert_eq!(meta(SkillSource::Unknown), "unknown source");
+        });
+    }
+
+    #[gpui::test]
+    fn browser_card_offers_what_it_can_do_now(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let actions = |maximized, docked| {
+                card_rows(
+                    BrowserCard {
+                        stage: 3,
+                        title: "localhost:5173".into(),
+                        maximized,
+                        docked,
+                    },
+                    cx,
+                )
+                .into_iter()
+                .map(|row| row.action)
+                .collect::<Vec<_>>()
+            };
+            let card = |command| PaletteAction::BrowserCard { stage: 3, command };
+            let (hide, close) = (card(CardCommand::Hide), card(CardCommand::Close));
+            assert_eq!(
+                actions(false, false),
+                [card(CardCommand::Maximize), hide.clone(), close.clone()]
+            );
+            assert_eq!(
+                actions(true, false),
+                [card(CardCommand::Restore), hide.clone(), close.clone()]
+            );
+            assert_eq!(actions(false, true), [hide, close]);
+        });
+    }
+
+    /// "New session" opens it in a new agent tab (⌘N in an agent), never in
+    /// place of the conversation shown.
+    #[gpui::test]
+    fn new_session_opens_a_new_agent_tab(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-alt-t", NewTab, None),
+                KeyBinding::new("ctrl-alt-n", NewTab, Some(session::CONTEXT)),
+            ])
+        });
+        let keys = if cfg!(target_os = "macos") {
+            "⌃⌥N"
+        } else {
+            "Ctrl+Alt+N"
+        };
+        assert_eq!(
+            row(cx, TabLayout::Horizontal, "New session"),
+            Some((
+                format!("A fresh conversation in a new agent tab ({keys})"),
+                PaletteAction::NewTab
+            ))
+        );
+    }
+
+    /// A row names the keys bound to its command right now: none while
+    /// nothing runs it, the bound keys once something does. Compacting the
+    /// tab sidebar is offered only with vertical tabs.
+    #[gpui::test]
+    fn rows_name_their_commands_live_keys(cx: &mut TestAppContext) {
+        let files = "Show or hide Files / Changes / Branches on the right";
+        let compact = "Switch the tab sidebar between its icon rail and the full panel";
+        assert_eq!(
+            row(cx, TabLayout::Horizontal, "Toggle Files sidebar"),
+            Some((files.to_string(), PaletteAction::ToggleSidebar))
+        );
+        assert_eq!(
+            row(cx, TabLayout::Vertical, "Compact or expand the tab sidebar"),
+            Some((compact.to_string(), PaletteAction::ToggleCompactSidebar))
+        );
+        assert_eq!(
+            row(
+                cx,
+                TabLayout::Horizontal,
+                "Compact or expand the tab sidebar"
+            ),
+            None
+        );
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-alt-7", ToggleSidebar, None),
+                KeyBinding::new("ctrl-space shift-b", ToggleCompactSidebar, None),
+            ])
+        });
+        let (seven, leader) = if cfg!(target_os = "macos") {
+            ("⌃⌥7", "⌃Space ⇧B")
+        } else {
+            ("Ctrl+Alt+7", "Ctrl+Space Shift+B")
+        };
+        assert_eq!(
+            row(cx, TabLayout::Vertical, "Toggle Files sidebar"),
+            Some((format!("{files} ({seven})"), PaletteAction::ToggleSidebar))
+        );
+        assert_eq!(
+            row(cx, TabLayout::Vertical, "Compact or expand the tab sidebar"),
+            Some((
+                format!("{compact} ({leader})"),
+                PaletteAction::ToggleCompactSidebar
+            ))
+        );
+    }
+
+    #[gpui::test]
+    fn built_in_rows_draw_the_description_of_the_interface_language(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            // Whatever sentence the row was built with, a built-in draws the
+            // catalog's text for its key.
+            let row =
+                command_row(command("compact", "session.builtins.compact", false), cx).unwrap();
+            assert_eq!(
+                row.detail,
+                "Compact the conversation context (optional: what to keep)"
+            );
+            // A backend command keeps the sentence it came with.
+            let row =
+                command_row(command("custom:command", "Third-party command", false), cx).unwrap();
+            assert_eq!(row.detail, "Third-party command");
+        });
+    }
+
+    #[gpui::test]
+    fn terminal_only_pi_built_ins_are_marked(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let row = command_row(command("tree", "Navigate session tree", true), cx).unwrap();
+            assert_eq!(row.meta, "SOON");
+            assert_eq!(row.action, PaletteAction::Command("tree".into()));
+            assert_eq!(
+                command_row(command("tree", "Tree", false), cx)
+                    .unwrap()
+                    .meta,
+                "SOON"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn native_pi_screens_are_not_marked_terminal(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            for (name, screen) in [
+                ("model", Screen::Model),
+                ("thinking", Screen::Thinking),
+                ("settings", Screen::Settings),
+                ("resume", Screen::Resume),
+                ("login", Screen::Login),
+                ("logout", Screen::Logout),
+                ("session", Screen::SessionInfo),
+                ("fork", Screen::Fork),
+                ("hotkeys", Screen::Hotkeys),
+                ("changelog", Screen::Changelog),
+                ("bug", Screen::Bug),
+                ("gentle:music", Screen::Music),
+                ("gentle:customize", Screen::Settings),
+                ("history", Screen::PromptHistory),
+                ("gentle:persona", Screen::Persona),
+                ("gentle:status", Screen::Status),
+                ("gentle:mode", Screen::Permission),
+                ("gentle:yolo", Screen::Permission),
+                ("gentle:review-mode", Screen::ReviewMode),
+            ] {
+                let row = command_row(command(name, "Picker", true), cx).unwrap();
+                assert!(row.meta.is_empty());
+                assert_eq!(row.action, PaletteAction::Screen(screen));
+            }
+        });
     }
 }

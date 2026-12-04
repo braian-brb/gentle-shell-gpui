@@ -26,33 +26,44 @@ pub struct Contributions {
     pub days: Vec<(i64, u32)>,
 }
 
+/// The text an error is made of. Reading the calendar runs on the background
+/// executor, where there is no `&App` to read the interface language from, so
+/// the pane builds these before handing the job over.
+pub struct Words {
+    pub no_account: String,
+    pub no_calendar_prefix: String,
+    pub no_account_prefix: String,
+    pub rate_limited: String,
+    pub offline: String,
+}
+
 /// The calendar, or why it can't be shown. `github` is the repository's
 /// `(owner, repo)` when known; otherwise `origin` is read for it.
-pub fn read(toplevel: &Path, github: Option<(String, String)>) -> Result<Contributions, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+pub fn read(
+    toplevel: &Path,
+    github: Option<(String, String)>,
+    words: &Words,
+) -> Result<Contributions, String> {
+    let agent: ureq::Agent = crate::shared::http::config()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
         .into();
     let github = github
         .or_else(|| git::config(toplevel, "remote.origin.url").and_then(|url| github_repo(&url)));
-    let login = login(toplevel, github.as_ref(), &agent).ok_or_else(|| {
-        "Couldn't tell your GitHub account. Set it with \
-         `git config --global github.user <login>`."
-            .to_string()
-    })?;
+    let login = login(toplevel, github.as_ref(), &agent).ok_or_else(|| words.no_account.clone())?;
     match get(&agent, &contributions_url(&login), false) {
         Answer::Body(html) => {
             let days = parse_contributions(&String::from_utf8_lossy(&html));
             if days.is_empty() {
-                Err(format!("GitHub showed no calendar for @{login}."))
+                Err(format!("{} @{login}.", words.no_calendar_prefix))
             } else {
                 Ok(Contributions { login, days })
             }
         }
-        Answer::NotFound => Err(format!("GitHub has no account @{login}.")),
-        Answer::Refused => Err("GitHub is limiting requests; try again in a while.".into()),
-        Answer::Offline => Err("Couldn't reach GitHub.".into()),
+        Answer::NotFound => Err(format!("{} @{login}.", words.no_account_prefix)),
+        Answer::Refused => Err(words.rate_limited.clone()),
+        Answer::Offline => Err(words.offline.clone()),
     }
 }
 

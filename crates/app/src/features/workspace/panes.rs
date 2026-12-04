@@ -1,6 +1,7 @@
 //! Pane creation, preview placement, focus, splits, closing and swapping.
 
 use super::*;
+use crate::shared::language;
 
 impl Workspace {
     /// Puts a freshly built file, diff or history pane in the current tab: it
@@ -135,11 +136,22 @@ impl Workspace {
 
     /// Approximate on-screen size of each pane in the current tab.
     pub(super) fn pane_sizes(&self, window: &Window) -> Vec<(PaneId, f32, f32)> {
+        self.tab()
+            .and_then(|t| t.built_tree())
+            .map(|tree| self.tree_pane_sizes(tree, window))
+            .unwrap_or_default()
+    }
+
+    /// Approximate on-screen size each pane of `tree` has, or would have if
+    /// its tab were the one shown.
+    pub(super) fn tree_pane_sizes(
+        &self,
+        tree: &PaneTree<PaneId>,
+        window: &Window,
+    ) -> Vec<(PaneId, f32, f32)> {
         let (w, h) = self.pane_area(window);
         let mut out = Vec::new();
-        if let Some(tree) = self.tab().and_then(|t| t.built_tree()) {
-            leaf_sizes(tree, w, h, &mut out);
-        }
+        leaf_sizes(tree, w, h, &mut out);
         out
     }
 
@@ -222,6 +234,7 @@ impl Workspace {
             needs_you: false,
             follow: false,
             direct: false,
+            todo: None,
             _subscriptions: subscriptions,
         };
         pane.sync_chrome(cx);
@@ -437,14 +450,9 @@ impl Workspace {
         let Some(factory) = factory else {
             window.push_notification(
                 Notification::info(format!(
-                    "{} panes are not available in this build.",
-                    match kind {
-                        PaneKind::File => "File",
-                        PaneKind::History => "Git",
-                        PaneKind::Canvas => "Canvas",
-                        PaneKind::Tower => "Tower",
-                        _ => "Terminal",
-                    }
+                    "{} {}",
+                    super::sidebars::pane_kind_name(kind, cx),
+                    language::text(cx, "workspace.pane_kind.unavailable")
                 )),
                 cx,
             );
@@ -509,6 +517,7 @@ impl Workspace {
             needs_you: false,
             follow: false,
             direct: false,
+            todo: None,
             _subscriptions: subscriptions,
         };
         pane.sync_chrome(cx);
@@ -565,6 +574,7 @@ impl Workspace {
             needs_you: false,
             follow: false,
             direct: false,
+            todo: None,
             _subscriptions: Vec::new(),
         };
         pane.sync_chrome(cx);
@@ -607,6 +617,7 @@ impl Workspace {
             needs_you: false,
             follow: false,
             direct: false,
+            todo: None,
             _subscriptions: Vec::new(),
         };
         pane.sync_chrome(cx);
@@ -700,14 +711,20 @@ impl Workspace {
             };
             window.push_notification(
                 Notification::warning(format!(
-                    "Folder not found: {}. The {} opened in {} instead.",
+                    "{} {}. {} {} {} {}",
+                    language::text(cx, "workspace.restore.missing.prefix"),
                     saved.cwd.display(),
-                    match saved.kind {
-                        PaneKind::History => "Git pane",
-                        PaneKind::Tower => "Tower pane",
-                        _ => "terminal",
-                    },
-                    instead.display()
+                    language::text(
+                        cx,
+                        match saved.kind {
+                            PaneKind::History => "workspace.restore.missing.git",
+                            PaneKind::Tower => "workspace.restore.missing.tower",
+                            _ => "workspace.restore.missing.terminal",
+                        }
+                    ),
+                    language::text(cx, "workspace.restore.missing.opened_in"),
+                    instead.display(),
+                    language::text(cx, "workspace.restore.missing.instead")
                 )),
                 cx,
             );
@@ -715,7 +732,13 @@ impl Workspace {
         };
         let id = match saved.kind {
             PaneKind::Agent => {
-                let resume = saved.session.clone().filter(|p| p.exists());
+                let resume = saved.session.clone().filter(|path| {
+                    // WSL reports a distro path, not a path Windows can check.
+                    matches!(
+                        crate::features::backend::for_tab(&saved.cwd),
+                        gentle_core::backend::Backend::Wsl { .. }
+                    ) || path.exists()
+                });
                 // Started once its tab is shown (see `start_shown`).
                 let id = self.new_agent_pane(saved.cwd.clone(), None, resume, false, window, cx);
                 if let Some(session) = self.panes.get(&id).and_then(|p| p.session.clone()) {
@@ -960,6 +983,30 @@ impl Workspace {
             pane.item.focus.focus(window, cx);
         } else {
             self.focus.focus(window, cx);
+        }
+    }
+
+    /// Pane mode lasts while its handle holds the keyboard. `away` (something
+    /// covers the panes, or the window went to the background) ends it and
+    /// hands the keyboard back to the active pane; focus leaving the handle
+    /// (a click in a pane, Tab) ends it too, and whatever took the focus
+    /// keeps it. Called on every render.
+    pub(super) fn sync_pane_mode(
+        &mut self,
+        away: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pane_mode {
+            return;
+        }
+        let parked = self.pane_mode_focus.is_focused(window);
+        if away || !parked {
+            self.pane_mode = false;
+            if parked {
+                self.focus_active(window, cx);
+            }
+            cx.notify();
         }
     }
 
@@ -1247,11 +1294,12 @@ impl Workspace {
         self.schedule_save(cx);
     }
 
-    /// Pane `pane` of the shown tab leaves it for a new tab right after it,
-    /// which is shown. A tab's only pane stays where it is.
+    /// Pane `pane` leaves its split for a new tab at `to` (right after its
+    /// tab when `None`), which is shown. A tab's only pane stays where it is.
     pub(super) fn move_pane_to_new_tab(
         &mut self,
         pane: PaneId,
+        to: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1259,16 +1307,25 @@ impl Workspace {
         let Some(space) = self.space_mut() else {
             return;
         };
-        let index = space.active;
-        let Some(tab) = space.tabs.get_mut(index) else {
+        let Some(index) = space.tabs.iter().position(|t| t.state.contains(&pane)) else {
             return;
         };
+        let tab = &mut space.tabs[index];
         if !tab.state.remove_pane(&pane) {
             return;
         }
         let pinned = tab.pinned;
+        let to = gentle_core::workspaces::slot_in_pin_group(
+            to.unwrap_or(index + 1),
+            pinned,
+            space.tabs.iter().take_while(|t| t.pinned).count(),
+            space.tabs.len(),
+        );
+        if to <= space.active {
+            space.active += 1;
+        }
         space.tabs.insert(
-            index + 1,
+            to,
             Tab {
                 id,
                 pinned,
@@ -1278,7 +1335,61 @@ impl Workspace {
                 },
             },
         );
-        self.activate(index + 1, window, cx);
+        self.activate(to, window, cx);
+    }
+
+    /// A pane dropped on the tab list at `to`: out of its split into a new
+    /// tab there, or, alone in its tab, that tab moves there.
+    pub(super) fn drop_pane_on_tab_list(
+        &mut self,
+        pane: PaneId,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .space()
+            .and_then(|s| s.tabs.iter().find(|t| t.state.contains(&pane)))
+        else {
+            return;
+        };
+        if tab.state.len() > 1 {
+            self.move_pane_to_new_tab(pane, Some(to), window, cx);
+        } else {
+            let id = tab.id;
+            self.move_tab(id, to, cx);
+        }
+    }
+
+    /// A pane dropped on another workspace's row: a new tab of its own
+    /// there, out of its split, or its whole tab when it is the only pane.
+    /// Its own workspace's row leaves it where it is, as for a tab.
+    pub(super) fn drop_pane_on_workspace(
+        &mut self,
+        pane: PaneId,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if to == self.current || to >= self.spaces.len() {
+            return;
+        }
+        let Some(tab) = self
+            .space()
+            .and_then(|s| s.tabs.iter().find(|t| t.state.contains(&pane)))
+        else {
+            return;
+        };
+        let id = if tab.state.len() > 1 {
+            self.move_pane_to_new_tab(pane, None, window, cx);
+            match self.tab() {
+                Some(tab) => tab.id,
+                None => return,
+            }
+        } else {
+            tab.id
+        };
+        self.move_tab_to_workspace(id, to, window, cx);
     }
 
     /// Every pane of the shown tab in a tab of its own, in reading order
@@ -1372,35 +1483,73 @@ impl Workspace {
                 .join(", ")
         };
         let title = match (unsaved.len(), busy.len()) {
-            (0, 1) => format!("Stop {} and close it?", names(&busy)),
-            (0, n) => format!("Stop {n} agents and close them?"),
-            (1, 0) => format!("Close {} without saving?", names(&unsaved)),
-            (n, 0) => format!("Close {n} files without saving?"),
-            _ => "Close unsaved files and working agents?".to_string(),
+            (0, 1) => format!(
+                "{} {} {}",
+                language::text(cx, "workspace.close.stop_one.prefix"),
+                names(&busy),
+                language::text(cx, "workspace.close.stop_one.suffix")
+            ),
+            (0, n) => format!(
+                "{} {n} {}",
+                language::text(cx, "workspace.close.stop_many.prefix"),
+                language::text(cx, "workspace.close.stop_many.suffix")
+            ),
+            (1, 0) => format!(
+                "{} {} {}",
+                language::text(cx, "workspace.close.unsaved_one.prefix"),
+                names(&unsaved),
+                language::text(cx, "workspace.close.unsaved_one.suffix")
+            ),
+            (n, 0) => format!(
+                "{} {n} {}",
+                language::text(cx, "workspace.close.unsaved_many.prefix"),
+                language::text(cx, "workspace.close.unsaved_many.suffix")
+            ),
+            _ => language::text(cx, "workspace.close.mixed"),
         };
+        // The alert's build closure is `Fn`: the title and buttons are cloned.
         let mut lines = Vec::new();
         if !unsaved.is_empty() {
             lines.push(format!(
-                "Unsaved edits in {} are lost. {} saves first.",
+                "{} {} {} {} {}",
+                language::text(cx, "workspace.close.unsaved.prefix"),
                 names(&unsaved),
-                ui::shortcut("S")
+                language::text(cx, "workspace.close.unsaved.lost"),
+                ui::shortcut("S"),
+                language::text(cx, "workspace.close.unsaved.saves")
             ));
         }
         if !busy.is_empty() {
             lines.push(format!(
-                "{} {} working or waiting for your answer; closing stops {}. The \
-                 conversation is kept: {} reopens it.",
+                "{} {} {} {}. {}: {} {}",
                 names(&busy),
-                if busy.len() == 1 { "is" } else { "are" },
-                if busy.len() == 1 { "it" } else { "them" },
-                closed::REOPEN_KEY,
+                language::text(
+                    cx,
+                    if busy.len() == 1 {
+                        "workspace.close.busy.is"
+                    } else {
+                        "workspace.close.busy.are"
+                    }
+                ),
+                language::text(cx, "workspace.close.busy.working"),
+                language::text(
+                    cx,
+                    if busy.len() == 1 {
+                        "workspace.close.busy.it"
+                    } else {
+                        "workspace.close.busy.them"
+                    }
+                ),
+                language::text(cx, "workspace.close.kept"),
+                closed::reopen_keys(cx),
+                language::text(cx, "workspace.close.reopens")
             ));
         }
         let description = lines.join(" ");
         let ok = if busy.is_empty() {
-            "Close without saving"
+            language::text(cx, "workspace.close.ok_unsaved")
         } else {
-            "Stop and close"
+            language::text(cx, "workspace.close.ok_busy")
         };
         let this = cx.entity().downgrade();
         let then = Rc::new(then);
@@ -1409,7 +1558,7 @@ impl Workspace {
             alert
                 .title(title.clone())
                 .description(description.clone())
-                .ok_text(ok)
+                .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
@@ -1535,7 +1684,7 @@ impl Workspace {
                     .focused
                     .min(saved.layout.leaves().len().saturating_sub(1)),
             )
-            .map(super::sidebars::saved_title)
+            .map(|pane| super::sidebars::saved_title(pane, cx))
             .unwrap_or_default();
         let closed = closed::Closed::unbuilt(space, tab_id, index, pinned, saved, title);
         let stacked = closed.is_some();
@@ -1623,6 +1772,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{Context, EntityId, TestAppContext, Window};
 
@@ -1811,7 +1962,7 @@ mod tests {
             let (after, _) = open_terminal_tab(ws, window, cx);
             ws.activate(0, window, cx);
             let before = views(ws, &[second]);
-            ws.move_pane_to_new_tab(second, window, cx);
+            ws.move_pane_to_new_tab(second, None, window, cx);
             let tabs = &ws.space().unwrap().tabs;
             assert_eq!(tabs.len(), 3);
             assert_eq!([tabs[0].id, tabs[2].id], [split, after]);
@@ -1821,7 +1972,7 @@ mod tests {
             assert_eq!(ws.space().unwrap().active, 1);
             assert_eq!(ws.focused_pane(), Some(second));
             assert_eq!(views(ws, &[second]), before);
-            ws.move_pane_to_new_tab(second, window, cx);
+            ws.move_pane_to_new_tab(second, None, window, cx);
             assert_eq!(ws.space().unwrap().tabs.len(), 3);
         });
     }
@@ -1860,6 +2011,90 @@ mod tests {
         });
     }
 
+    /// A split pane dropped on the tab list becomes its own tab at the drop
+    /// position, shown, and the tab it left keeps its other panes' layout.
+    #[gpui::test]
+    fn a_split_pane_dropped_on_the_tab_list_gets_its_own_tab_there(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (other, _) = open_terminal_tab(ws, window, cx);
+            let (split, first) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Vertical, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            let third = ws.focused_pane().unwrap();
+            let before = views(ws, &[second]);
+            ws.drop_pane_on_tab_list(second, 0, window, cx);
+            let tabs = &ws.space().unwrap().tabs;
+            assert_eq!(tabs.len(), 3);
+            assert_eq!(tabs[0].built_tree(), Some(&PaneTree::Leaf(second)));
+            assert_eq!([tabs[1].id, tabs[2].id], [other, split]);
+            assert_eq!(
+                tabs[2].built_tree(),
+                Some(&leaf_split(SplitAxis::Vertical, first, third))
+            );
+            assert_eq!(ws.space().unwrap().active, 0);
+            assert_eq!(ws.focused_pane(), Some(second));
+            assert_eq!(views(ws, &[second]), before);
+        });
+    }
+
+    /// A pane of a pinned tab dropped among the unpinned ones stays pinned,
+    /// at the end of the pinned group: pins never fall behind other tabs.
+    #[gpui::test]
+    fn a_pinned_pane_dropped_past_the_pins_stays_with_them(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (split, _) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Vertical, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            ws.space_mut().unwrap().tabs[0].pinned = true;
+            let (a, _) = open_terminal_tab(ws, window, cx);
+            let (b, _) = open_terminal_tab(ws, window, cx);
+            ws.activate(0, window, cx);
+            ws.drop_pane_on_tab_list(second, 2, window, cx);
+            let tabs = &ws.space().unwrap().tabs;
+            let order: Vec<_> = tabs.iter().map(|t| (t.id == split, t.pinned)).collect();
+            assert_eq!(
+                order,
+                [(true, true), (false, true), (false, false), (false, false)]
+            );
+            assert_eq!(tabs[1].built_tree(), Some(&PaneTree::Leaf(second)));
+            assert_eq!([tabs[2].id, tabs[3].id], [a, b]);
+            assert_eq!(ws.space().unwrap().active, 1);
+        });
+    }
+
+    /// A split pane dropped on another workspace's row moves there in a tab
+    /// of its own, which is shown; on its own workspace's row nothing moves.
+    #[gpui::test]
+    fn a_split_pane_dropped_on_a_workspace_row_moves_there(cx: &mut TestAppContext) {
+        let spaces = vec![
+            Space::new("A".into(), std::env::temp_dir()),
+            Space::new("B".into(), std::env::temp_dir()),
+        ];
+        with_workspace(cx, spaces, 0, |ws, window, cx| {
+            let (split, first) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Vertical, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            let before = views(ws, &[second]);
+            ws.drop_pane_on_workspace(second, 0, window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 1);
+            assert_eq!(ws.tab().unwrap().leaves(), vec![first, second]);
+            ws.drop_pane_on_workspace(second, 1, window, cx);
+            assert_eq!(ws.current, 1);
+            assert_eq!(
+                ws.tab().unwrap().built_tree(),
+                Some(&PaneTree::Leaf(second))
+            );
+            assert_eq!(views(ws, &[second]), before);
+            let source = &ws.spaces[0].tabs;
+            assert_eq!(source.len(), 1);
+            assert_eq!(source[0].id, split);
+            assert_eq!(source[0].leaves(), vec![first]);
+        });
+    }
+
     /// A pane closed in a tab that later joined another one by dragging
     /// reopens alone: the panes that stayed open aren't put in a second tab.
     #[gpui::test]
@@ -1881,6 +2116,31 @@ mod tests {
                 assert_eq!(holders, 1, "pane {pane}");
             }
             assert!(tabs[0].state.contains(&kept));
+        });
+    }
+
+    #[gpui::test]
+    fn a_restored_wsl_agent_keeps_a_session_path_missing_on_the_host(cx: &mut TestAppContext) {
+        let conversation = PathBuf::from(format!(
+            "/gs-restore-wsl-{}/conversation.jsonl",
+            std::process::id()
+        ));
+        assert!(!conversation.exists());
+        let saved = SavedPane {
+                keep: None, zterm: None, zterm_key: None, // zanagsu
+
+            kind: PaneKind::Agent,
+            cwd: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\shop"),
+            path: None,
+            session: Some(conversation),
+            title: Some("Saved conversation".into()),
+        };
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
+            let id = workspace
+                .restore_pane_in_space(0, &saved, window, cx)
+                .unwrap();
+            assert_eq!(workspace.saved_pane(id, cx).as_ref(), Some(&saved));
         });
     }
 

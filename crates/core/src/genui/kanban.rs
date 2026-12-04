@@ -4,7 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use super::diagram::{Errors, MAX_LABEL, MAX_TEXT, array, id_of, text, truncate};
-use super::edits::{Editable, fresh_id, list_names, plural};
+use super::edits::{Editable, Words, counted, fresh_id, list_names};
 use super::refs::CodeRef;
 
 pub const MAX_COLUMNS: usize = 12;
@@ -606,14 +606,28 @@ impl Editable for Board {
     }
 }
 
-/// "5 cards in 3 columns".
-pub fn card_count(board: &Board) -> String {
+/// "5 cards in 3 columns", in the interface language.
+pub fn card_count(board: &Board, text: &dyn Fn(&'static str) -> String) -> String {
     format!(
-        "{} in {}",
-        plural(board.cards.len(), "card"),
-        plural(board.columns.len(), "column")
+        "{} {} {}",
+        counted(board.cards.len(), CARDS, text),
+        text(IN),
+        counted(board.columns.len(), COLUMNS, text)
     )
 }
+
+const CARDS: Words = Words {
+    one: "genui.kanban.counts.cards.one",
+    other: "genui.kanban.counts.cards.other",
+};
+
+const COLUMNS: Words = Words {
+    one: "genui.kanban.counts.columns.one",
+    other: "genui.kanban.counts.columns.other",
+};
+
+/// What joins the cards to the columns.
+const IN: &str = "genui.kanban.counts.in";
 
 /// `{op: "dispatch", card, column, agent?}` and its sentence: the change
 /// an event adds for each card dropped into a `starts` column (the agent
@@ -648,6 +662,13 @@ mod tests {
     use super::*;
     use crate::genui::edits::Edits;
 
+    /// The text each key is drawn with in English: the header's words when the
+    /// interface language is the default one.
+    fn english() -> impl Fn(&'static str) -> String {
+        let catalog = crate::locale::Catalog::builtin();
+        move |key| catalog.text("en", key).to_string()
+    }
+
     fn sample() -> Board {
         Board::parse(&json!({
             "columns": [{"id": "todo", "label": "To do"}, {"id": "doing", "label": "Doing", "limit": 2}, "Done"],
@@ -681,7 +702,7 @@ mod tests {
         assert_eq!(order, vec!["c2", "docs", "c1", "c4"]);
         assert_eq!(b.card("c1").unwrap().tags, vec!["auth"]);
         assert_eq!(Board::parse(&b.to_value()).unwrap(), b);
-        assert_eq!(card_count(&b), "4 cards in 3 columns");
+        assert_eq!(card_count(&b, &english()), "4 cards in 3 columns");
     }
 
     #[test]

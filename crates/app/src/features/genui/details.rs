@@ -9,13 +9,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::diagram::{DiagramView, Selection};
-use super::view::{node_icon, node_tone, status_color, style_name};
-use crate::shared::ui;
+use super::view::{node_icon, node_tone, status_color};
+use crate::shared::ui::ScrollArea as _;
+use crate::shared::{language, ui};
 
 impl DiagramView {
     pub(super) fn render_details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -24,7 +25,10 @@ impl DiagramView {
         }
         let selection = self.selection.as_ref()?;
         let editable = !self.locked;
-        let action = |id: &'static str, icon: IconName, label: &'static str| {
+        let rename_label = language::text(cx, "genui.details.rename");
+        let ask_label = language::text(cx, "genui.details.ask");
+        let delete_label = language::text(cx, "genui.details.delete");
+        let action = |id: &'static str, icon: IconName, label: String| {
             Button::new(id)
                 .debug_selector(|| id.into())
                 .ghost()
@@ -33,16 +37,16 @@ impl DiagramView {
                 .icon(Icon::new(icon))
                 .label(label)
         };
-        let rename = action("genui-rename", IconName::Pencil, "Rename").on_click(cx.listener(
+        let rename = action("genui-rename", IconName::Pencil, rename_label).on_click(cx.listener(
             |this, _, window, cx| {
                 if let Some(selection) = this.selection.clone() {
                     this.start_rename(selection, window, cx);
                 }
             },
         ));
-        let ask = action("genui-ask", IconName::MessageSquare, "Ask about this")
+        let ask = action("genui-ask", IconName::MessageSquare, ask_label)
             .on_click(cx.listener(|this, _, _, cx| this.ask(cx)));
-        let delete = action("genui-delete", IconName::Trash, "Delete")
+        let delete = action("genui-delete", IconName::Trash, delete_label)
             .on_click(cx.listener(|this, _, _, cx| this.delete_selection(cx)));
         let text = |text: String| {
             div()
@@ -63,20 +67,12 @@ impl DiagramView {
                     .child(label),
             )
         };
-        let mut panel = ui::island(cx)
+        let mut panel = v_flex()
             .id("genui-details")
-            .absolute()
-            .top_2()
-            .right_2()
-            .w(rems(260. / 16.))
             .max_h(rems(320. / 16.))
-            .overflow_y_scroll()
+            .scroll_y()
             .p_3()
-            .gap_2()
-            .flex()
-            .flex_col()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation());
+            .gap_2();
         let weak = cx.entity().downgrade();
         let mut actions = h_flex().gap_1().flex_wrap();
         match selection {
@@ -90,8 +86,15 @@ impl DiagramView {
                 ));
                 if editable {
                     let (kind, status, group) = (node.kind, node.status, node.group.clone());
+                    let kind_field = language::text(cx, "genui.details.field.kind");
+                    let status_field = language::text(cx, "genui.details.field.status");
+                    let group_field = language::text(cx, "genui.details.field.group");
+                    let none = language::text(cx, "genui.details.none");
+                    let no_group = language::text(cx, "genui.details.no_group");
+                    let new_group = language::text(cx, "genui.details.new_group");
                     let pick =
-                        |field: &'static str,
+                        |id: &'static str,
+                         field: String,
                          label: String,
                          menu: Box<dyn Fn(PopupMenu) -> PopupMenu>| {
                             h_flex()
@@ -104,8 +107,8 @@ impl DiagramView {
                                         .child(field),
                                 )
                                 .child(
-                                    Button::new(SharedString::from(format!("genui-field-{field}")))
-                                        .debug_selector(|| format!("genui-field-{field}"))
+                                    Button::new(SharedString::from(format!("genui-field-{id}")))
+                                        .debug_selector(|| format!("genui-field-{id}"))
                                         .ghost()
                                         .xsmall()
                                         .label(label)
@@ -147,10 +150,11 @@ impl DiagramView {
                     let statuses = {
                         let item = item.clone();
                         let node = id.clone();
+                        let none = none.clone();
                         move |mut menu: PopupMenu| {
                             for s in [None].into_iter().chain(Status::ALL.map(Some)) {
                                 menu = menu.item(item(
-                                    s.map_or("none", Status::name).to_string(),
+                                    s.map_or_else(|| none.clone(), |s| s.name().to_string()),
                                     s == status,
                                     NodePatch {
                                         status: Some(s),
@@ -175,7 +179,7 @@ impl DiagramView {
                         let group = group.clone();
                         move |mut menu: PopupMenu| {
                             menu = menu.item(item(
-                                "No group".into(),
+                                no_group.clone(),
                                 group.is_none(),
                                 NodePatch {
                                     group: Some(None),
@@ -197,7 +201,7 @@ impl DiagramView {
                             let weak = weak.clone();
                             let node = node.clone();
                             menu.separator()
-                                .item(PopupMenuItem::new("New group…").on_click(
+                                .item(PopupMenuItem::new(new_group.clone()).on_click(
                                     move |_, window, cx| {
                                         let _ = weak.update(cx, |this, cx| {
                                             this.new_group_for(&node, window, cx)
@@ -209,16 +213,26 @@ impl DiagramView {
                     let group_label = group
                         .as_deref()
                         .map(|g| self.working.group(g).map_or(g, |g| g.label.as_str()))
-                        .unwrap_or("none")
-                        .to_string();
+                        .map_or_else(|| none.clone(), |label| label.to_string());
                     panel = panel
-                        .child(pick("kind", kind.name().to_string(), Box::new(kinds)))
+                        .child(pick(
+                            "kind",
+                            kind_field,
+                            kind.name().to_string(),
+                            Box::new(kinds),
+                        ))
                         .child(pick(
                             "status",
-                            status.map_or("none", Status::name).to_string(),
+                            status_field,
+                            status.map_or_else(|| none.clone(), |s| s.name().to_string()),
                             Box::new(statuses),
                         ))
-                        .child(pick("group", group_label, Box::new(group_menu)));
+                        .child(pick(
+                            "group",
+                            group_field,
+                            group_label,
+                            Box::new(group_menu),
+                        ));
                     if let Some(fields) = self.fields.as_ref().filter(|f| f.target == *selection) {
                         if let Some(tech) = &fields.tech {
                             panel = panel.child(field_input(tech));
@@ -277,11 +291,19 @@ impl DiagramView {
                     .when(editable, |d| d.child(delete));
             }
             Selection::Nodes(ids) => {
+                let nodes = language::text(
+                    cx,
+                    if ids.len() == 1 {
+                        "genui.details.nodes.one"
+                    } else {
+                        "genui.details.nodes.other"
+                    },
+                );
                 panel = panel.child(title(
                     Icon::new(IconName::SquareDashed)
                         .small()
                         .text_color(ui::accent()),
-                    format!("{} nodes", ids.len()),
+                    format!("{} {nodes}", ids.len()),
                 ));
                 panel = panel.child(text(
                     ids.iter()
@@ -289,12 +311,14 @@ impl DiagramView {
                         .collect::<Vec<_>>()
                         .join(", "),
                 ));
+                let group_action = language::text(cx, "genui.details.group");
                 actions = actions
                     .when(editable, |d| {
                         d.child(
-                            action("genui-group-selection", IconName::Group, "Group").on_click(
-                                cx.listener(|this, _, window, cx| this.group_selection(window, cx)),
-                            ),
+                            action("genui-group-selection", IconName::Group, group_action)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.group_selection(window, cx)
+                                })),
                         )
                     })
                     .child(ask)
@@ -319,19 +343,24 @@ impl DiagramView {
                     let current = edge.style;
                     let edge_id = edge.id.clone();
                     let weak = weak.clone();
+                    let style_labels: Vec<(EdgeStyle, String)> = EdgeStyle::ALL
+                        .iter()
+                        .map(|&style| (style, language::text(cx, style_key(style))))
+                        .collect();
                     panel = panel.child(
                         Button::new("genui-style")
                             .debug_selector(|| "genui-style".into())
                             .ghost()
                             .xsmall()
-                            .label(style_name(current))
+                            .label(language::text(cx, style_key(current)))
                             .dropdown_caret(true)
                             .dropdown_menu(move |mut menu, _, _| {
-                                for style in EdgeStyle::ALL {
+                                for entry in &style_labels {
+                                    let style = entry.0;
                                     let weak = weak.clone();
                                     let edge = edge_id.clone();
                                     menu = menu.item(
-                                        PopupMenuItem::new(style_name(style))
+                                        PopupMenuItem::new(entry.1.clone())
                                             .checked(style == current)
                                             .on_click(move |_, _, cx| {
                                                 let _ = weak.update(cx, |this, cx| {
@@ -344,7 +373,10 @@ impl DiagramView {
                             }),
                     );
                 } else {
-                    panel = panel.child(ui::chip(style_name(edge.style), ui::info()));
+                    panel = panel.child(ui::chip(
+                        language::text(cx, style_key(edge.style)),
+                        ui::info(),
+                    ));
                 }
                 panel = panel.when_some(edge.label.clone(), |d, label| d.child(text(label)));
                 actions = actions
@@ -360,15 +392,20 @@ impl DiagramView {
                     .iter()
                     .filter(|n| n.group.as_deref() == Some(id.as_str()))
                     .count();
+                let members_unit = language::text(
+                    cx,
+                    if members == 1 {
+                        "genui.details.nodes.one"
+                    } else {
+                        "genui.details.nodes.other"
+                    },
+                );
                 panel = panel
                     .child(title(
                         Icon::new(IconName::Group).small().text_color(ui::muted()),
                         group.label.clone(),
                     ))
-                    .child(text(format!(
-                        "{members} node{}",
-                        if members == 1 { "" } else { "s" }
-                    )));
+                    .child(text(format!("{members} {members_unit}")));
                 match self.fields.as_ref().filter(|f| f.target == *selection) {
                     Some(fields) => panel = panel.child(field_input(&fields.description)),
                     None => {
@@ -377,20 +414,31 @@ impl DiagramView {
                         })
                     }
                 }
+                let ungroup_action = language::text(cx, "genui.details.ungroup");
                 actions =
                     actions
                         .when(editable, |d| d.child(rename))
                         .child(ask)
                         .when(editable, |d| {
                             d.child(
-                                action("genui-delete", IconName::Ungroup, "Ungroup").on_click(
+                                action("genui-delete", IconName::Ungroup, ungroup_action).on_click(
                                     cx.listener(|this, _, _, cx| this.delete_selection(cx)),
                                 ),
                             )
                         });
             }
         }
-        Some(panel.child(actions).into_any_element())
+        Some(
+            ui::island(cx)
+                .absolute()
+                .top_2()
+                .right_2()
+                .w(rems(260. / 16.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(panel.child(actions))
+                .into_any_element(),
+        )
     }
 }
 
@@ -399,4 +447,15 @@ fn field_input(input: &Entity<gpui_kit::component::input::InputState>) -> Div {
     ui::field()
         .h(rems(28. / 16.))
         .child(Input::new(input).appearance(false).xsmall())
+}
+
+/// The key an edge's style is named by here. The canvas' own edge label
+/// still takes its English name from `view::style_name`.
+fn style_key(style: EdgeStyle) -> &'static str {
+    match style {
+        EdgeStyle::Sync => "genui.details.style.sync_call",
+        EdgeStyle::Async => "genui.details.style.async",
+        EdgeStyle::Data => "genui.details.style.data_flow",
+        EdgeStyle::Dependency => "genui.details.style.dependency",
+    }
 }

@@ -652,10 +652,15 @@ function fieldValue(field: Json, value: unknown): unknown {
 			return typeof value === "boolean" ? value : undefined;
 		case "select":
 		case "radio":
-			return typeof value === "string" && options.includes(value) ? value : undefined;
+			if (typeof value !== "string") return undefined;
+			return options.includes(value) ? value : field.custom === true ? cut(value.trim(), MAX.text) : undefined;
 		case "multiselect": {
-			if (!Array.isArray(value) || !value.every((v) => options.includes(v))) return undefined;
-			const chosen = options.filter((o) => value.includes(o));
+			if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) return undefined;
+			// One answer of the respondent's own when the field takes it, last.
+			const own = (value as string[]).filter((v) => !options.includes(v) && v.trim() !== "");
+			if (own.length > 0 && (field.custom !== true || own.length > 1)) return undefined;
+			const chosen: unknown[] = options.filter((o) => value.includes(o));
+			if (own.length === 1) chosen.push(cut(own[0].trim(), MAX.text));
 			if ((typeof min === "number" && chosen.length < min) || (typeof max === "number" && chosen.length > max)) return undefined;
 			return chosen;
 		}
@@ -698,6 +703,7 @@ function normalizeForm(raw: unknown): Json {
 		const field: Json = {
 			id, type, label: optionalText(f.label, MAX.text) ?? id, help: optionalText(f.help, MAX.text),
 			placeholder: optionalText(f.placeholder, MAX.label), required: f.required === true ? true : undefined,
+			custom: ["select", "multiselect", "radio"].includes(type) && f.custom === true ? true : undefined,
 			options: options.length > 0 ? options : undefined, min, max, step: step !== undefined && step > 0 ? step : undefined,
 		};
 		const fallback = fieldValue(field, f.default);
@@ -2228,7 +2234,7 @@ const Params = Type.Object({
 			`color (diagram nodes, groups, edges; state states and groups; sequence participants; erd tables; timeline tasks), drawn in the user's theme: ${COLORS.join("|")}; default: the kind's. ` +
 			`icon (diagram nodes, states, participants, tables; default: the kind's), a Lucide name: ${ICONS.join("|")}. Use color to group meaning (one color per layer or team) and icon to say what a thing is. ` +
 			`table: { columns: [{key,label?,type?: ${COLUMN_TYPES.join("|")},align?}], rows: [{id,cells:{key:value},ref?}], sort?: {column,direction:asc|desc}, editable?, selectable?, selection?: [row ids], live? }. ` +
-			`form: { fields: [{id,type: ${FIELD_TYPES.join("|")},label,help?,placeholder?,required?,options?: [value|{value,label}],min?,max?,step?,default?}], description?, submitLabel?, values? }. ` +
+			`form: { fields: [{id,type: ${FIELD_TYPES.join("|")},label,help?,placeholder?,required?,options?: [value|{value,label}],custom? (select|radio|multiselect: also accept one answer typed by the user),min?,max?,step?,default?}], description?, submitLabel?, values? }. ` +
 			"checklist: { items: [{id,label,done?,status?: pending|running|done|failed|skipped,note?,ref?,items?: [sub-items, one level]}], run?: true (a plan the user runs), live? }. " +
 			"kanban: { columns: [{id,label,limit?,starts?: true (a card dropped here asks you to dispatch a subagent)}], cards: [{id,title,column,description?,tags?,assignee?,ref?,agent?: {name?,task?},agentId?}] }. " +
 			"ref (any item that is code): { path: repo-relative, line?, endLine? } or \"path:line\". " +

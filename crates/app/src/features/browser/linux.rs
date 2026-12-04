@@ -61,13 +61,22 @@ pub(super) fn host(window: &Window) -> Result<Host, String> {
     }
 }
 
+struct FlushDisplay(gtk::gdk::Display);
+
+impl Drop for FlushDisplay {
+    fn drop(&mut self) {
+        self.0.flush();
+    }
+}
+
 pub(super) struct NativeView {
-    /// Dropped by hand, so its window's end can be sent right after.
-    webview: std::mem::ManuallyDrop<wry::WebView>,
+    webview: wry::WebView,
+    // Wry queues destruction on GTK's display; flush after the view drops.
+    _flush_display: FlushDisplay,
     /// The profile's WebKit context (its data folder); kept while the view lives.
     _context: Option<wry::WebContext>,
     /// Where it was last placed, and whether it showed.
-    placed: Option<(Bounds<Pixels>, bool)>,
+    placed: Option<(Bounds<Pixels>, u32, bool)>,
 }
 
 impl NativeView {
@@ -81,6 +90,8 @@ impl NativeView {
         relays: super::Relays,
     ) -> Result<Self, String> {
         GTK.clone()?;
+        let display = gtk::gdk::Display::default()
+            .ok_or_else(|| "The browser could not find a GTK display.".to_string())?;
         // Each profile is a WebKit context with a data folder of its own;
         // Private keeps nothing; Shared is the default every page used before.
         let mut context = (!profile.is_shared() && !profile.is_private())
@@ -106,47 +117,22 @@ impl NativeView {
             format!("The browser could not start: {error}. It needs WebKitGTK 4.1.")
         })?;
         Ok(Self {
-            webview: std::mem::ManuallyDrop::new(webview),
+            webview,
+            _flush_display: FlushDisplay(display),
             _context: context,
             placed: None,
         })
     }
 
-    pub(super) fn place(&mut self, _window: &Window, bounds: Bounds<Pixels>, visible: bool) {
-        if self.placed == Some((bounds, visible)) {
+    pub(super) fn place(&mut self, window: &Window, bounds: Bounds<Pixels>, visible: bool) {
+        let scale = window.scale_factor();
+        if self.placed == Some((bounds, scale.to_bits(), visible)) {
             return;
         }
-        // GTK only allocates a size to shown widgets, and showing the
-        // window wry wraps the page in sizes it to its natural size (about
-        // 200 px): the page must be shown when it gets its bounds, or it
-        // stays laid out at that size in a corner of the card. A page placed
-        // hidden at a new size (parked, or under a screen) is shown for the
-        // call and hidden again; it keeps its size.
-        let resized = self.placed.is_none_or(|(old, _)| old.size != bounds.size);
-        if visible || resized {
-            let _ = self.webview.set_visible(true);
-        }
-        let _ = self.webview.set_bounds(super::logical_rect(bounds));
-        if resized {
-            use gtk::prelude::*;
-            use wry::WebViewExtUnix as _;
-            // GTK's own idea of the window's size, for its later layouts.
-            if let Some(window) = self
-                .webview
-                .webview()
-                .toplevel()
-                .and_then(|w| w.downcast::<gtk::Window>().ok())
-            {
-                window.resize(
-                    bounds.size.width.as_f32().round().max(1.) as i32,
-                    bounds.size.height.as_f32().round().max(1.) as i32,
-                );
-            }
-        }
-        if !visible {
-            let _ = self.webview.set_visible(false);
-        }
-        self.placed = Some((bounds, visible));
+        // Showing the GTK root can trigger a fresh allocation; size it afterwards.
+        let _ = self.webview.set_visible(visible);
+        let _ = self.webview.set_bounds(x11_rect(bounds, scale));
+        self.placed = Some((bounds, scale.to_bits(), visible));
     }
 
     pub(super) fn load_url(&self, url: &str) {
@@ -202,19 +188,20 @@ impl NativeView {
     }
 }
 
-/// zanagsu: wry ends the page's X window on GDK's connection, where the
-/// request waits for GTK's loop to send it. The view going is often what
-/// stops that loop (the last view takes the pump with it: leaving a Tower
-/// tab, closing it), and then the page stayed painted over the window,
-/// dead: nothing drew it or read its clicks, and it covered what the app
-/// showed instead. Sent here.
-impl Drop for NativeView {
-    fn drop(&mut self) {
-        // SAFETY: dropped once, here; nothing reads it after.
-        unsafe { std::mem::ManuallyDrop::drop(&mut self.webview) };
-        if let Some(display) = gtk::gdk::Display::default() {
-            display.flush();
-        }
+fn x11_rect(bounds: Bounds<Pixels>, scale: f32) -> wry::Rect {
+    let x = bounds.origin.x.as_f32();
+    let y = bounds.origin.y.as_f32();
+    let left = (x * scale).round() as i32;
+    let top = (y * scale).round() as i32;
+    let right = ((x + bounds.size.width.as_f32()) * scale).round() as i32;
+    let bottom = ((y + bounds.size.height.as_f32()) * scale).round() as i32;
+    wry::Rect {
+        position: wry::dpi::PhysicalPosition::new(left, top).into(),
+        size: wry::dpi::PhysicalSize::new(
+            (right - left).max(0) as u32,
+            (bottom - top).max(0) as u32,
+        )
+        .into(),
     }
 }
 
@@ -249,4 +236,27 @@ fn surface_png(surface: gtk::cairo::Surface) -> Result<Vec<u8>, String> {
         })
         .map_err(|error| error.to_string())?;
     super::png_from_rgba(width, height, rgba)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{point, px, size};
+
+    #[test]
+    fn x11_placement_matches_gpui_physical_edges() {
+        let bounds = Bounds {
+            origin: point(px(22.), px(225.)),
+            size: size(px(531.), px(324.)),
+        };
+        let rect = x11_rect(bounds, 7. / 6.);
+        assert_eq!(
+            rect.position,
+            wry::dpi::PhysicalPosition::new(26, 263).into()
+        );
+        assert_eq!(
+            rect.size,
+            wry::dpi::PhysicalSize::new(619u32, 378u32).into()
+        );
+    }
 }

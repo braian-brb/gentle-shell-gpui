@@ -4,12 +4,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
 use crate::features::session::state::{BackendStatus, ModelInfo};
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::transcript::format_tokens;
 
@@ -124,18 +126,41 @@ impl SessionView {
         }
     }
 
+    /// The provisional default's label: its name once the catalog lists it,
+    /// else the id `settings.json` names.
+    fn provisional_label(&self, default: &gentle_core::agent_settings::DefaultModel) -> String {
+        self.models
+            .available
+            .iter()
+            .find(|m| {
+                m.id == default.model
+                    && default
+                        .provider
+                        .as_ref()
+                        .is_none_or(|provider| *provider == m.provider)
+            })
+            .map_or_else(|| default.model.clone(), |m| m.name.clone())
+    }
+
     pub(super) fn render_model_picker(
         &self,
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let weak = cx.entity().downgrade();
-        let label = self
-            .models
-            .current
-            .as_ref()
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| "No model".into());
+        // While the backend starts, the agent home's default stands in for
+        // "No model", muted and turning, until `get_state` names the real one.
+        let provisional = match self.backend.status {
+            BackendStatus::Starting | BackendStatus::Ready(_) if self.models.current.is_none() => {
+                self.models.provisional.shown()
+            }
+            _ => None,
+        };
+        let label = match (&self.models.current, provisional) {
+            (Some(model), _) => model.name.clone(),
+            (None, Some(default)) => self.provisional_label(default),
+            (None, None) => language::text(cx, "session.picker.no_model"),
+        };
         let dot = self
             .models
             .current
@@ -144,9 +169,20 @@ impl SessionView {
         let trigger = Button::new("model")
             .ghost()
             .xsmall()
-            .text_color(ui::info())
-            .tooltip("Choose model")
-            .child(div().size(rems(7. / 16.)).rounded_full().bg(dot))
+            .text_color(if provisional.is_some() {
+                ui::muted()
+            } else {
+                ui::info()
+            })
+            .tooltip(if provisional.is_some() {
+                language::text(cx, "session.picker.default_model_waiting")
+            } else {
+                language::text(cx, "session.picker.choose_model")
+            })
+            .map(|button| match provisional {
+                Some(_) => button.child(ui::spinner(Size::XSmall, ui::muted())),
+                None => button.child(div().size(rems(7. / 16.)).rounded_full().bg(dot)),
+            })
             .child(
                 div()
                     .min_w_0()
@@ -162,18 +198,20 @@ impl SessionView {
         let search = self.model_search.clone();
         let has_any = !self.models.available.is_empty();
         let loading = models_loading(self.models.loaded, &self.backend.status);
-        let (empty_message, show_sign_in) = model_picker_empty_state(loading, has_any);
+        let (empty_key, show_sign_in) = model_picker_empty_state(loading, has_any);
         // A tab in a backend signs in there: say where.
         let empty_message = match &self.runs_on {
             Some(choice)
                 if !has_any && !loading && *choice != gentle_core::backend::Backend::Local =>
             {
                 format!(
-                    "No models yet. Gentle Shell on {} signs in there: /login.",
-                    choice.label()
+                    "{} {} {}",
+                    language::text(cx, "session.picker.sign_in_there.prefix"),
+                    choice.label(),
+                    language::text(cx, "session.picker.sign_in_there.suffix"),
                 )
             }
-            _ => empty_message.to_string(),
+            _ => language::text(cx, empty_key),
         };
         let content_weak = weak.clone();
         let scroll = self.live.model_scroll.clone();
@@ -190,6 +228,14 @@ impl SessionView {
             .appearance(false)
             .content(move |_, _, cx| {
                 let weak = content_weak.clone();
+                let sign_in_label = language::text(
+                    cx,
+                    if has_any {
+                        "session.picker.sign_in_another"
+                    } else {
+                        "session.picker.sign_in_provider"
+                    },
+                );
                 let mut list = v_flex()
                     .id("model-list")
                     .max_h(rems(340. / 16.))
@@ -250,7 +296,12 @@ impl SessionView {
                             })
                             .when(model.reasoning, |this| {
                                 this.child(
-                                    ui::chip("reasoning", ui::petal()).border_0().rounded_full(),
+                                    ui::chip(
+                                        language::text(cx, "session.picker.reasoning"),
+                                        ui::petal(),
+                                    )
+                                    .border_0()
+                                    .rounded_full(),
                                 )
                             })
                             .when(is_current, |this| {
@@ -293,7 +344,7 @@ impl SessionView {
                                 .child(div().flex_1().child(Input::new(&search).appearance(false))),
                         ),
                     )
-                    .child(list)
+                    .child(div().relative().child(list).vertical_scrollbar(&scroll))
                     .children(show_sign_in.then(|| {
                         div().p(rems(6. / 16.)).child(
                             Button::new("picker-sign-in")
@@ -301,11 +352,7 @@ impl SessionView {
                                 .small()
                                 .w_full()
                                 .icon(Icon::new(IconName::LogIn))
-                                .label(if has_any {
-                                    "Sign in to another provider…"
-                                } else {
-                                    "Sign in to a provider…"
-                                })
+                                .label(sign_in_label)
                                 .on_click(move |_, window, cx| {
                                     let _ = sign_in.update(cx, |this, cx| {
                                         this.set_model_picker(false, window, cx);
@@ -333,13 +380,15 @@ fn models_loading(loaded: bool, status: &BackendStatus) -> bool {
     !loaded && matches!(status, BackendStatus::Starting | BackendStatus::Ready(_))
 }
 
+/// The text the list shows while it is empty, as its key, and whether the
+/// card offers to sign in to another provider.
 fn model_picker_empty_state(loading: bool, has_any: bool) -> (&'static str, bool) {
     if has_any {
-        ("No models match.", true)
+        ("session.picker.no_models_match", true)
     } else if loading {
-        ("Loading models…", false)
+        ("session.picker.loading", false)
     } else {
-        ("No models yet. Sign in to a provider.", true)
+        ("session.picker.no_models_yet", true)
     }
 }
 
@@ -352,7 +401,7 @@ mod tests {
     fn model_picker_empty_state_loading() {
         assert_eq!(
             model_picker_empty_state(true, false),
-            ("Loading models…", false)
+            ("session.picker.loading", false)
         );
     }
 
@@ -360,12 +409,12 @@ mod tests {
     fn model_picker_empty_state_preserves_loaded_and_search_states() {
         assert_eq!(
             model_picker_empty_state(false, false),
-            ("No models yet. Sign in to a provider.", true)
+            ("session.picker.no_models_yet", true)
         );
         for loading in [false, true] {
             assert_eq!(
                 model_picker_empty_state(loading, true),
-                ("No models match.", true)
+                ("session.picker.no_models_match", true)
             );
         }
     }

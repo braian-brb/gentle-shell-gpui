@@ -7,6 +7,7 @@ use gpui_kit::*;
 
 use super::{INPUT_LINES, OUTPUT, STEP, fold_key, head_slice, tail_slice};
 use crate::features::session::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
 
 impl SessionView {
@@ -19,10 +20,13 @@ impl SessionView {
         lines: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let look = custom_look(kind, details);
+        let look = custom_look(kind, details, cx);
         let key = fold_key(ix, 0, OUTPUT);
         let open = self.expanded.contains(&key);
         let more = lines.saturating_sub(INPUT_LINES);
+        let show_less = language::text(cx, "session.cards.show_less");
+        let more_lines = language::text(cx, "session.cards.more_lines");
+        let not_shown = language::text(cx, "session.cards.more_lines_hidden");
         let body = match look.body {
             CustomBody::Markdown => self.markdown.get(&(ix, 0)).map(|(state, ..)| {
                 div()
@@ -65,7 +69,7 @@ impl SessionView {
                                 div()
                                     .text_size(rems(11. / 16.))
                                     .text_color(ui::faint())
-                                    .child(format!("… {hidden} more lines not shown")),
+                                    .child(format!("… {hidden} {not_shown}")),
                             )
                         })
                         .child(
@@ -103,9 +107,9 @@ impl SessionView {
                 this.child(div().pb_1().child(self.fold_toggle(
                     key,
                     if open {
-                        "Show less".into()
+                        show_less.clone()
                     } else {
-                        format!("{more} more lines")
+                        format!("{more} {more_lines}")
                     },
                     open,
                     cx,
@@ -214,10 +218,10 @@ pub(in crate::features::session) fn markdown_custom(kind: &str) -> bool {
     kind == "gentle-agents.result"
 }
 
-fn custom_look(kind: &str, details: &serde_json::Value) -> CustomLook {
-    let look = |icon, title: &str, tone| CustomLook {
+fn custom_look(kind: &str, details: &serde_json::Value, cx: &App) -> CustomLook {
+    let look = |icon, title: String, tone| CustomLook {
         icon,
-        title: title.to_string(),
+        title,
         tone,
         badge: None,
         body: CustomBody::Head,
@@ -236,7 +240,10 @@ fn custom_look(kind: &str, details: &serde_json::Value) -> CustomLook {
                 title: agent["agent"]
                     .as_str()
                     .filter(|a| !a.is_empty())
-                    .map_or("Agent answer".into(), str::to_string),
+                    .map_or_else(
+                        || language::text(cx, "session.cards.agent_answer"),
+                        str::to_string,
+                    ),
                 tone,
                 badge: status.map(|s| (s.replace('_', " "), tone)),
                 body: CustomBody::Markdown,
@@ -246,29 +253,33 @@ fn custom_look(kind: &str, details: &serde_json::Value) -> CustomLook {
             let agent = details["gentleAgents"]["agent"]
                 .as_str()
                 .filter(|a| !a.is_empty());
-            let title = agent.map_or("Message".into(), |a| format!("{a} message"));
-            look(IconName::MessageSquare, &title, Tone::Info)
+            let title = agent.map_or_else(
+                || language::text(cx, "session.cards.message"),
+                |a| format!("{} {a}", language::text(cx, "session.cards.message_from")),
+            );
+            look(IconName::MessageSquare, title, Tone::Info)
         }
         // background-jobs-tools.ts: `{gentleJobs: {label, status, exitCode, kind, event}}`.
         "gentle-jobs.notice" => {
             let job = &details["gentleJobs"];
             let fallback = if job["kind"] == "monitor" {
-                "Monitor"
+                language::text(cx, "session.cards.monitor")
             } else {
-                "Background job"
+                language::text(cx, "session.cards.background_job")
             };
             let title = job["label"]
                 .as_str()
                 .or(job["command"].as_str())
                 .filter(|l| !l.is_empty())
-                .unwrap_or(fallback);
+                .unwrap_or(&fallback);
             let exit = job["exitCode"].as_i64();
             let (tone, badge) = if job["event"] == "events" {
                 (Tone::Info, None)
             } else {
+                let exit_label = language::text(cx, "session.cards.exit_code");
                 match (job["status"].as_str(), exit) {
-                    (Some("exited"), Some(0)) => (Tone::Success, Some("exit 0".to_string())),
-                    (_, Some(code)) => (Tone::Danger, Some(format!("exit {code}"))),
+                    (Some("exited"), Some(0)) => (Tone::Success, Some(format!("{exit_label} 0"))),
+                    (_, Some(code)) => (Tone::Danger, Some(format!("{exit_label} {code}"))),
                     (Some(status), None) => (Tone::Danger, Some(status.replace('_', " "))),
                     (None, None) => (Tone::Muted, None),
                 }
@@ -281,25 +292,40 @@ fn custom_look(kind: &str, details: &serde_json::Value) -> CustomLook {
                 body: CustomBody::Tail,
             }
         }
-        "gentle-pi.review-preflight" => look(IconName::ShieldCheck, "Review preflight", Tone::Info),
-        "gentle-pi.exploration-budget" => look(IconName::Gauge, "Exploration budget", Tone::Info),
+        "gentle-pi.review-preflight" => look(
+            IconName::ShieldCheck,
+            language::text(cx, "session.cards.review_preflight"),
+            Tone::Info,
+        ),
+        "gentle-pi.exploration-budget" => look(
+            IconName::Gauge,
+            language::text(cx, "session.cards.exploration_budget"),
+            Tone::Info,
+        ),
         "gentle-pi.verifier-settle-reminder" => look(
             IconName::TriangleAlert,
-            "Verification reminder",
+            language::text(cx, "session.cards.verification_reminder"),
             Tone::Warning,
         ),
-        other => look(IconName::Info, other, Tone::Muted),
+        other => look(IconName::Info, other.to_string(), Tone::Muted),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CustomBody, Tone, custom_look};
+    use super::{CustomBody, CustomLook, Tone, custom_look};
+    use gpui_kit::TestAppContext;
     use serde_json::json;
 
-    #[test]
-    fn custom_cards_read_extension_details() {
-        let answer = custom_look(
+    /// A card's look with the interface language never chosen, so English.
+    fn look(cx: &mut TestAppContext, kind: &str, details: &serde_json::Value) -> CustomLook {
+        cx.update(|cx| custom_look(kind, details, cx))
+    }
+
+    #[gpui::test]
+    fn custom_cards_read_extension_details(cx: &mut TestAppContext) {
+        let answer = look(
+            cx,
             "gentle-agents.result",
             &json!({"gentleAgents": {"agent": "explorer", "status": "completed"}}),
         );
@@ -307,49 +333,53 @@ mod tests {
         assert_eq!(answer.tone, Tone::Success);
         assert_eq!(answer.badge, Some(("completed".into(), Tone::Success)));
         assert_eq!(answer.body, CustomBody::Markdown);
-        let failed = custom_look(
+        let failed = look(
+            cx,
             "gentle-agents.result",
             &json!({"gentleAgents": {"agent": "reviewer", "status": "timed_out"}}),
         );
         assert_eq!(failed.tone, Tone::Danger);
         assert_eq!(failed.badge, Some(("timed out".into(), Tone::Danger)));
         assert_eq!(
-            custom_look("gentle-agents.result", &json!(null)).title,
+            look(cx, "gentle-agents.result", &json!(null)).title,
             "Agent answer"
         );
 
-        let job = custom_look(
+        let job = look(
+            cx,
             "gentle-jobs.notice",
             &json!({"gentleJobs": {"label": "npm test", "status": "exited", "exitCode": 1}}),
         );
         assert_eq!(job.title, "npm test");
         assert_eq!(job.badge, Some(("exit 1".into(), Tone::Danger)));
         assert_eq!(job.body, CustomBody::Tail);
-        let ok = custom_look(
+        let ok = look(
+            cx,
             "gentle-jobs.notice",
             &json!({"gentleJobs": {"kind": "monitor", "status": "exited", "exitCode": 0}}),
         );
         assert_eq!(ok.title, "Monitor");
         assert_eq!(ok.tone, Tone::Success);
-        let events = custom_look(
+        let events = look(
+            cx,
             "gentle-jobs.notice",
             &json!({"gentleJobs": {"label": "watch", "event": "events", "status": "running"}}),
         );
         assert_eq!((events.tone, events.badge), (Tone::Info, None));
 
         assert_eq!(
-            custom_look("gentle-pi.review-preflight", &json!({})).title,
+            look(cx, "gentle-pi.review-preflight", &json!({})).title,
             "Review preflight"
         );
         assert_eq!(
-            custom_look("gentle-pi.exploration-budget", &json!({})).title,
+            look(cx, "gentle-pi.exploration-budget", &json!({})).title,
             "Exploration budget"
         );
-        let reminder = custom_look("gentle-pi.verifier-settle-reminder", &json!({}));
+        let reminder = look(cx, "gentle-pi.verifier-settle-reminder", &json!({}));
         assert_eq!(
             (reminder.title.as_str(), reminder.tone),
             ("Verification reminder", Tone::Warning)
         );
-        assert_eq!(custom_look("some.type", &json!({})).title, "some.type");
+        assert_eq!(look(cx, "some.type", &json!({})).title, "some.type");
     }
 }

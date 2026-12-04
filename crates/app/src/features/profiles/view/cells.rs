@@ -14,17 +14,18 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::profiles::{ALL_ROW, ProfilesView};
+use crate::shared::language;
 use crate::shared::ui;
 
 use super::{EFFORT_W, TIER_W};
 
 impl ProfilesView {
-    pub(in crate::features::profiles) fn inherit_label(&self, key: &str) -> &'static str {
+    pub(in crate::features::profiles) fn inherit_label(&self, key: &str, cx: &App) -> String {
         match key {
-            ORCHESTRATOR => "leave untouched",
-            ALL_ROW => "inherit",
-            k if is_review_role(k) => "Pi persisted default model",
-            _ => "inherit",
+            ORCHESTRATOR => language::text(cx, "profiles.cell.leave_untouched"),
+            ALL_ROW => language::text(cx, "profiles.cell.inherit"),
+            k if is_review_role(k) => language::text(cx, "profiles.cell.pi_persisted_model"),
+            _ => language::text(cx, "profiles.cell.inherit"),
         }
     }
 
@@ -60,12 +61,14 @@ impl ProfilesView {
 
     pub(super) fn render_model_cell(&self, key: &str, cx: &mut Context<Self>) -> AnyElement {
         let current = self.current_value(key, |e| &e.model);
-        let inherit = self.inherit_label(key);
+        let inherit = self.inherit_label(key, cx);
         let label = match &current {
             Ok(Some(model)) => model.clone(),
-            Ok(None) if key != ORCHESTRATOR && is_review_role(key) => "Pi default".into(),
-            Ok(None) => inherit.to_string(),
-            Err(()) => "mixed".into(),
+            Ok(None) if key != ORCHESTRATOR && is_review_role(key) => {
+                language::text(cx, "profiles.cell.pi_default")
+            }
+            Ok(None) => inherit.clone(),
+            Err(()) => language::text(cx, "profiles.cell.mixed"),
         };
         let edited = self.is_edited(key, |e| &e.model);
         let color = if edited {
@@ -108,7 +111,7 @@ impl ProfilesView {
                 .px_2()
                 .text_xs()
                 .text_color(ui::faint())
-                .child("follows model")
+                .child(language::text(cx, "profiles.cell.follows_model"))
                 .into_any_element();
         }
         let supported = if key == ALL_ROW {
@@ -137,9 +140,9 @@ impl ProfilesView {
                 }
                 _ => level.clone(),
             },
-            Ok(None) if is_review_role(key) => "Pi default".into(),
-            Ok(None) => "inherit".into(),
-            Err(()) => "mixed".into(),
+            Ok(None) if is_review_role(key) => language::text(cx, "profiles.cell.pi_default"),
+            Ok(None) => language::text(cx, "profiles.cell.inherit"),
+            Err(()) => language::text(cx, "profiles.cell.mixed"),
         };
         let edited = self.is_edited(key, |e| &e.thinking);
         let color = if edited {
@@ -155,9 +158,9 @@ impl ProfilesView {
             .filter(|l| supported.as_ref().is_none_or(|s| s.contains(l)))
             .collect();
         let inherit = if is_review_role(key) {
-            "Pi persisted default effort"
+            language::text(cx, "profiles.cell.pi_persisted_effort")
         } else {
-            "Inherit effort"
+            language::text(cx, "profiles.cell.inherit_effort")
         };
         let weak = cx.entity().downgrade();
         let toggle = weak.clone();
@@ -238,7 +241,7 @@ impl ProfilesView {
                             });
                         })
                 };
-                let rows = std::iter::once(row(0, inherit.into(), None)).chain(
+                let rows = std::iter::once(row(0, inherit.clone().into(), None)).chain(
                     options
                         .iter()
                         .enumerate()
@@ -287,7 +290,7 @@ impl ProfilesView {
         }
         if !self.fast_capable(model) {
             let text = match tier {
-                Some(tier) => format!("{tier} (n/a)"),
+                Some(tier) => format!("{tier}{}", language::text(cx, "profiles.cell.na_suffix")),
                 None => "—".into(),
             };
             return cell
@@ -307,11 +310,11 @@ impl ProfilesView {
                 .when(edited, |b| b.text_color(ui::warning()))
                 .icon(Icon::new(IconName::Zap).when(fast, |i| i.text_color(ui::champagne())))
                 .label(match tier {
-                    Some("fast") => "Fast",
-                    Some(_) => "Standard",
-                    None => "Standard",
+                    Some("fast") => language::text(cx, "profiles.cell.fast"),
+                    Some(_) => language::text(cx, "profiles.cell.standard"),
+                    None => language::text(cx, "profiles.cell.standard"),
                 })
-                .tooltip("OpenAI Fast (service_tier priority): 2.5x subscription usage or 2x purchased credits")
+                .tooltip(language::text(cx, "profiles.cell.fast_tip"))
                 .disabled(self.busy)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_tier(&key, cx))),
         )

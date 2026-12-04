@@ -23,7 +23,7 @@ use gpui_kit::*;
 use super::canvas::{self, Canvas, Drawn, Head, Shape, moved};
 use super::look;
 use super::panel::{Body, PanelView};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 pub(super) enum SeqDrag {
     /// A participant's header moving sideways (`x`: the pointer, diagram units).
@@ -593,7 +593,7 @@ impl PanelView {
             empty: shown
                 .participants
                 .is_empty()
-                .then_some("Nothing drawn yet. Add a participant with +."),
+                .then_some("genui.sequence.empty"),
         }
     }
 
@@ -605,9 +605,16 @@ impl PanelView {
     ) -> Option<AnyElement> {
         let (what, id) = key.split_once(':')?;
         let id = id.to_string();
+        let ask_label = language::text(cx, "genui.sequence.ask");
+        let delete_label = language::text(cx, "genui.sequence.delete");
         let rename = {
             let key = key.to_string();
-            canvas::action("genui-seq-rename", IconName::Pencil, "Rename").on_click(
+            canvas::action(
+                "genui-seq-rename",
+                IconName::Pencil,
+                language::text(cx, "genui.sequence.rename"),
+            )
+            .on_click(
                 cx.listener(move |this, _, window, cx| this.sequence_rename(&key, window, cx)),
             )
         };
@@ -638,7 +645,7 @@ impl PanelView {
                     ),
                     canvas::actions(vec![
                         rename,
-                        canvas::action("genui-seq-ask", IconName::MessageSquare, "Ask about this")
+                        canvas::action("genui-seq-ask", IconName::MessageSquare, ask_label.clone())
                             .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
                     ]),
                 ],
@@ -658,11 +665,12 @@ impl PanelView {
             m.label.clone()
         };
         let subject = format!("message “{title}”");
+        let step = language::text(cx, "genui.sequence.step");
         let mut rows = vec![
             div()
                 .text_color(ui::muted())
                 .child(format!(
-                    "{} → {} · step {}",
+                    "{} → {} · {step} {}",
                     who(&m.from),
                     who(&m.to),
                     shown.index(&id).map_or(0, |i| i + 1)
@@ -694,9 +702,9 @@ impl PanelView {
         let gone = id.clone();
         rows.push(canvas::actions(vec![
             rename,
-            canvas::action("genui-seq-ask", IconName::MessageSquare, "Ask about this")
+            canvas::action("genui-seq-ask", IconName::MessageSquare, ask_label.clone())
                 .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
-            canvas::action("genui-seq-delete", IconName::Trash, "Delete")
+            canvas::action("genui-seq-delete", IconName::Trash, delete_label.clone())
                 .on_click(cx.listener(move |this, _, _, cx| this.remove_message(&gone, cx))),
         ]));
         Some(canvas::details(

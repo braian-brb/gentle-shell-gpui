@@ -2,11 +2,11 @@
 //! own CPU and memory, the frames it asked for, its polls, every tab's
 //! backend with the whole process tree under it, and how long each tab's
 //! backend took to start), grouping a process table into those trees, and
-//! the report that ranks a recording.
+//! the report that ranks a recording; and the crash log's entries.
 //!
 //! A sample holds only numbers, source locations and executable names:
 //! never prompts, paths, arguments or project names, so a recording can be
-//! shared as is.
+//! shared as is. A crash entry's panic message may quote text from the app.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -65,7 +65,7 @@ pub struct AppSample {
     pub rss_mb: f64,
     pub windows: usize,
     /// The active theme and how much its scene moves now (the motion
-    /// choice eased by the power state).
+    /// choice eased by the power state, or `Hidden` with its decorations off).
     pub theme: String,
     pub motion: String,
     /// Frames asked for per second, by the source line that asked.
@@ -268,6 +268,60 @@ pub fn stale(names: &[String], keep: usize) -> Vec<String> {
     recordings.sort();
     let excess = recordings.len().saturating_sub(keep);
     recordings.into_iter().take(excess).cloned().collect()
+}
+
+/// The longest panic message a crash log entry keeps, in bytes.
+pub const CRASH_MESSAGE_MAX: usize = 4096;
+
+/// One panic, as the crash log (`crash.log` in the app's folder) records it.
+/// Unlike a recording, its message may quote text from the app.
+#[derive(Debug, Clone, Copy)]
+pub struct Crash<'a> {
+    pub unix_ms: u64,
+    pub version: &'a str,
+    pub thread: &'a str,
+    /// `file:line:column` of the panic.
+    pub location: &'a str,
+    pub message: &'a str,
+    /// Where the executable is loaded (Windows): a frame's address minus it
+    /// is the "Fault offset" Windows' event log reports.
+    pub image_base: Option<usize>,
+    pub backtrace: &'a str,
+}
+
+/// A crash log entry: a `===` line with the time (UTC), version and system,
+/// then where it panicked and why, and the backtrace; a blank line ends it.
+pub fn crash_entry(crash: &Crash) -> String {
+    let seconds = (crash.unix_ms / 1000) as i64;
+    let (year, month, day) =
+        crate::usage::time::civil_from_days(seconds.div_euclid(crate::usage::time::DAY));
+    let of_day = seconds.rem_euclid(crate::usage::time::DAY);
+    let message = if crash.message.len() > CRASH_MESSAGE_MAX {
+        let end = crash.message.floor_char_boundary(CRASH_MESSAGE_MAX);
+        format!("{}…", &crash.message[..end])
+    } else {
+        crash.message.to_string()
+    };
+    let mut entry = format!(
+        "=== {year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z gentle-shell-gpui {} ({} {})\n\
+         thread '{}' panicked at {}:\n{message}\n",
+        of_day / 3600,
+        of_day / 60 % 60,
+        of_day % 60,
+        crash.unix_ms % 1000,
+        crash.version,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        crash.thread,
+        crash.location,
+    );
+    if let Some(base) = crash.image_base {
+        entry.push_str(&format!("image base: {base:#x}\n"));
+    }
+    entry.push_str("backtrace:\n");
+    entry.push_str(crash.backtrace.trim_end());
+    entry.push_str("\n\n");
+    entry
 }
 
 fn round(value: f32) -> f32 {
@@ -833,5 +887,53 @@ mod tests {
             report.contains("\nBackend startup (ms; \"at\" counts from launch, steps from the tab's start)\n  not recorded\n"),
             "{report}"
         );
+    }
+
+    fn crash(message: &str) -> Crash<'_> {
+        Crash {
+            // 2026-12-02 09:49:33.042 UTC
+            unix_ms: (crate::usage::time::days_from_civil(2026, 12, 2) * 86_400 + 35_373) as u64
+                * 1000
+                + 42,
+            version: "0.1.30",
+            thread: "main",
+            location: "crates/app/src/main.rs:12:5",
+            message,
+            image_base: None,
+            backtrace: "   0: std::backtrace::Backtrace::force_capture\n",
+        }
+    }
+
+    #[test]
+    fn a_crash_entry_says_when_where_and_why() {
+        let entry = crash_entry(&crash("index out of bounds"));
+        let platform = format!("({} {})", std::env::consts::OS, std::env::consts::ARCH);
+        assert_eq!(
+            entry,
+            format!(
+                "=== 2026-12-02T09:49:33.042Z gentle-shell-gpui 0.1.30 {platform}\n\
+                 thread 'main' panicked at crates/app/src/main.rs:12:5:\n\
+                 index out of bounds\n\
+                 backtrace:\n   0: std::backtrace::Backtrace::force_capture\n\n"
+            )
+        );
+        let with_base = crash_entry(&Crash {
+            image_base: Some(0x7ff6_1234_0000),
+            ..crash("boom")
+        });
+        assert!(
+            with_base.contains("boom\nimage base: 0x7ff612340000\nbacktrace:\n"),
+            "{with_base}"
+        );
+    }
+
+    #[test]
+    fn a_long_crash_message_is_cut_on_a_character() {
+        // `é` is two bytes: the limit falls in the middle of one.
+        let long = format!("x{}", "é".repeat(CRASH_MESSAGE_MAX));
+        let entry = crash_entry(&crash(&long));
+        let message = entry.lines().nth(2).unwrap();
+        assert!(message.ends_with("é…"), "{message}");
+        assert!(message.len() <= CRASH_MESSAGE_MAX + '…'.len_utf8());
     }
 }

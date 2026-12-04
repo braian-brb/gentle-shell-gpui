@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenu, ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -18,9 +19,11 @@ use gpui_kit::*;
 use super::attachments;
 use super::state::BackendStatus;
 use super::{CONTEXT, SessionView};
+use crate::shared::language;
 use crate::shared::overlay::LiveSlots;
 use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
+use gentle_core::todo_view::TodoStyle;
 use gentle_core::tools;
 use gentle_core::transcript::steps::{self, StepKind};
 use gentle_core::transcript::{Block, Item, NoticeLevel, ToolStatus, assistant_visible};
@@ -47,6 +50,9 @@ mod review;
 mod session_details;
 mod slash_menu;
 mod todo_island;
+/// Room the message rail takes on the conversation's left edge.
+const RAIL_GUTTER: f32 = 18.;
+pub(super) mod todo_styles;
 mod transcript_list;
 
 pub(super) use activity::parse_rate_limit;
@@ -55,7 +61,7 @@ pub(super) use draft::DraftShare;
 use live::{ConfirmedSkill, Span, TICK, label_stamp, on_indicator_clock, ticker_needed, track};
 pub(super) use live::{Live, RateLimit, grid_wait};
 pub(super) use path_menu::PathMenu;
-pub(super) use paths::PathLookup;
+pub(super) use paths::{PathLookup, ToolPath};
 pub(super) use transcript_list::TranscriptList;
 use transcript_list::{GroupRow, HeaderKey, Prepared, Row, Tail};
 
@@ -109,6 +115,23 @@ const USER_SLACK: usize = 2;
 /// Pane widths below which the composer sheds secondary chrome.
 const NARROW: f32 = 520.;
 const TINY: f32 = 420.;
+/// The composer's widest width (rem-scaled, as `NARROW`).
+const COMPOSER_MAX: f32 = 720.;
+
+/// The space between the pane's sides and the composer: less in a narrow
+/// pane.
+fn composer_gutter(narrow: bool) -> Rems {
+    rems(if narrow { 12. } else { 24. } / 16.)
+}
+
+/// The composer's width in a pane `pane` px wide: the pane less its gutters
+/// (see [`composer_gutter`]), up to `COMPOSER_MAX`.
+fn composer_width(pane: f32, rem_size: Pixels) -> Pixels {
+    let narrow = pane < f32::from(rems(NARROW / 16.).to_pixels(rem_size));
+    let gutter = f32::from(composer_gutter(narrow).to_pixels(rem_size));
+    let max = f32::from(rems(COMPOSER_MAX / 16.).to_pixels(rem_size));
+    px((pane - 2. * gutter).min(max).max(0.))
+}
 
 /// The agent tab as one drop target: files dropped anywhere on it attach
 /// (S10), whoever dragged them.
@@ -329,6 +352,7 @@ impl SessionView {
             self.sync_markdown(from, cx);
             self.track_live(from);
             self.list.prepare(&self.transcript.items, from);
+            self.sync_tool_paths(from, dirty.reset, cx);
             // Items from `from` on were re-weighed as ordinary text: a
             // confirmed skill row stays weighed collapsed (same `original`
             // the first confirmation used), and a confirmation whose item
@@ -500,8 +524,9 @@ impl SessionView {
 
     /// A Markdown block of the conversation: its drawn Mermaid diagrams as
     /// images, code spans naming a file as paths ([`paths`]), and under it
-    /// the renderer's banner while diagrams can't be drawn (`id` names its
-    /// button).
+    /// the renderer's banner while diagrams can't be drawn (`id` names the
+    /// block and its button). Right-clicking it while text is selected
+    /// offers Copy.
     pub(super) fn markdown_view(
         &self,
         state: &Entity<TextViewState>,
@@ -509,7 +534,7 @@ impl SessionView {
         id: impl Into<ElementId>,
         segment_key: (usize, usize),
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> ContextMenu<Stateful<Div>> {
         let diagrams = self.diagrams.clone();
         let mermaid = has_mermaid(text);
         let blocks = if mermaid {
@@ -616,10 +641,14 @@ impl SessionView {
                                             ),
                                     )
                                     .when_some(preview, |card, (_, count)| {
+                                        let lines = language::text(cx, "session.view.lines");
                                         let count_label = if open {
-                                            format!("{count} lines")
+                                            format!("{count} {lines}")
                                         } else {
-                                            format!("12 of {count} lines")
+                                            format!(
+                                                "12 {} {count} {lines}",
+                                                language::text(cx, "session.view.of")
+                                            )
                                         };
                                         let count_selector = format!(
                                             "answer-code-count-{}-{}-{}-{}",
@@ -635,11 +664,15 @@ impl SessionView {
                                             key.1,
                                             key.2
                                         );
-                                        let label = if open { "Show less" } else { "Show more" };
-                                        let tip = if open {
-                                            "Click to collapse"
+                                        let label = if open {
+                                            language::text(cx, "session.cards.show_less")
                                         } else {
-                                            "Click to expand"
+                                            language::text(cx, "session.view.show_more")
+                                        };
+                                        let tip = if open {
+                                            language::text(cx, "session.view.click_to_collapse")
+                                        } else {
+                                            language::text(cx, "session.view.click_to_expand")
                                         };
                                         card.child(
                                             h_flex()
@@ -656,7 +689,7 @@ impl SessionView {
                                                         .gap_1()
                                                         .hover(|s| s.text_color(ui::fg()))
                                                         .tooltip(move |window, cx| {
-                                                            ui::tooltip(tip).build(window, cx)
+                                                            ui::tooltip(tip.clone()).build(window, cx)
                                                         })
                                                         .child(
                                                             Icon::new(if open {
@@ -668,10 +701,13 @@ impl SessionView {
                                                         )
                                                         .child(
                                                             div()
-                                                                .debug_selector(move || {
-                                                                    format!(
-                                                                        "answer-code-label-{label}"
-                                                                    )
+                                                                .debug_selector({
+                                                                    let label = label.clone();
+                                                                    move || {
+                                                                        format!(
+                                                                            "answer-code-label-{label}"
+                                                                        )
+                                                                    }
                                                                 })
                                                                 .child(label),
                                                         )
@@ -729,7 +765,28 @@ impl SessionView {
                 );
             }
         }
-        column.children(crate::features::files::mermaid_banner(blocks, id, cx))
+        let view = cx.entity().downgrade();
+        let id = id.into();
+        column
+            .id(id.clone())
+            .debug_selector(|| format!("answer-{}-{}", segment_key.0, segment_key.1))
+            .children(crate::features::files::mermaid_banner(blocks, id, cx))
+            .context_menu(move |menu, window, cx| {
+                let text = gpui_kit::base::TextSelection::selected_text(window, cx);
+                let text = text.trim();
+                if text.is_empty() {
+                    // An empty menu doesn't open.
+                    return menu;
+                }
+                let (text, view) = (text.to_string(), view.clone());
+                menu.item(
+                    PopupMenuItem::new(language::text(cx, "session.view.copy"))
+                        .icon(Icon::new(IconName::Copy))
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| this.copy_text(text.clone(), cx));
+                        }),
+                )
+            })
     }
 
     /// Record start/end instants of live items `from..`.
@@ -1045,13 +1102,21 @@ impl SessionView {
             .items_center()
             .gap_1()
             .pt(rems(80. / 16.))
-            .child(crate::shared::banner::banner(self.banner, scale, self.banner_reveal))
+            .child(crate::shared::banner::banner(
+                self.banner,
+                scale,
+                self.banner_reveal,
+            ))
             .child(
                 div()
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(12.))
                     .text_color(ui::faint())
-                    .child(if version.is_empty() { String::new() } else { format!("v{version}") }),
+                    .child(if version.is_empty() {
+                        String::new()
+                    } else {
+                        format!("v{version}")
+                    }),
             )
             .when(needs_sign_in, |this| {
                 this.child(ui::appear(
@@ -1071,27 +1136,35 @@ impl SessionView {
                                 .justify_center()
                                 .rounded_xl()
                                 .bg(ui::accent().opacity(0.12))
-                                .child(Icon::new(IconName::KeyRound).small().text_color(ui::accent())),
+                                .child(
+                                    Icon::new(IconName::KeyRound)
+                                        .small()
+                                        .text_color(ui::accent()),
+                                ),
                         )
                         .child(
-                            div().text_size(rems(14. / 16.))
+                            div()
+                                .text_size(rems(14. / 16.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::fg())
-                                .child("Sign in to start cooking"),
+                                .child(language::text(cx, "session.view.hero_sign_in_title")),
                         )
                         .child(
-                            div().text_size(rems(12. / 16.))
+                            div()
+                                .text_size(rems(12. / 16.))
                                 .text_center()
                                 .text_color(ui::muted())
-                                .child("No models are available yet. Sign in with a subscription or add an API key."),
+                                .child(language::text(cx, "session.view.hero_sign_in_body")),
                         )
                         .child(
                             Button::new("hero-sign-in")
                                 .primary()
                                 .small()
                                 .icon(Icon::new(IconName::LogIn))
-                                .label("Sign in to a provider")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(super::SessionEvent::OpenProviders))),
+                                .label(language::text(cx, "session.view.hero_sign_in_action"))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(super::SessionEvent::OpenProviders)
+                                })),
                         ),
                 ))
             })
@@ -1120,7 +1193,8 @@ impl SessionView {
         // restarted on the tab's conversation.
         // zanagsu: a follow tab's backend is the bridge on a zterm pane and
         // an Alt+A tab's is Claude Code: neither is gentle-shell, and
-        // restarting a follow tab reconnects to its pane.
+        // restarting a follow tab reconnects to its pane. A normal tab keeps
+        // upstream's translated texts.
         let (starting, failed, stopped): (String, String, String) = match &self.follow {
             Some(follow) => {
                 let agent = if follow.pi { "Pi" } else { "Claude Code" };
@@ -1136,26 +1210,26 @@ impl SessionView {
                 "Claude Code stopped".into(),
             ),
             None => (
-                "Starting gentle-shell…".into(),
-                "Could not start gentle-shell".into(),
-                "gentle-shell stopped".into(),
+                language::text(cx, "session.view.starting"),
+                language::text(cx, "session.view.could_not_start"),
+                language::text(cx, "session.view.stopped"),
             ),
         };
         let restart = if self.follow.is_some() {
-            "Reconnect"
+            "Reconnect".to_string()
         } else if matches!(self.backend.status, BackendStatus::Exited(_)) {
-            "Restart"
+            language::text(cx, "session.view.restart")
         } else {
-            "Try again"
+            language::text(cx, "session.view.try_again")
         };
         let (title, body): (String, String) = match &self.backend.status {
             BackendStatus::Starting => {
-                let label: SharedString = if self.backend.after_setup {
-                    "Waiting for setup to finish…".into()
+                let label = if self.backend.after_setup {
+                    language::text(cx, "session.view.starting_setup")
                 } else {
-                    starting.into()
+                    starting
                 };
-                return Some(self.waiting_line("starting", label));
+                return Some(self.waiting_line("starting", label.into()));
             }
             // zanagsu: a follow tab whose pane has said nothing yet (or whose
             // conversation is still on its way) says what it waits for,
@@ -1167,22 +1241,27 @@ impl SessionView {
             }
             BackendStatus::FolderMissing => return Some(self.render_folder_missing(cx)),
             BackendStatus::Failed(error) => (failed, error.clone()),
-            BackendStatus::Exited(code) => (
-                stopped,
-                format!(
-                    "Exit code {}.\n{}",
-                    code.map_or("unknown".into(), |c| c.to_string()),
-                    self.backend
-                        .stderr
-                        .iter()
-                        .rev()
-                        .take(12)
-                        .rev()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ),
-            ),
+            BackendStatus::Exited(code) => {
+                let exit = language::text(cx, "session.view.exit_code");
+                let code = code.map_or_else(
+                    || language::text(cx, "session.view.unknown"),
+                    |c| c.to_string(),
+                );
+                let stderr = self
+                    .backend
+                    .stderr
+                    .iter()
+                    .rev()
+                    .take(12)
+                    .rev()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (
+                    stopped,
+                    format!("{exit} {code}.\n{stderr}"),
+                )
+            }
         };
         Some(
             ui::card()
@@ -1235,11 +1314,9 @@ impl SessionView {
     /// own: a new one in the workspace starts empty.
     fn render_folder_missing(&self, cx: &mut Context<Self>) -> AnyElement {
         let next = if self.backend.pending_session.is_some() {
-            "Its conversation stays with this folder and resumes here once the folder is back \
-             (the worktree restored, the drive plugged in). A new conversation in the workspace \
-             starts empty."
+            language::text(cx, "session.view.folder_missing_next_pending")
         } else {
-            "It starts here once the folder is back (the worktree restored, the drive plugged in)."
+            language::text(cx, "session.view.folder_missing_next")
         };
         ui::card()
             .mt_6()
@@ -1262,7 +1339,7 @@ impl SessionView {
                             .text_size(rems(14. / 16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ui::danger())
-                            .child("Folder not found"),
+                            .child(language::text(cx, "session.view.folder_missing")),
                     ),
             )
             .child(
@@ -1282,15 +1359,18 @@ impl SessionView {
                 h_flex()
                     .gap_2()
                     .child(folder_missing_action("folder-missing-close", |button| {
-                        button.ghost().label("Close tab").on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(super::SessionEvent::CloseRequested)),
-                        )
+                        button
+                            .ghost()
+                            .label(language::text(cx, "session.view.close_tab"))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(super::SessionEvent::CloseRequested)
+                            }))
                     }))
                     .child(folder_missing_action("folder-missing-retry", |button| {
                         button
                             .ghost()
                             .icon(Icon::new(IconName::RotateCw))
-                            .label("Try again")
+                            .label(language::text(cx, "session.view.try_again"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.retry_start(window, cx)),
                             )
@@ -1301,7 +1381,7 @@ impl SessionView {
                         |button| {
                             button
                                 .primary()
-                                .label("New conversation in workspace")
+                                .label(language::text(cx, "session.view.new_in_workspace"))
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(super::SessionEvent::NewInWorkspace)
                                 }))
@@ -1449,7 +1529,7 @@ impl SessionView {
                         &self.live_slots,
                         cx.entity_id(),
                         ("working", ix),
-                        "Working…",
+                        language::text(cx, "session.view.working"),
                         since,
                     ));
                 }
@@ -1480,9 +1560,9 @@ impl SessionView {
             Item::Tool { .. } | Item::Shell { .. } => {
                 let computed;
                 let spec = match self.list.prepared(ix) {
-                    Some(Prepared::Card(cell)) => cell.get_or_init(|| card_spec(item)),
+                    Some(Prepared::Card(cell)) => cell.get_or_init(|| card_spec(item, cx)),
                     _ => {
-                        computed = card_spec(item);
+                        computed = card_spec(item, cx);
                         &computed
                     }
                 };
@@ -1609,7 +1689,11 @@ impl SessionView {
                     .child(star)
                     // Live, its time counts up once a second.
                     .when(live, |this| this.child(ui::each_second()))
-                    .child(if live { "Thinking…" } else { "Thought" })
+                    .child(if live {
+                        language::text(cx, "session.view.thinking")
+                    } else {
+                        language::text(cx, "session.view.thought")
+                    })
                     .when_some(elapsed, |this, d| {
                         this.child(
                             div()
@@ -1742,9 +1826,13 @@ impl SessionView {
                 this.child(div().pb_1().child(self.fold_toggle(
                     key,
                     if open {
-                        "Show less".into()
+                        language::text(cx, "session.cards.show_less")
                     } else {
-                        format!("{} more lines", lines - SHOWN_LINES)
+                        format!(
+                            "{} {}",
+                            lines - SHOWN_LINES,
+                            language::text(cx, "session.cards.more_lines")
+                        )
                     },
                     open,
                     cx,
@@ -1766,7 +1854,7 @@ impl SessionView {
                     .xsmall()
                     .text_color(ui::faint())
                     .icon(Icon::new(IconName::Copy))
-                    .tooltip("Copy answer")
+                    .tooltip(language::text(cx, "session.view.copy_answer"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let Some(Item::Assistant { blocks, .. }) = this.transcript.items.get(ix)
                         else {
@@ -1842,7 +1930,7 @@ impl SessionView {
                             .xsmall()
                             .text_color(ui::faint())
                             .icon(Icon::new(IconName::Copy))
-                            .tooltip("Copy message")
+                            .tooltip(language::text(cx, "session.view.copy_message"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let Some(item @ Item::User { text, images }) =
                                     this.transcript.items.get(ix)
@@ -2023,7 +2111,7 @@ impl SessionView {
                 },
             )
             .children(media_row(cx))
-            .child(status_footer(spec.status, spec.reason.clone(), duration))
+            .child(status_footer(spec.status, spec.reason.clone(), duration, cx))
             .into_any_element()
     }
 
@@ -2098,7 +2186,7 @@ impl SessionView {
     #[allow(clippy::too_many_arguments)]
     fn step_row(
         &self,
-        id: impl Into<ElementId>,
+        id: (&'static str, usize),
         spec: &CardSpec,
         icon: AnyElement,
         style: StepRowStyle,
@@ -2106,6 +2194,14 @@ impl SessionView {
         fold: Option<(usize, bool)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let path_id = (
+            if id.0 == "step" {
+                "step-path"
+            } else {
+                "tool-path"
+            },
+            id.1,
+        );
         let (title_color, title_weight, subject_color) = match style {
             StepRowStyle::Quiet => (ui::muted(), FontWeight::NORMAL, ui::faint()),
             StepRowStyle::Card => (ui::champagne(), FontWeight::SEMIBOLD, ui::muted()),
@@ -2140,18 +2236,50 @@ impl SessionView {
             .when_some(spec.chip.clone(), |this, chip| {
                 this.child(ui::chip(chip, ui::info()).flex_shrink_0())
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
+            .child({
+                // Found when the tool's data changed (`sync_tool_paths`):
+                // drawing only reads it.
+                let found = self
+                    .tool_paths
+                    .get(&id.1)
+                    .and_then(|tool| tool.found.clone());
+                let subject = div()
+                    .max_w_full()
+                    .truncate()
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(12.))
                     .text_color(subject_color)
-                    .child(spec.subject.clone()),
-            )
+                    .child(spec.subject.clone());
+                let inner = if let Some(found) = found {
+                    let open = found.clone();
+                    let view = cx.entity().downgrade();
+                    let menu_view = view.clone();
+                    div()
+                        .id(path_id)
+                        .debug_selector(|| format!("tool-path:{}", spec.subject))
+                        .max_w_full()
+                        .cursor_pointer()
+                        .font_family(cx.theme().font_family.clone())
+                        .child(subject.hover(|s| s.text_decoration_1()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |event, _, cx| {
+                            cx.stop_propagation();
+                            paths::open_path(
+                                &open,
+                                paths::system_open_modifier(event.modifiers()),
+                                &view,
+                                cx,
+                            );
+                        })
+                        .context_menu(move |menu, _, cx| {
+                            paths::menu_for(menu, &found, &menu_view, cx)
+                        })
+                        .into_any_element()
+                } else {
+                    subject.into_any_element()
+                };
+                h_flex().flex_1().min_w_0().child(inner)
+            })
             // zanagsu: a folded failed step says why, in red, after the subject.
             .when(matches!(style, StepRowStyle::Quiet), |this| {
                 this.when_some(spec.reason.clone(), |this, reason| {
@@ -2276,21 +2404,18 @@ impl SessionView {
             .overflow_hidden()
             .child(lines)
             .when(open && hidden > 0, |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .pb_1()
-                        .text_color(ui::faint())
-                        .child(format!("… {hidden} more lines not shown")),
-                )
+                this.child(div().px_3().pb_1().text_color(ui::faint()).child(format!(
+                    "… {hidden} {}",
+                    language::text(cx, "session.cards.more_lines_hidden")
+                )))
             })
             .when(more > 0, |this| {
                 this.child(div().pb_1().child(self.fold_toggle(
                     key,
                     if open {
-                        "Show less".into()
+                        language::text(cx, "session.cards.show_less")
                     } else {
-                        format!("{more} more lines")
+                        format!("{more} {}", language::text(cx, "session.cards.more_lines"))
                     },
                     open,
                     cx,
@@ -2323,9 +2448,12 @@ impl SessionView {
                 this.child(self.fold_toggle(
                     key,
                     if open {
-                        "Show fewer lines".into()
+                        language::text(cx, "session.view.show_fewer_lines")
                     } else {
-                        format!("{more} earlier lines")
+                        format!(
+                            "{more} {}",
+                            language::text(cx, "session.view.earlier_lines")
+                        )
                     },
                     !open,
                     cx,
@@ -2340,11 +2468,10 @@ impl SessionView {
                     .text_size(ui::code_rems(12.))
                     .text_color(ui::muted())
                     .when(open && hidden > 0, |this| {
-                        this.child(
-                            div()
-                                .text_color(ui::faint())
-                                .child(format!("… {hidden} earlier lines not shown")),
-                        )
+                        this.child(div().text_color(ui::faint()).child(format!(
+                            "… {hidden} {}",
+                            language::text(cx, "session.view.earlier_lines_not_shown")
+                        )))
                     })
                     .children(shown.iter().map(|line| {
                         div()
@@ -2367,9 +2494,12 @@ impl SessionView {
     ) -> Option<Stateful<Div>> {
         let (_, hidden) = shown.folded.as_ref()?;
         let label = if open {
-            "Show less".into()
+            language::text(cx, "session.cards.show_less")
         } else {
-            format!("{hidden} more lines")
+            format!(
+                "{hidden} {}",
+                language::text(cx, "session.cards.more_lines")
+            )
         };
         Some(self.fold_toggle(key, label, open, cx))
     }
@@ -2612,12 +2742,11 @@ impl SessionView {
             }
             Row::Tail(Tail::Pending(base)) => {
                 let since = self.live.pending.as_ref().map(|p| p.since.elapsed());
-                let indicator =
-                    working_indicator(
+                let indicator = working_indicator(
                     &self.live_slots,
                     cx.entity_id(),
                     ("pending", base),
-                    "Thinking…",
+                    language::text(cx, "session.view.thinking"),
                     since,
                 );
                 self.list
@@ -2625,12 +2754,11 @@ impl SessionView {
             }
             Row::Tail(Tail::Between(count)) => {
                 let since = self.live.turn.map(|t| t.elapsed());
-                let indicator =
-                    working_indicator(
+                let indicator = working_indicator(
                     &self.live_slots,
                     cx.entity_id(),
                     ("between", count),
-                    "Working…",
+                    language::text(cx, "session.view.working"),
                     since,
                 );
                 self.list
@@ -2895,6 +3023,9 @@ impl Render for SessionView {
         if !veil {
             self.drop_over = false;
         }
+        // Where the task list shows (Configuration › Appearance).
+        let todo_look = self.todo_style_now(rem_size, cx);
+        let todo_floats = self.todo_panel_floats(rem_size);
         let main = v_flex()
             .relative()
             .flex_1()
@@ -2939,6 +3070,14 @@ impl Render for SessionView {
                 .absolute()
                 .size_full(),
             )
+            // The progress line sits over the conversation, in its flow, so
+            // it never covers a message.
+            .when_some(
+                (todo_look == TodoStyle::Line && !surface_open)
+                    .then(|| self.render_todo_line())
+                    .flatten(),
+                |main, line| main.child(line),
+            )
             .map(|main| match expanded {
                 Some(surface) => main.child(
                     div()
@@ -2965,14 +3104,20 @@ impl Render for SessionView {
                         // A wheel or trackpad scroll takes over from a glide and
                         // shows the rail's thumb.
                         .on_scroll(cx.listener(|this, _, _, cx| this.on_user_scroll(cx)))
+                        // A gutter for the message rail on the left edge.
                         .child(
-                            list(
-                                self.list.state(),
-                                cx.processor(|this, ix, window, cx| {
-                                    this.render_row(ix, window, cx)
-                                }),
-                            )
-                            .size_full(),
+                            div()
+                                .size_full()
+                                .when(self.todo_rail_left(cx), |d| d.pl(px(RAIL_GUTTER)))
+                                .child(
+                                    list(
+                                        self.list.state(),
+                                        cx.processor(|this, ix, window, cx| {
+                                            this.render_row(ix, window, cx)
+                                        }),
+                                    )
+                                    .size_full(),
+                                ),
                         )
                         .children(self.render_rail(&scroll, cx))
                         // Text fades out as it reaches the composer, after
@@ -2998,11 +3143,27 @@ impl Render for SessionView {
                             )
                         })
                         .children(self.render_jump_down(cx))
-                        .children(self.render_close_hint(cx)),
+                        .children(self.render_close_hint(cx))
+                        // The corner widget: dropped anywhere on the
+                        // conversation, it goes to the nearest corner.
+                        .when(todo_look == TodoStyle::Corner, |d| {
+                            let area = self.todo.area.clone();
+                            d.child(
+                                canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {})
+                                    .absolute()
+                                    .size_full(),
+                            )
+                            .on_drop(cx.listener(
+                                |this, _: &todo_styles::TodoCornerDrag, window, cx| {
+                                    this.drop_todo_corner(window, cx);
+                                },
+                            ))
+                            .children(self.render_todo_corner(cx))
+                        }),
                 ),
             })
             .map(|main| {
-                let (composer, strip) = self.render_composer(rem_size, cx);
+                let (composer, strip) = self.render_composer(rem_size, window, cx);
                 let strip_agents = self.render_agents_strip(cx);
                 // Bar docks the composer in a strip across the pane, on a
                 // hairline; Prompt adds its status strip along the bottom.
@@ -3011,7 +3172,7 @@ impl Render for SessionView {
                     h_flex()
                         .w_full()
                         .justify_center()
-                        .map(|d| if narrow { d.px_3() } else { d.px_6() })
+                        .px(composer_gutter(narrow))
                         .when(dock, |d| {
                             d.pt_3()
                                 .border_t_1()
@@ -3024,10 +3185,14 @@ impl Render for SessionView {
                         .child(
                             // The `@` menu opens over the composer, above it.
                             v_flex()
+                                .relative()
                                 .flex_1()
                                 .min_w_0()
-                                .max_w(rems(720. / 16.))
+                                .max_w(rems(COMPOSER_MAX / 16.))
                                 .gap_1p5()
+                                .when(todo_look == TodoStyle::Card && !surface_open, |d| {
+                                    d.children(self.render_todo_card(cx))
+                                })
                                 .children(self.render_path_menu(cx))
                                 .children(strip_agents)
                                 .child(composer),
@@ -3039,8 +3204,15 @@ impl Render for SessionView {
             // an expanded surface keeps its header controls (collapse among
             // them): it steps aside while one is expanded.
             .when_some(
-                (!surface_open)
+                (!surface_open && todo_look == TodoStyle::Line)
+                    .then(|| self.render_todo_line_bar(narrow, cx))
+                    .flatten(),
+                |this, list| this.child(list),
+            )
+            .when_some(
+                (!surface_open && todo_look == TodoStyle::Island)
                     .then(|| {
+                        // zanagsu: the island keeps animating while it moves.
                         if self.todo_moving() {
                             ui::request_animation_frame(window);
                         }
@@ -3049,10 +3221,15 @@ impl Render for SessionView {
                     .flatten(),
                 |this, island| this.child(island),
             )
+            // A wide pane keeps the conversation centered: the task panel
+            // floats over its right side.
+            .when(todo_floats, |d| {
+                d.children(self.render_todo_panel(rem_size, true, cx))
+            })
             .children(self.genui.render_templates(self.live_slots.cover(), cx))
             // Last, so it lies over the conversation and the composer both.
             // No `occlude()`: a drop anywhere on the tab must still reach it.
-            .children(veil.then(|| self.render_drop_veil()));
+            .children(veil.then(|| self.render_drop_veil(cx)));
 
         h_flex()
             .key_context(CONTEXT)
@@ -3060,11 +3237,15 @@ impl Render for SessionView {
             .on_action(cx.listener(Self::abort))
             .on_action(cx.listener(Self::on_stop))
             .on_action(cx.listener(Self::toggle_agents))
+            .capture_action(cx.listener(Self::copy_selection))
             .capture_key_down(cx.listener(Self::on_dialog_key))
             .capture_key_up(cx.listener(Self::on_key_up))
             .relative()
             .size_full()
             .child(main)
+            .when(!todo_floats, |d| {
+                d.children(self.render_todo_panel(rem_size, false, cx))
+            })
             .children(self.genui.render_pinned(cx))
             .children(self.render_image_preview(cx)) // zanagsu: image preview
     }
@@ -3079,13 +3260,14 @@ impl SessionView {
     fn render_close_hint(&self, cx: &App) -> Option<AnyElement> {
         let font = cx.theme().font_family.clone();
         let hint = if self.live.double_interrupt.armed().is_some() {
-            ui::close_hint(self.live.close_hints, font).into_any_element()
+            ui::close_hint(self.live.close_hints, ui::close_hint_text(cx).into(), font)
+                .into_any_element()
         } else if self.live.escape_stop.armed().is_some() && self.stoppable() {
             div()
                 .debug_selector(|| "escape-stop-hint".into())
                 .child(ui::press_again_hint(
                     self.live.close_hints,
-                    "Press Esc again to stop".into(),
+                    language::text(cx, "session.view.esc_again_stop").into(),
                     font,
                 ))
                 .into_any_element()
@@ -3119,7 +3301,7 @@ impl SessionView {
     /// no card and no border, the inbox tray and two lines of words centred.
     /// The same layer serves a drag from Finder and one from the file tree
     /// (S12).
-    fn render_drop_veil(&self) -> AnyElement {
+    fn render_drop_veil(&self, cx: &App) -> AnyElement {
         // The veil fades in (`ui::veil`: no travel); the icon and the words
         // pop in over it, and with reduced motion both are just there.
         let veil = ui::veil(DROP_VEIL).map_element(|veil| veil.debug_selector(|| DROP_VEIL.into()));
@@ -3139,7 +3321,7 @@ impl SessionView {
                         .line_height(rems(28. / 16.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ui::fg())
-                        .child("Drop files here"),
+                        .child(language::text(cx, "session.view.drop_files")),
                 )
                 .child(
                     div()
@@ -3147,7 +3329,7 @@ impl SessionView {
                         .text_size(rems(13. / 16.))
                         .line_height(rems(19. / 16.))
                         .text_color(ui::muted())
-                        .child("Files and images · folders aren’t attached"),
+                        .child(language::text(cx, "session.view.drop_hint")),
                 ),
         );
         div()
@@ -3347,7 +3529,7 @@ fn follows_step(items: &[Item], ix: usize) -> bool {
 }
 
 /// The card data of a tool or shell item.
-fn card_spec(item: &Item) -> Option<CardSpec> {
+fn card_spec(item: &Item, cx: &App) -> Option<CardSpec> {
     let (input, output) = card_texts(item);
     let (input_lines, output_lines) = (input.map(|(text, _)| line_count(text)), line_count(output));
     let has_output = !output.trim().is_empty();
@@ -3434,7 +3616,7 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
             ..
         } => Some(CardSpec {
             icon: IconName::CodeXml,
-            title: "Shell".into(),
+            title: language::text(cx, "session.view.shell").into(),
             subject: SharedString::default(),
             chip: Some(command_language(command).into()),
             added: None,
@@ -3738,11 +3920,20 @@ fn status_footer(
     status: ToolStatus,
     reason: Option<SharedString>,
     duration: Option<Duration>,
+    cx: &App,
 ) -> Div {
     let (icon, label, color) = match status {
-        ToolStatus::Running => (None, "Running", ui::info()),
-        ToolStatus::Done => (Some(IconName::Check), "Done", ui::success()),
-        ToolStatus::Failed => (Some(IconName::X), "Failed", ui::danger()),
+        ToolStatus::Running => (None, language::text(cx, "session.view.running"), ui::info()),
+        ToolStatus::Done => (
+            Some(IconName::Check),
+            language::text(cx, "session.view.done"),
+            ui::success(),
+        ),
+        ToolStatus::Failed => (
+            Some(IconName::X),
+            language::text(cx, "session.view.failed"),
+            ui::danger(),
+        ),
     };
     h_flex()
         .px_3()
@@ -4237,13 +4428,14 @@ fn native_code_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div 
                 .id("copy")
                 .cursor_pointer()
                 .hover(|s| s.text_color(ui::fg()))
-                .child("Copy")
+                .child(language::text(cx, "session.view.copy"))
                 .on_click(move |_, window, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
                     window.push_notification(
-                        gpui_kit::component::notification::Notification::success(
-                            "Copied to the clipboard.",
-                        ),
+                        gpui_kit::component::notification::Notification::success(language::text(
+                            cx,
+                            "session.view.copied",
+                        )),
                         cx,
                     );
                 }),
@@ -4351,12 +4543,12 @@ fn code_block_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Copy))
-                    .tooltip("Copy")
+                    .tooltip(language::text(cx, "session.view.copy"))
                     .on_click(move |_, window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
                         window.push_notification(
                             gpui_kit::component::notification::Notification::success(
-                                "Copied to the clipboard.",
+                                language::text(cx, "session.view.copied"),
                             ),
                             cx,
                         );
@@ -4372,9 +4564,10 @@ fn working_indicator(
     slots: &LiveSlots,
     owner: EntityId,
     key: impl Into<ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     elapsed: Option<Duration>,
 ) -> Div {
+    let label: SharedString = label.into();
     h_flex()
         .gap_2()
         .items_center()
@@ -4390,7 +4583,7 @@ fn working_indicator(
                             .child("✿"),
                     ))
                     .child(
-                        ui::shimmer(label, ui::muted(), ui::fg())
+                        ui::shimmer(label.clone(), ui::muted(), ui::fg())
                             .text_size(rems(13. / 16.))
                             .italic(),
                     )
@@ -4877,9 +5070,9 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        view.read_with(cx, |view, _| {
+        view.read_with(cx, |view, cx| {
             for ix in [tool, shell] {
-                let expected = super::card_spec(&view.transcript.items[ix]).map(|s| shown(&s));
+                let expected = super::card_spec(&view.transcript.items[ix], cx).map(|s| shown(&s));
                 assert!(expected.is_some());
                 assert_eq!(
                     built(view, ix),
@@ -5160,5 +5353,131 @@ mod tests {
         assert_eq!(command_language("python3 - <<'EOF'"), "python");
         assert_eq!(command_language("/usr/bin/node x.js"), "javascript");
         assert_eq!(command_language("cargo test"), "bash");
+    }
+
+    struct JobsCardFixture {
+        session: gpui_kit::Entity<super::SessionView>,
+        width: f32,
+    }
+
+    impl gpui_kit::Render for JobsCardFixture {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{ParentElement as _, Styled as _};
+            gpui_kit::div()
+                .w(gpui_kit::px(self.width))
+                .h_full()
+                .child(self.session.clone())
+        }
+    }
+
+    /// S7: the Background jobs card spans the input box exactly, even with
+    /// other chips (here "2 queued" and the mode picker) to the jobs chip's
+    /// right, in wide, medium and narrow panes; it sits above the activity
+    /// line and closes again from its chip or a row's click.
+    #[gpui::test]
+    fn the_jobs_card_spans_the_composer_whatever_sits_right_of_its_chip(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let session = cx.new(|cx| {
+                let mut view =
+                    super::SessionView::new(std::env::temp_dir(), None, window, cx, false);
+                view.backend.started = true;
+                view.activity.queued = 2;
+                view.extension
+                    .widgets
+                    .insert("lint".into(), vec!["ok".into()]);
+                view.activity.jobs = vec![gentle_core::gentle_state::Job {
+                    id: "job-1".into(),
+                    kind: "bash".into(),
+                    label: "npm test".into(),
+                    status: "running".into(),
+                    exit_code: None,
+                    output_path: None,
+                }];
+                view
+            });
+            JobsCardFixture {
+                session,
+                width: 900.,
+            }
+        });
+        let click_on = |cx: &mut gpui_kit::VisualTestContext, selector: &'static str| {
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} drawn"))
+                .center();
+            cx.simulate_click(at, gpui_kit::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let click = |cx: &mut gpui_kit::VisualTestContext| {
+            let at = cx
+                .debug_bounds("jobs-chip")
+                .expect("jobs chip drawn")
+                .center();
+            cx.simulate_click(at, gpui_kit::Modifiers::none());
+            cx.run_until_parked();
+        };
+        for width in [900., 600., 400.] {
+            root.update(cx, |root, cx| {
+                root.width = width;
+                root.session.update(cx, |view, cx| {
+                    view.pane_width.set(width);
+                    cx.notify();
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("jobs-card").is_none(), "closed at {width}");
+            click(cx);
+            let row = cx.debug_bounds("activity-row").expect("activity row");
+            let card = cx
+                .debug_bounds("jobs-card")
+                .unwrap_or_else(|| panic!("jobs card open at {width}"));
+            let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| (f32::from(a - b)).abs() <= 1.;
+            assert!(
+                near(card.left(), row.left()) && near(card.right(), row.right()),
+                "card spans the composer at {width}: card {card:?}, row {row:?}"
+            );
+            assert!(card.bottom() <= row.top(), "card above the activity line");
+            click(cx);
+            assert!(cx.debug_bounds("jobs-card").is_none(), "closes at {width}");
+        }
+        // Back at a typical width.
+        root.update(cx, |root, cx| {
+            root.width = 900.;
+            root.session.update(cx, |view, cx| {
+                view.pane_width.set(900.);
+                cx.notify();
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // A row's click still acts and closes the card, which reopens.
+        click(cx);
+        click_on(cx, "jobs-card-row-job-1");
+        assert!(cx.debug_bounds("jobs-card").is_none(), "a row closes it");
+        click(cx);
+        assert!(
+            cx.debug_bounds("jobs-card").is_some(),
+            "reopens after a row"
+        );
+        click(cx);
+        // Every other chip's card keeps hanging off its chip, 360 wide.
+        click_on(cx, "widget-lint-chip");
+        let chip = cx.debug_bounds("widget-lint-chip").expect("widget chip");
+        let card = cx
+            .debug_bounds("widget-lint-card")
+            .expect("widget card open");
+        assert_eq!(card.size.width, gpui_kit::px(360.));
+        assert_eq!(card.right(), chip.right());
     }
 }

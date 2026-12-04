@@ -207,8 +207,33 @@ pub fn format_number(n: f64) -> String {
     }
 }
 
-pub fn plural(count: usize, word: &str) -> String {
-    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+/// A counted word in the interface language: the key for one and the key for
+/// any other count. Spanish inflects ("columna" / "columnas"), so they are two
+/// keys, read by the caller (`language::text`) where the number is drawn.
+#[derive(Clone, Copy)]
+pub struct Words {
+    /// The key for exactly one.
+    pub one: &'static str,
+    /// The key for every other count.
+    pub other: &'static str,
+}
+
+impl Words {
+    /// The word for `count`, read from `text` in the interface language.
+    pub fn text(self, count: usize, text: &dyn Fn(&'static str) -> String) -> String {
+        text(if count == 1 { self.one } else { self.other })
+    }
+}
+
+/// `count` and its word, in the interface language.
+pub fn counted(count: usize, words: Words, text: &dyn Fn(&'static str) -> String) -> String {
+    format!("{count} {}", words.text(count, text))
+}
+
+/// `count` and its word, for the sentences the agent reads (the change list):
+/// those stay English, so both forms come from the caller.
+pub fn plural(count: usize, one: &str, other: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { other })
 }
 
 /// Up to `max` names, "a, b and c" / "a, b and 3 more".

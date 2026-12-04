@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 use super::{HistoryView, Outcome};
 use crate::features::git;
+use crate::shared::language;
 use crate::shared::pane::{AskAgent, OpenCommitDiff, OpenTerminalAt};
 
 /// What the inline prompt asks for.
@@ -30,22 +31,29 @@ pub(super) enum Ask {
 }
 
 impl Ask {
-    pub(super) fn title(&self) -> String {
+    pub(super) fn title(&self, cx: &App) -> String {
         match self {
-            Ask::Branch { label, .. } => format!("New branch at {label}"),
-            Ask::Tag { label, .. } => format!("New tag at {label}"),
-            Ask::Stash => "Stash changes".into(),
-            Ask::Remote => "Add remote".into(),
-            Ask::Reword => "Edit HEAD's message".into(),
+            Ask::Branch { label, .. } => format!(
+                "{} {label}",
+                language::text(cx, "history.prompt.new_branch_prefix")
+            ),
+            Ask::Tag { label, .. } => format!(
+                "{} {label}",
+                language::text(cx, "history.prompt.new_tag_prefix")
+            ),
+            Ask::Stash => language::text(cx, "history.prompt.stash"),
+            Ask::Remote => language::text(cx, "history.prompt.remote"),
+            Ask::Reword => language::text(cx, "history.prompt.reword"),
         }
     }
 
-    pub(super) fn confirm(&self) -> &'static str {
+    /// The text key of the button that submits it.
+    pub(super) fn confirm_key(&self) -> &'static str {
         match self {
-            Ask::Branch { .. } | Ask::Tag { .. } => "Create",
-            Ask::Stash => "Stash",
-            Ask::Remote => "Add",
-            Ask::Reword => "Save",
+            Ask::Branch { .. } | Ask::Tag { .. } => "history.prompt.create",
+            Ask::Stash => "history.prompt.stash_ok",
+            Ask::Remote => "history.prompt.add",
+            Ask::Reword => "history.prompt.save",
         }
     }
 }
@@ -61,6 +69,7 @@ pub(super) struct Prompt {
 impl HistoryView {
     /// Run `job` in the repository off the UI thread, saying `doing` in the
     /// footer meanwhile and `done` after, then read the history again.
+    /// `doing` is a text key; the footer translates it.
     pub(super) fn run_op(
         &mut self,
         doing: &'static str,
@@ -95,8 +104,8 @@ impl HistoryView {
 
     pub(super) fn fetch(&mut self, cx: &mut Context<Self>) {
         self.run_op(
-            "Fetching all remotes…",
-            "Fetched all remotes",
+            "history.op.fetching",
+            language::text(cx, "history.op.fetched"),
             git::ops::fetch_all,
             cx,
         );
@@ -105,8 +114,8 @@ impl HistoryView {
     pub(super) fn pull(&mut self, cx: &mut Context<Self>) {
         let mode = self.pull_mode;
         self.run_op(
-            "Pulling…",
-            "Pulled",
+            "history.op.pulling",
+            language::text(cx, "history.op.pulled"),
             move |top| git::ops::pull(top, mode),
             cx,
         );
@@ -118,13 +127,21 @@ impl HistoryView {
     }
 
     pub(super) fn push(&mut self, cx: &mut Context<Self>) {
-        self.run_op("Pushing…", "Pushed", git::push, cx);
+        self.run_op(
+            "history.op.pushing",
+            language::text(cx, "history.op.pushed"),
+            git::push,
+            cx,
+        );
     }
 
     pub(super) fn switch(&mut self, branch: String, cx: &mut Context<Self>) {
-        let done = format!("Switched to {branch}");
+        let done = format!(
+            "{} {branch}",
+            language::text(cx, "history.op.switched_prefix")
+        );
         self.run_op(
-            "Switching…",
+            "history.op.switching",
             done,
             move |top| git::ops::switch(top, &branch),
             cx,
@@ -132,9 +149,13 @@ impl HistoryView {
     }
 
     pub(super) fn checkout_detached(&mut self, hash: String, cx: &mut Context<Self>) {
-        let done = format!("Checked out {}", short(&hash));
+        let done = format!(
+            "{} {}",
+            language::text(cx, "history.op.checked_out_prefix"),
+            short(&hash)
+        );
         self.run_op(
-            "Checking out…",
+            "history.op.checking_out",
             done,
             move |top| git::ops::checkout_detached(top, &hash),
             cx,
@@ -142,9 +163,13 @@ impl HistoryView {
     }
 
     pub(super) fn cherry_pick(&mut self, hash: String, merge: bool, cx: &mut Context<Self>) {
-        let done = format!("Cherry-picked {}", short(&hash));
+        let done = format!(
+            "{} {}",
+            language::text(cx, "history.op.cherry_picked_prefix"),
+            short(&hash)
+        );
         self.run_op(
-            "Cherry-picking…",
+            "history.op.cherry_picking",
             done,
             move |top| git::ops::cherry_pick(top, &hash, merge),
             cx,
@@ -152,9 +177,13 @@ impl HistoryView {
     }
 
     pub(super) fn revert(&mut self, hash: String, merge: bool, cx: &mut Context<Self>) {
-        let done = format!("Reverted {}", short(&hash));
+        let done = format!(
+            "{} {}",
+            language::text(cx, "history.op.reverted_prefix"),
+            short(&hash)
+        );
         self.run_op(
-            "Reverting…",
+            "history.op.reverting",
             done,
             move |top| git::ops::revert(top, &hash, merge),
             cx,
@@ -162,9 +191,13 @@ impl HistoryView {
     }
 
     pub(super) fn reset(&mut self, hash: String, mode: ResetMode, cx: &mut Context<Self>) {
-        let done = format!("Reset to {}", short(&hash));
+        let done = format!(
+            "{} {}",
+            language::text(cx, "history.op.reset_to_prefix"),
+            short(&hash)
+        );
         self.run_op(
-            "Resetting…",
+            "history.op.resetting",
             done,
             move |top| git::ops::reset(top, &hash, mode),
             cx,
@@ -183,15 +216,20 @@ impl HistoryView {
             .and_then(|h| h.current.clone())
             .unwrap_or_else(|| "HEAD".into());
         let this = cx.entity().downgrade();
+        let title = format!(
+            "{} {branch} {} {}?",
+            language::text(cx, "history.confirm.reset_title_prefix"),
+            language::text(cx, "history.confirm.reset_title_mid"),
+            short(&hash)
+        );
+        let why = language::text(cx, "history.confirm.reset_why");
+        let ok = language::text(cx, "history.confirm.reset_ok");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, hash) = (this.clone(), hash.clone());
             alert
-                .title(format!("Reset {branch} to {}?", short(&hash)))
-                .description(
-                    "The commits after it leave the branch, and every uncommitted change is \
-                     discarded. Changes that were never committed can't be recovered.",
-                )
-                .ok_text("Reset and discard")
+                .title(title.clone())
+                .description(why.clone())
+                .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
@@ -206,20 +244,29 @@ impl HistoryView {
 
     pub(super) fn delete_tag(&mut self, tag: String, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
+        let title = format!(
+            "{} {tag}?",
+            language::text(cx, "history.confirm.delete_tag_title_prefix")
+        );
+        let why = language::text(cx, "history.confirm.delete_tag_why");
+        let ok = language::text(cx, "history.confirm.delete_tag_ok");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, tag) = (this.clone(), tag.clone());
             alert
-                .title(format!("Delete tag {tag}?"))
-                .description("The tag is removed here; copies already pushed to a remote stay.")
-                .ok_text("Delete")
+                .title(title.clone())
+                .description(why.clone())
+                .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let tag = tag.clone();
                     let _ = this.update(cx, |this, cx| {
-                        let done = format!("Deleted tag {tag}");
+                        let done = format!(
+                            "{} {tag}",
+                            language::text(cx, "history.op.deleted_tag_prefix")
+                        );
                         this.run_op(
-                            "Deleting tag…",
+                            "history.op.deleting_tag",
                             done,
                             move |top| git::ops::delete_tag(top, &tag),
                             cx,
@@ -232,13 +279,18 @@ impl HistoryView {
 
     pub(super) fn push_tag(&mut self, tag: String, cx: &mut Context<Self>) {
         let Some(remote) = self.default_remote() else {
-            self.outcome = Some(Outcome::Failed("This repository has no remote".into()));
+            let failed = language::text(cx, "history.op.no_remote");
+            self.outcome = Some(Outcome::Failed(failed));
             cx.notify();
             return;
         };
-        let done = format!("Pushed tag {tag} to {remote}");
+        let done = format!(
+            "{} {tag} {} {remote}",
+            language::text(cx, "history.op.pushed_tag_prefix"),
+            language::text(cx, "history.op.to_prefix")
+        );
         self.run_op(
-            "Pushing tag…",
+            "history.op.pushing_tag",
             done,
             move |top| git::ops::push_tag(top, &remote, &tag),
             cx,
@@ -247,9 +299,14 @@ impl HistoryView {
 
     pub(super) fn lfs(&mut self, op: git::ops::Lfs, cx: &mut Context<Self>) {
         let remote = self.default_remote();
+        let done = format!(
+            "{} {}",
+            language::text(cx, op.label_key()),
+            language::text(cx, "history.op.lfs_done")
+        );
         self.run_op(
-            "Running Git LFS…",
-            format!("{} done", op.label()),
+            "history.op.lfs",
+            done,
             move |top| git::ops::lfs(top, op, remote.as_deref()),
             cx,
         );
@@ -267,16 +324,26 @@ impl HistoryView {
 
     pub(super) fn finish(&mut self, op: InProgress, abort: bool, cx: &mut Context<Self>) {
         if abort {
+            let done = format!(
+                "{} {}",
+                language::text(cx, op.label_key()),
+                language::text(cx, "history.op.aborted")
+            );
             self.run_op(
-                "Aborting…",
-                format!("{} aborted", op.label()),
+                "history.op.aborting",
+                done,
                 move |top| git::ops::abort_in_progress(top, op),
                 cx,
             );
         } else {
+            let done = format!(
+                "{} {}",
+                language::text(cx, op.label_key()),
+                language::text(cx, "history.op.finished")
+            );
             self.run_op(
-                "Continuing…",
-                format!("{} finished", op.label()),
+                "history.op.continuing",
+                done,
                 move |top| git::ops::continue_in_progress(top, op),
                 cx,
             );
@@ -290,15 +357,19 @@ impl HistoryView {
         cx: &mut Context<Self>,
     ) {
         let this = cx.entity().downgrade();
+        let title = format!(
+            "{} {}?",
+            language::text(cx, "history.confirm.abort_title_prefix"),
+            language::text(cx, op.label_key()).to_lowercase()
+        );
+        let why = language::text(cx, "history.confirm.abort_why");
+        let ok = language::text(cx, "history.confirm.abort_ok");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title(format!("Abort the {}?", op.label().to_lowercase()))
-                .description(
-                    "Everything goes back to how it was before it started, including the \
-                     conflicts you resolved.",
-                )
-                .ok_text("Abort")
+                .title(title.clone())
+                .description(why.clone())
+                .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
@@ -373,22 +444,23 @@ impl HistoryView {
         cx: &mut Context<Self>,
     ) {
         let (first_hint, second_hint) = match &ask {
-            Ask::Branch { .. } => ("Branch name", None),
+            Ask::Branch { .. } => ("history.prompt.branch_name", None),
             Ask::Tag { .. } => (
-                "Tag name",
-                Some("Message (optional: makes an annotated tag)"),
+                "history.prompt.tag_name",
+                Some("history.prompt.tag_message"),
             ),
-            Ask::Stash => ("Message (optional)", None),
-            Ask::Remote => ("Name", Some("URL")),
-            Ask::Reword => ("Summary", None),
+            Ask::Stash => ("history.prompt.message", None),
+            Ask::Remote => ("history.prompt.name", Some("history.prompt.url")),
+            Ask::Reword => ("history.prompt.summary", None),
         };
         let first = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(first_hint)
+                .placeholder(language::text(cx, first_hint))
                 .default_value(initial)
         });
-        let second =
-            second_hint.map(|hint| cx.new(|cx| InputState::new(window, cx).placeholder(hint)));
+        let second = second_hint.map(|hint| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(language::text(cx, hint)))
+        });
         let mut subscriptions = Vec::new();
         for input in std::iter::once(&first).chain(second.as_ref()) {
             subscriptions.push(cx.subscribe_in(
@@ -430,47 +502,65 @@ impl HistoryView {
         window.focus(&self.focus, cx);
         match prompt.ask {
             Ask::Branch { at, .. } => {
-                let done = format!("Created and switched to {}", first.trim());
+                let done = format!(
+                    "{} {}",
+                    language::text(cx, "history.op.created_switched_prefix"),
+                    first.trim()
+                );
                 self.run_op(
-                    "Creating branch…",
+                    "history.op.creating_branch",
                     done,
                     move |top| git::ops::create_branch(top, &first, &at, true),
                     cx,
                 )
             }
             Ask::Tag { at, .. } => {
-                let done = format!("Created tag {}", first.trim());
+                let done = format!(
+                    "{} {}",
+                    language::text(cx, "history.op.created_tag_prefix"),
+                    first.trim()
+                );
                 self.run_op(
-                    "Creating tag…",
+                    "history.op.creating_tag",
                     done,
                     move |top| git::ops::create_tag(top, &first, &at, &second),
                     cx,
                 )
             }
-            Ask::Stash => self.run_op(
-                "Stashing…",
-                "Stashed changes",
-                move |top| git::stash_push(top, &first),
-                cx,
-            ),
-            Ask::Remote => {
-                let done = format!("Added remote {}", first.trim());
+            Ask::Stash => {
+                let done = language::text(cx, "history.op.stashed");
                 self.run_op(
-                    "Adding remote…",
+                    "history.op.stashing",
+                    done,
+                    move |top| git::stash_push(top, &first),
+                    cx,
+                )
+            }
+            Ask::Remote => {
+                let done = format!(
+                    "{} {}",
+                    language::text(cx, "history.op.added_remote_prefix"),
+                    first.trim()
+                );
+                self.run_op(
+                    "history.op.adding_remote",
                     done,
                     move |top| git::ops::add_remote(top, &first, &second),
                     cx,
                 )
             }
-            Ask::Reword => self.run_op(
-                "Saving message…",
-                "Message saved",
-                move |top| {
-                    let old = git::ops::message(top, "HEAD").unwrap_or_default();
-                    git::ops::reword_head(top, &replace_subject(&old, &first))
-                },
-                cx,
-            ),
+            Ask::Reword => {
+                let done = language::text(cx, "history.op.message_saved");
+                self.run_op(
+                    "history.op.saving_message",
+                    done,
+                    move |top| {
+                        let old = git::ops::message(top, "HEAD").unwrap_or_default();
+                        git::ops::reword_head(top, &replace_subject(&old, &first))
+                    },
+                    cx,
+                )
+            }
         }
     }
 

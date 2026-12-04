@@ -11,9 +11,11 @@ use crate::features::browser::{
 };
 use crate::features::palette::{BrowserCard, CardCommand};
 use crate::shared::floating;
+use crate::shared::language;
 use gentle_core::browser::CardLayout;
 use gentle_core::web::same_page;
 use gpui_kit::component::popover::{Popover, PopoverState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Selectable};
 
 /// One web page, shown (floating, or docked in the window's right column) or
@@ -186,7 +188,7 @@ impl Workspace {
             .iter()
             .find_map(|stage| design(stage, cx))
             .or_else(|| self.stage_for(&url, cx).map(|(_, panel)| panel));
-        let label = Some("Design canvas".to_string());
+        let label = Some(language::text(cx, "workspace.browser.design_canvas"));
         match (card, canvas) {
             (Some(entity), CanvasNotice::Open { .. }) => {
                 entity.update(cx, |panel, cx| panel.navigate(url, label, cx))
@@ -853,7 +855,10 @@ impl Workspace {
                 let (title, mut status) = stage.summary.clone();
                 let suspended = stage.panel.read(cx).responsive_suspended();
                 if suspended {
-                    status.push_str(" · Suspended by layout");
+                    status.push_str(&format!(
+                        " · {}",
+                        language::text(cx, "workspace.browser.suspended")
+                    ));
                 }
                 TrayRow {
                     id: stage.id,
@@ -935,7 +940,7 @@ fn tray_panel(
                 .text_size(rems(13. / 16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ui::fg())
-                .child("Pages"),
+                .child(language::text(cx, "workspace.browser.pages")),
         )
         .child(div().flex_1())
         .when(any_shown, |d| {
@@ -952,7 +957,7 @@ fn tray_panel(
                     .text_color(ui::muted())
                     .cursor_pointer()
                     .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
-                    .child("Hide all")
+                    .child(language::text(cx, "workspace.browser.hide_all"))
                     .on_click(move |_, _, cx| {
                         let _ = workspace.update(cx, |this, cx| this.hide_all_stages(cx));
                     }),
@@ -1038,7 +1043,11 @@ fn tray_panel(
                             } else {
                                 IconName::Eye
                             }))
-                            .tooltip(if shown { "Hide" } else { "Show" })
+                            .tooltip(if shown {
+                                language::text(cx, "workspace.browser.hide")
+                            } else {
+                                language::text(cx, "workspace.browser.show")
+                            })
                             .on_click(move |_, window, cx| {
                                 let _ = toggle.update(cx, |this, cx| {
                                     this.set_stage_shown(id, !shown, window, cx)
@@ -1050,7 +1059,7 @@ fn tray_panel(
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Close")
+                            .tooltip(language::text(cx, "workspace.browser.close"))
                             .on_click(move |_, window, cx| {
                                 let _ =
                                     close.update(cx, |this, cx| this.remove_stage(id, window, cx));
@@ -1058,20 +1067,26 @@ fn tray_panel(
                     ),
             )
     });
+    let scroll = keys.scroll(cx);
     let panel = v_flex()
         .w_full()
         .font_family(cx.theme().font_family.clone())
         .child(header)
         .child(div().h(px(1.)).bg(ui::border()))
         .child(
-            v_flex()
-                .id("instances-list")
-                .max_h(rems(420. / 16.))
-                .overflow_y_scroll()
-                .track_scroll(&keys.scroll(cx))
-                .px_1()
-                .py_1()
-                .children(rows),
+            div()
+                .relative()
+                .child(
+                    v_flex()
+                        .id("instances-list")
+                        .max_h(rems(420. / 16.))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .px_1()
+                        .py_1()
+                        .children(rows),
+                )
+                .vertical_scrollbar(&scroll),
         );
     keys.list(panel, ids.len(), move |i, state, window, cx| {
         state.dismiss(window, cx);
@@ -1113,7 +1128,10 @@ impl RenderOnce for TrayTrigger {
             .hover(|s| s.bg(ui::surface_hover()))
             .when(self.open, |d| d.bg(ui::surface_hover()))
             .when(!self.open, |d| {
-                d.tooltip(|window, cx| Tooltip::new("Pages agents opened").build(window, cx))
+                d.tooltip(|window, cx| {
+                    Tooltip::new(language::text(cx, "workspace.browser.pages_opened"))
+                        .build(window, cx)
+                })
             })
             .child(Icon::new(IconName::Globe).small())
             .child(
@@ -1189,6 +1207,7 @@ mod tests {
                     overlay: None,
                     web_shown: Default::default(),
                     sidebar: None,
+                    sidebar_cwd: None,
                     sidebar_memory_active: false,
                     sidebar_memory: None,
                     sidebar_agents_active: false,
@@ -1238,11 +1257,14 @@ mod tests {
                     pane_mode: false,
                     pane_mode_focus: cx.focus_handle(),
                     leader: None,
+                    which_key: None,
+                    tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                     closed: Vec::new(),
                     recent_folders: Vec::new(),
                     music: cx.new(|cx| Music::new(window, cx)),
                     devices: cx.new(DevicePanel::new),
                     focus: cx.focus_handle(),
+                    right_sidebar_focus: cx.focus_handle(),
                 });
                 test(&workspace, window, cx);
             })

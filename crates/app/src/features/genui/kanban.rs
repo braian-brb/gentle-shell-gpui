@@ -22,7 +22,8 @@ use gpui_kit::*;
 use super::diagram::DiagramEvent;
 use super::live::AgentStatus;
 use super::panel::{Body, CHROME, MAX_HEIGHT, PanelView};
-use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
+use crate::shared::{language, ui};
 
 /// Board geometry, px at 100 %.
 const PAD: f32 = 12.;
@@ -331,8 +332,8 @@ impl PanelView {
         }) else {
             return;
         };
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Card title, Enter to add"));
+        let placeholder = language::text(cx, "genui.kanban.card_title_placeholder");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscription = cx.subscribe_in(
             &input,
             window,
@@ -397,27 +398,35 @@ impl PanelView {
         else {
             return;
         };
-        let field = |text: String,
-                     placeholder: &'static str,
-                     window: &mut Window,
-                     cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .default_value(text)
-            })
-        };
-        let title = field(card.title.clone(), "Title", window, cx);
-        let description = field(
-            card.description.clone().unwrap_or_default(),
-            "Description",
+        let field =
+            |text: String, placeholder: String, window: &mut Window, cx: &mut Context<Self>| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .default_value(text)
+                })
+            };
+        let title = field(
+            card.title.clone(),
+            language::text(cx, "genui.kanban.field.title"),
             window,
             cx,
         );
-        let tags = field(card.tags.join(", "), "Tags, comma-separated", window, cx);
+        let description = field(
+            card.description.clone().unwrap_or_default(),
+            language::text(cx, "genui.kanban.field.description"),
+            window,
+            cx,
+        );
+        let tags = field(
+            card.tags.join(", "),
+            language::text(cx, "genui.kanban.field.tags"),
+            window,
+            cx,
+        );
         let assignee = field(
             card.assignee.clone().unwrap_or_default(),
-            "Assignee",
+            language::text(cx, "genui.kanban.field.assignee"),
             window,
             cx,
         );
@@ -674,6 +683,8 @@ impl PanelView {
                 .size_full(),
         );
         let column_h = geometry.height - PAD * 2.;
+        let starts_tip = language::text(cx, "genui.kanban.starts_tip");
+        let add_card_label = language::text(cx, "genui.kanban.add_card");
         for (column, &(x, _)) in shown.columns.iter().zip(&geometry.columns) {
             let count = shown.ids(&column.id).len();
             let over = column.limit.is_some_and(|l| count > l as usize);
@@ -715,6 +726,7 @@ impl PanelView {
                                     .child(column.label.clone()),
                             )
                             .when(column.starts, |d| {
+                                let tip = starts_tip.clone();
                                 d.child(
                                     div()
                                         .id(SharedString::from(format!(
@@ -723,11 +735,9 @@ impl PanelView {
                                         )))
                                         .text_color(ui::accent())
                                         .child(Icon::new(IconName::Bot).xsmall())
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "A card dropped here: the agent starts a subagent on it",
-                                            )
-                                            .build(window, cx)
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                                .build(window, cx)
                                         }),
                                 )
                             })
@@ -748,7 +758,7 @@ impl PanelView {
                             .text_color(ui::faint())
                             .hover(|d| d.text_color(ui::muted()))
                             .child(Icon::new(IconName::Plus).xsmall())
-                            .child("Add card")
+                            .child(add_card_label.clone())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.start_add_card(Some(column_id.clone()), window, cx)
                             })),
@@ -808,7 +818,7 @@ impl PanelView {
                 div()
                     .id("genui-board")
                     .size_full()
-                    .overflow_scroll()
+                    .scroll_xy()
                     .on_mouse_move(cx.listener(Self::drag_card))
                     .on_mouse_up(
                         MouseButton::Left,
@@ -925,7 +935,7 @@ impl PanelView {
                 },
             )
             .when(card.agent.is_some() || card.agent_id.is_some(), |d| {
-                d.child(self.agent_row(card))
+                d.child(self.agent_row(card, cx))
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -942,7 +952,7 @@ impl PanelView {
 
     /// "🤖 worker · running · writing · $0.12": the card's subagent, live
     /// once the agent reported its id.
-    fn agent_row(&self, card: &Card) -> Stateful<Div> {
+    fn agent_row(&self, card: &Card, cx: &App) -> Stateful<Div> {
         let status = card
             .agent_id
             .as_ref()
@@ -951,7 +961,7 @@ impl PanelView {
             .map(|s| s.agent.clone())
             .filter(|n| !n.is_empty())
             .or_else(|| card.agent.as_ref()?.name.clone())
-            .unwrap_or_else(|| "subagent".into());
+            .unwrap_or_else(|| language::text(cx, "genui.kanban.subagent"));
         let (text, color) = match (status, &card.agent_id) {
             (Some(s), _) => {
                 let mut parts = vec![s.status.clone()];
@@ -959,8 +969,8 @@ impl PanelView {
                 parts.extend(s.cost.filter(|c| *c > 0.).map(|c| format!("${c:.2}")));
                 (parts.join(" · "), agent_color(s))
             }
-            (None, Some(_)) => ("dispatched".to_string(), ui::info()),
-            (None, None) => ("not started".to_string(), ui::faint()),
+            (None, Some(_)) => (language::text(cx, "genui.kanban.dispatched"), ui::info()),
+            (None, None) => (language::text(cx, "genui.kanban.not_started"), ui::faint()),
         };
         let selector = format!("genui-card-agent-{}", card.id);
         h_flex()
@@ -997,7 +1007,7 @@ impl PanelView {
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let button = |id: &'static str, icon: IconName, label: &'static str| {
+        let button = |id: &'static str, icon: IconName, label: String| {
             Button::new(id)
                 .ghost()
                 .xsmall()
@@ -1013,7 +1023,10 @@ impl PanelView {
             };
             return Some(
                 panel
-                    .child(ui::section_label("Edit card"))
+                    .child(ui::section_label(language::text(
+                        cx,
+                        "genui.kanban.edit_card",
+                    )))
                     .child(field(&editor.title))
                     .child(field(&editor.description))
                     .child(field(&editor.tags))
@@ -1023,21 +1036,26 @@ impl PanelView {
                             .gap_1()
                             .child(div().flex_1())
                             .child(
-                                button("genui-card-cancel", IconName::Close, "Cancel").on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                button(
+                                    "genui-card-cancel",
+                                    IconName::Close,
+                                    language::text(cx, "genui.kanban.cancel"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         if let Some(s) = state(this) {
                                             s.editor = None;
                                         }
                                         cx.notify();
-                                    }),
-                                ),
+                                    },
+                                )),
                             )
                             .child(
                                 div().debug_selector(|| "genui-card-save".into()).child(
                                     Button::new("genui-card-save")
                                         .primary()
                                         .xsmall()
-                                        .label("Save")
+                                        .label(language::text(cx, "genui.kanban.save"))
                                         .on_click(cx.listener(|this, _, _, cx| this.save_card(cx))),
                                 ),
                             ),
@@ -1100,20 +1118,36 @@ impl PanelView {
                         .gap_1()
                         .flex_wrap()
                         .child(
-                            button("genui-card-edit", IconName::Pencil, "Edit").on_click(
-                                cx.listener(move |this, _, window, cx| {
+                            button(
+                                "genui-card-edit",
+                                IconName::Pencil,
+                                language::text(cx, "genui.kanban.edit"),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.start_edit_card(&edit_id, window, cx)
-                                }),
-                            ),
+                                },
+                            )),
                         )
                         .child(
-                            button("genui-card-ask", IconName::MessageSquare, "Ask about this")
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            button(
+                                "genui-card-ask",
+                                IconName::MessageSquare,
+                                language::text(cx, "genui.kanban.ask_card"),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.ask(&format!("the card “{title}” ({ask_id})"), cx)
-                                })),
+                                },
+                            )),
                         )
                         .child(
-                            button("genui-card-delete", IconName::Trash, "Delete").on_click(
+                            button(
+                                "genui-card-delete",
+                                IconName::Trash,
+                                language::text(cx, "genui.kanban.delete"),
+                            )
+                            .on_click(
                                 cx.listener(move |this, _, _, cx| this.remove_card(&remove_id, cx)),
                             ),
                         )
@@ -1128,7 +1162,7 @@ impl PanelView {
                                         button(
                                             "genui-card-stop",
                                             IconName::Square,
-                                            "Stop subagent",
+                                            language::text(cx, "genui.kanban.stop_subagent"),
                                         )
                                         .on_click(
                                             cx.listener(move |_, _, _, cx| {

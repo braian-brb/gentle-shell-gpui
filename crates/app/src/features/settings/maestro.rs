@@ -11,8 +11,9 @@ use gpui_kit::*;
 
 use super::layout::{row, section};
 use super::{SettingsEvent, SettingsView};
+use crate::features::setup::Words;
 use crate::features::setup::maestro::{self, MaestroStatus};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// Install output lines kept on screen.
 const LOG_KEEP: usize = 8;
@@ -22,7 +23,7 @@ const LOG_KEEP: usize = 8;
 pub(super) struct Maestro {
     status: Option<MaestroStatus>,
     /// What is running ("Installing Maestro…").
-    job: Option<&'static str>,
+    job: Option<String>,
     log: Vec<String>,
     /// The last test or job result: text and whether it went well.
     note: Option<(String, bool)>,
@@ -30,7 +31,7 @@ pub(super) struct Maestro {
 }
 
 /// What a job does on the background executor.
-type Work = fn(&(dyn Fn(String) + Send + Sync)) -> Result<(), String>;
+type Work = fn(&(dyn Fn(String) + Send + Sync), &Words) -> Result<(), String>;
 
 impl SettingsView {
     /// Look at the machine again (CLI, Java, the agent's `mcp.json`).
@@ -51,7 +52,7 @@ impl SettingsView {
     /// backends afterwards (when idle), so they pick the tools up or drop them.
     fn run_maestro(
         &mut self,
-        label: &'static str,
+        label: String,
         work: Work,
         changes_agent: bool,
         cx: &mut Context<Self>,
@@ -59,10 +60,11 @@ impl SettingsView {
         if self.maestro.job.is_some() {
             return;
         }
-        self.maestro.job = Some(label);
+        self.maestro.job = Some(label.clone());
         self.maestro.log.clear();
         self.maestro.note = None;
         let (tx, rx) = async_channel::unbounded::<String>();
+        let words = Words::read(cx);
         self.maestro.task = Some(cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
                 let log = move |line: String| {
@@ -70,7 +72,7 @@ impl SettingsView {
                 };
                 // The sender drops with `log` when this returns, ending the
                 // stream below.
-                work(&log)
+                work(&log, &words)
             });
             while let Ok(line) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| {
@@ -98,7 +100,13 @@ impl SettingsView {
                 this.maestro.job = None;
                 this.maestro.status = Some(status);
                 this.maestro.note = Some(match result {
-                    Ok(()) => (format!("{label} done."), true),
+                    Ok(()) => (
+                        format!(
+                            "{label}: {}",
+                            language::text(cx, "settings.integrations.maestro.done")
+                        ),
+                        true,
+                    ),
                     Err(error) => (error, false),
                 });
                 if changes_agent {
@@ -114,12 +122,13 @@ impl SettingsView {
         if self.maestro.job.is_some() {
             return;
         }
-        self.maestro.job = Some("Testing the connection");
+        self.maestro.job = Some(language::text(cx, "settings.integrations.maestro.job_test"));
         self.maestro.note = None;
+        let words = Words::read(cx);
         self.maestro.task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async { maestro::test_connection() })
+                .spawn(async move { maestro::test_connection(&words) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.maestro.job = None;
@@ -137,13 +146,14 @@ impl SettingsView {
     }
 
     pub(super) fn maestro_section(&self, cx: &mut Context<Self>) -> Div {
-        let section = section(IconName::Smartphone, "UI testing · Maestro").child(
-            div().pb_2().text_xs().text_color(ui::muted()).child(
-                "Lets the agent tap, type, swipe, check and take screenshots on Android \
-                     emulators, iOS simulators and web pages (Chromium, beta), and run Maestro \
-                     flows. Everything installs into this app's own folder, without your password.",
-            ),
-        );
+        let section =
+            section(
+                IconName::Smartphone,
+                language::text(cx, "settings.integrations.maestro.section"),
+            )
+            .child(div().pb_2().text_xs().text_color(ui::muted()).child(
+                language::text(cx, "settings.integrations.maestro.description"),
+            ));
         let Some(status) = &self.maestro.status else {
             return section.child(
                 h_flex()
@@ -151,17 +161,29 @@ impl SettingsView {
                     .text_xs()
                     .text_color(ui::muted())
                     .child(Spinner::new().xsmall().color(ui::accent()))
-                    .child("Looking for Maestro and Java…"),
+                    .child(language::text(cx, "settings.integrations.maestro.looking")),
             );
         };
         let busy = self.maestro.job.is_some();
         let (state, color) = match (status.cli.is_some(), status.connected) {
-            (true, true) => ("Ready: the agent has the maestro tools", ui::success()),
-            (true, false) => ("Installed, not connected to the agent", ui::warning()),
-            (false, true) => ("Connected, but the CLI is missing", ui::danger()),
-            (false, false) => ("Not installed", ui::faint()),
+            (true, true) => (
+                language::text(cx, "settings.integrations.maestro.ready"),
+                ui::success(),
+            ),
+            (true, false) => (
+                language::text(cx, "settings.integrations.maestro.installed_offline"),
+                ui::warning(),
+            ),
+            (false, true) => (
+                language::text(cx, "settings.integrations.maestro.connected_no_cli"),
+                ui::danger(),
+            ),
+            (false, false) => (
+                language::text(cx, "settings.integrations.maestro.not_installed"),
+                ui::faint(),
+            ),
         };
-        let action = |id: &'static str, icon: IconName, label: &'static str| {
+        let action = |id: &'static str, icon: IconName, label: String| {
             Button::new(id)
                 .small()
                 .ghost()
@@ -172,29 +194,31 @@ impl SettingsView {
         section
             .child(h_flex().pb_2().child(ui::chip(state, color)))
             .child(row(
-                "Maestro CLI",
+                language::text(cx, "settings.integrations.maestro.cli"),
                 status
                     .cli
                     .as_ref()
                     .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| "Not installed (about 350 MB)".into()),
+                    .unwrap_or_else(|| {
+                        language::text(cx, "settings.integrations.maestro.cli_missing")
+                    }),
             ))
             .child(row(
-                "Java",
+                language::text(cx, "settings.integrations.maestro.java"),
                 status
                     .java
                     .as_ref()
                     .map(|(home, major)| format!("Java {major} · {}", home.display()))
                     .unwrap_or_else(|| {
-                        "Not found: installs Temurin 21 (about 45 MB) with Maestro".into()
+                        language::text(cx, "settings.integrations.maestro.java_missing")
                     }),
             ))
             .child(row(
-                "Agent tools",
+                language::text(cx, "settings.integrations.maestro.agent_tools"),
                 if status.connected {
-                    "Connected (open tabs reload when idle)"
+                    language::text(cx, "settings.integrations.maestro.connected")
                 } else {
-                    "Not connected"
+                    language::text(cx, "settings.integrations.maestro.not_connected")
                 },
             ))
             .child(
@@ -209,55 +233,81 @@ impl SettingsView {
                                 .primary()
                                 .icon(Icon::new(IconName::ArrowDown))
                                 .label(if status.cli.is_some() {
-                                    "Connect to the agent"
+                                    language::text(
+                                        cx,
+                                        "settings.integrations.maestro.connect_agent",
+                                    )
                                 } else {
-                                    "Install Maestro"
+                                    language::text(cx, "settings.integrations.maestro.install")
                                 })
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.run_maestro("Install", maestro::install, true, cx)
+                                    let label = language::text(
+                                        cx,
+                                        "settings.integrations.maestro.job_install",
+                                    );
+                                    this.run_maestro(label, maestro::install, true, cx)
                                 })),
                         )
                     })
                     .when(status.connected, |d| {
                         d.child(
-                            action("maestro-test", IconName::CircleCheck, "Test connection")
-                                .on_click(cx.listener(|this, _, _, cx| this.test_maestro(cx))),
+                            action(
+                                "maestro-test",
+                                IconName::CircleCheck,
+                                language::text(cx, "settings.integrations.maestro.test"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.test_maestro(cx))),
                         )
                         .child(
-                            action("maestro-disconnect", IconName::Unlink, "Disconnect").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.run_maestro("Disconnect", maestro::disconnect, true, cx)
-                                }),
-                            ),
+                            action(
+                                "maestro-disconnect",
+                                IconName::Unlink,
+                                language::text(cx, "settings.integrations.maestro.disconnect"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let label =
+                                    language::text(cx, "settings.integrations.maestro.disconnect");
+                                this.run_maestro(label, maestro::disconnect, true, cx)
+                            })),
                         )
                     })
                     .when(status.app_owned, |d| {
                         d.child(
-                            action("maestro-remove", IconName::Trash, "Remove")
-                                .tooltip(
-                                    "Disconnect and delete the Maestro and Java this app installed",
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.run_maestro(
-                                        "Remove",
-                                        maestro::remove,
-                                        status_connected(this),
-                                        cx,
-                                    )
-                                })),
+                            action(
+                                "maestro-remove",
+                                IconName::Trash,
+                                language::text(cx, "settings.integrations.maestro.remove"),
+                            )
+                            .tooltip(language::text(
+                                cx,
+                                "settings.integrations.maestro.remove_tooltip",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let label =
+                                    language::text(cx, "settings.integrations.maestro.remove");
+                                this.run_maestro(label, maestro::remove, status_connected(this), cx)
+                            })),
                         )
                     })
                     .child(
-                        action("maestro-docs", IconName::ArrowUpRight, "Docs")
-                            .on_click(|_, _, cx| cx.open_url("https://docs.maestro.dev")),
+                        action(
+                            "maestro-docs",
+                            IconName::ArrowUpRight,
+                            language::text(cx, "settings.integrations.maestro.docs"),
+                        )
+                        .on_click(|_, _, cx| cx.open_url("https://docs.maestro.dev")),
                     )
                     .child(
-                        action("maestro-refresh", IconName::RefreshCw, "Check again")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_maestro(cx))),
+                        action(
+                            "maestro-refresh",
+                            IconName::RefreshCw,
+                            language::text(cx, "settings.integrations.maestro.check_again"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_maestro(cx))),
                     ),
             )
-            .when_some(self.maestro.job, |d, job| {
+            .when_some(self.maestro.job.clone(), |d, job| {
                 d.child(
                     h_flex()
                         .pt_2()

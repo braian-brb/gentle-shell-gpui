@@ -74,3 +74,14 @@ jobs:
           key: apt-${{ runner.arch }}-${{ env.ImageOS }}-v1
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  # The interface catalogs must hold the same keys in every language, none empty,
+  # and the code may only ask for keys that exist. Node is preinstalled on the
+  # runners, so this needs no action and no toolchain: it is seconds, not minutes.
+  locales:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node scripts/check-locales.mjs

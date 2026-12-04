@@ -7,20 +7,21 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::PopoverState;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::shared::ui;
+use crate::shared::{language, ui};
 use gentle_core::transcript::NoticeLevel;
 
 use super::{Notices, OnSelect, Reach, ReachOf};
 
 /// "now", "42s", "5m", "3h", "2d".
-fn ago(elapsed: Duration) -> String {
+fn ago(elapsed: Duration, now: &str) -> String {
     let s = elapsed.as_secs();
     match s {
-        0..10 => "now".into(),
+        0..10 => now.into(),
         10..60 => format!("{s}s"),
         60..3600 => format!("{}m", s / 60),
         3600..86400 => format!("{}h", s / 3600),
@@ -37,16 +38,16 @@ fn level_style(level: NoticeLevel) -> (IconName, Hsla) {
 }
 
 /// What a row says, and a click explains, when its session can't be shown.
-fn gone_texts(reach: Reach) -> Option<(&'static str, &'static str)> {
+fn gone_texts(reach: Reach, cx: &App) -> Option<(String, String)> {
     match reach {
         Reach::Open => None,
         Reach::SessionGone => Some((
-            "session no longer open",
-            "The session that sent this is no longer open: its pane shows another one now.",
+            language::text(cx, "notices.reach.session_gone"),
+            language::text(cx, "notices.reach.session_gone.why"),
         )),
         Reach::PaneClosed => Some((
-            "pane closed",
-            "The pane that sent this notification was closed.",
+            language::text(cx, "notices.reach.pane_closed"),
+            language::text(cx, "notices.reach.pane_closed.why"),
         )),
     }
 }
@@ -75,7 +76,7 @@ fn open_notice(
         .map(|origin| (origin.pane, reach(origin, cx)));
     if let Some((pane, reach)) = target {
         state.dismiss(window, cx);
-        match gone_texts(reach) {
+        match gone_texts(reach, cx) {
             None => on_select(pane, window, cx),
             Some((_, why)) => window.push_notification(Notification::info(why), cx),
         }
@@ -97,7 +98,11 @@ pub(super) fn panel(
     let ids: Vec<u64> = notices.iter().map(|notice| notice.id).collect();
     let unread = notices.unread();
     let now = Instant::now();
-    let action = |id: &'static str, label: &'static str| {
+    let now_label = language::text(cx, "notices.ago.now");
+    let mark_all_read = language::text(cx, "notices.mark_all_read");
+    let clear = language::text(cx, "notices.clear");
+    let unread_suffix = language::text(cx, "notices.unread_suffix");
+    let action = |id: &'static str, label: String| {
         div()
             .id(id)
             .px_2()
@@ -121,32 +126,30 @@ pub(super) fn panel(
                 .text_size(rems(13. / 16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ui::fg())
-                .child("Notifications"),
+                .child(language::text(cx, "notices.title")),
         )
         .when(unread > 0, |d| {
-            d.child(ui::chip(format!("{unread} new"), ui::petal()))
+            d.child(ui::chip(format!("{unread}{unread_suffix}"), ui::petal()))
         })
         .child(div().flex_1())
         .when(unread > 0, |d| {
             let store = store.clone();
-            d.child(
-                action("notices-read", "Mark all read").on_click(cx.listener(
-                    move |_, _, _, cx| {
-                        store.update(cx, |s, cx| {
-                            s.mark_all_read();
-                            cx.notify();
-                        });
+            d.child(action("notices-read", mark_all_read).on_click(cx.listener(
+                move |_, _, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.mark_all_read();
                         cx.notify();
-                    },
-                )),
-            )
+                    });
+                    cx.notify();
+                },
+            )))
         })
         .when(!notices.is_empty(), |d| {
             let store = store.clone();
             d.child(
                 // Nothing is left to read: close the list instead of leaving
                 // an empty card open.
-                action("notices-clear", "Clear").on_click(cx.listener(
+                action("notices-clear", clear).on_click(cx.listener(
                     move |state: &mut PopoverState, _, window, cx| {
                         store.update(cx, |s, cx| {
                             s.clear();
@@ -165,7 +168,11 @@ pub(super) fn panel(
             .items_center()
             .text_color(ui::faint())
             .child(Icon::new(IconName::BellOff).small())
-            .child(div().text_size(rems(12. / 16.)).child("No notifications"))
+            .child(
+                div()
+                    .text_size(rems(12. / 16.))
+                    .child(language::text(cx, "notices.empty")),
+            )
             .into_any_element()
     } else {
         let rows = notices.iter().enumerate().map(|(i, notice)| {
@@ -174,7 +181,7 @@ pub(super) fn panel(
             let gone = notice
                 .origin
                 .as_ref()
-                .and_then(|origin| gone_texts(reach(origin, cx)));
+                .and_then(|origin| gone_texts(reach(origin, cx), cx));
             let store = store.clone();
             let on_select = on_select.clone();
             let reach = reach.clone();
@@ -183,12 +190,12 @@ pub(super) fn panel(
                 if !meta.is_empty() {
                     meta.push_str("  ·  ");
                 }
-                meta.push_str(marker);
+                meta.push_str(&marker);
             }
             if !meta.is_empty() {
                 meta.push_str("  ·  ");
             }
-            meta.push_str(&ago(now.saturating_duration_since(notice.at)));
+            meta.push_str(&ago(now.saturating_duration_since(notice.at), &now_label));
             if notice.repeats > 0 {
                 meta.push_str(&format!("  ·  ×{}", notice.repeats + 1));
             }
@@ -249,14 +256,20 @@ pub(super) fn panel(
                         .when(!notice.read, |d| d.bg(ui::petal())),
                 )
         });
-        v_flex()
-            .id("notices-list")
-            .max_h(rems(420. / 16.))
-            .overflow_y_scroll()
-            .track_scroll(&keys.scroll(cx))
-            .px_1()
-            .pb_1()
-            .children(rows)
+        let scroll = keys.scroll(cx);
+        div()
+            .relative()
+            .child(
+                v_flex()
+                    .id("notices-list")
+                    .max_h(rems(420. / 16.))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .px_1()
+                    .pb_1()
+                    .children(rows),
+            )
+            .vertical_scrollbar(&scroll)
             .into_any_element()
     };
 
@@ -280,10 +293,11 @@ mod tests {
 
     #[test]
     fn relative_times() {
-        assert_eq!(ago(Duration::from_secs(3)), "now");
-        assert_eq!(ago(Duration::from_secs(42)), "42s");
-        assert_eq!(ago(Duration::from_secs(300)), "5m");
-        assert_eq!(ago(Duration::from_secs(7200)), "2h");
-        assert_eq!(ago(Duration::from_secs(200_000)), "2d");
+        assert_eq!(ago(Duration::from_secs(3), "now"), "now");
+        assert_eq!(ago(Duration::from_secs(3), "ahora"), "ahora");
+        assert_eq!(ago(Duration::from_secs(42), "now"), "42s");
+        assert_eq!(ago(Duration::from_secs(300), "now"), "5m");
+        assert_eq!(ago(Duration::from_secs(7200), "now"), "2h");
+        assert_eq!(ago(Duration::from_secs(200_000), "now"), "2d");
     }
 }

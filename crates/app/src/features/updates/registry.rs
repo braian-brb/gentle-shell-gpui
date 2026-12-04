@@ -10,7 +10,7 @@ const REGISTRY: &str = "https://registry.npmjs.org/gentle-pi/latest";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) fn fetch_latest() -> Option<String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::shared::http::config()
         .http_status_as_error(false)
         .timeout_global(Some(TIMEOUT))
         .build()

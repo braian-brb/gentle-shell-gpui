@@ -4,10 +4,11 @@
 use std::path::{Path, PathBuf};
 
 use gentle_core::git::refs::{
-    FolderContents, HeadInfo, REF_FORMAT, RefKind, RefsSnapshot, other_worktrees,
+    FolderContents, HeadInfo, REF_FORMAT, RefKind, RefsSnapshot, Worktree, other_worktrees,
     parse_folder_contents, parse_left_right, parse_refs, parse_stashes, parse_submodules,
     parse_worktrees, worktree_path,
 };
+use gentle_core::git::repo::containing_worktree;
 use gentle_core::git::status::parse_status_v2;
 
 use super::{git, run};
@@ -99,15 +100,8 @@ pub fn refs_snapshot(toplevel: &Path) -> Option<RefsSnapshot> {
     let stashes = git(toplevel, &["stash", "list", "--format=%gd%x00%gs"])
         .map(|raw| parse_stashes(&raw))
         .unwrap_or_default();
-    let worktrees = git(toplevel, &["worktree", "list", "--porcelain"])
-        .map(|raw| {
-            let all = parse_worktrees(&raw)
-                .into_iter()
-                .map(|mut tree| {
-                    tree.path = backend::host_path(toplevel, &tree.path.to_string_lossy());
-                    tree
-                })
-                .collect();
+    let worktrees = worktrees(toplevel)
+        .map(|all| {
             let mut trees = other_worktrees(all, toplevel, &common_dir(toplevel));
             for tree in &mut trees {
                 tree.missing = !tree.path.exists();
@@ -138,18 +132,47 @@ pub fn checkout_remote(toplevel: &Path, remote_branch: &str) -> Result<(), Strin
     run(toplevel, &["switch", "--track", remote_branch]).map(drop)
 }
 
+/// Every worktree of `toplevel`'s repository as `git worktree list` names
+/// them (the main one first), with folders as this machine sees them.
+fn worktrees(toplevel: &Path) -> Option<Vec<Worktree>> {
+    let raw = git(toplevel, &["worktree", "list", "--porcelain"])?;
+    Some(
+        parse_worktrees(&raw)
+            .into_iter()
+            .map(|mut tree| {
+                tree.path = backend::host_path(toplevel, &tree.path.to_string_lossy());
+                tree
+            })
+            .collect(),
+    )
+}
+
+/// The worktree of `toplevel`'s repository a tab working in `cwd` is in,
+/// when it is another one than `toplevel`'s own; `None` in `toplevel`'s
+/// worktree or outside the repository. Folders compare as given, else once
+/// symlinks resolve (`/tmp` is `/private/tmp` on macOS).
+pub fn other_worktree_at(toplevel: &Path, cwd: &Path) -> Option<PathBuf> {
+    let trees = worktrees(toplevel)?;
+    let ignore_case = cfg!(any(windows, target_os = "macos"));
+    let holding = |folder: &Path| {
+        containing_worktree(&trees, &folder.to_string_lossy(), ignore_case).or_else(|| {
+            let real = std::fs::canonicalize(folder).ok()?;
+            containing_worktree(&trees, &real.to_string_lossy(), ignore_case)
+        })
+    };
+    let here = holding(cwd)?;
+    (holding(toplevel) != Some(here)).then(|| here.path.clone())
+}
+
 /// A linked worktree for `branch`, beside the main one
 /// ([`worktree_path`]); `new` creates the branch there from HEAD. Returns the
 /// new worktree's folder.
 pub fn add_worktree(toplevel: &Path, branch: &str, new: bool) -> Result<PathBuf, String> {
     // From a linked worktree too, new ones go beside the main worktree
     // (`git worktree list` names it first).
-    let main = git(toplevel, &["worktree", "list", "--porcelain"])
-        .and_then(|raw| parse_worktrees(&raw).into_iter().next())
-        .map_or_else(
-            || toplevel.to_path_buf(),
-            |main| backend::host_path(toplevel, &main.path.to_string_lossy()),
-        );
+    let main = worktrees(toplevel)
+        .and_then(|trees| trees.into_iter().next())
+        .map_or_else(|| toplevel.to_path_buf(), |main| main.path);
     let path = worktree_path(&main, branch, |p| p.exists());
     let folder = backend::there(toplevel, &path);
     let args: Vec<&str> = if new {

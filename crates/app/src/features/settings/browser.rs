@@ -13,13 +13,21 @@ use super::SettingsView;
 use super::layout::{control, section};
 use crate::features::browser::external;
 use crate::platform::browsers;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// The browsers found on this machine, once looked for.
 #[derive(Default)]
 pub(super) struct Browsers {
     found: Option<Vec<&'static WebBrowser>>,
     _task: Option<Task<()>>,
+}
+
+/// What each destination is called, as the catalog key of its label.
+fn label_key(pages: AgentPages) -> &'static str {
+    match pages {
+        AgentPages::InApp => "settings.devices.browser.choice_in_app",
+        AgentPages::Browser => "settings.devices.browser.choice_in_browser",
+    }
 }
 
 impl SettingsView {
@@ -38,29 +46,37 @@ impl SettingsView {
 
     pub(super) fn browser_section(&self, cx: &mut Context<Self>) -> Div {
         let pages = external::agent_pages(cx);
-        let labels = AgentPages::ALL.map(AgentPages::label);
-        let section = section(IconName::Globe, "Browser")
-            .child(div().pb_1().text_xs().text_color(ui::muted()).child(
-                "Where the pages agents open go: a dev server, a preview, the design canvas. \
-                     Pages agents drive (gentle-browser) always stay inside the app.",
-            ))
-            .child(control(
-                "Open pages",
-                false,
-                ui::segmented(
-                    "agent-pages",
-                    &labels,
-                    AgentPages::ALL.iter().position(|p| *p == pages),
-                    cx.listener(|_, index: &usize, _, cx| {
-                        external::set_agent_pages(AgentPages::ALL[*index], cx);
-                        cx.notify();
-                    }),
-                ),
-            ));
+        let labels: Vec<String> = AgentPages::ALL
+            .iter()
+            .map(|choice| language::text(cx, label_key(*choice)))
+            .collect();
+        let section = section(
+            IconName::Globe,
+            language::text(cx, "settings.devices.browser.section"),
+        )
+        .child(
+            div()
+                .pb_1()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(language::text(cx, "settings.devices.browser.description")),
+        )
+        .child(control(
+            language::text(cx, "settings.devices.browser.open_pages"),
+            false,
+            ui::segmented(
+                "agent-pages",
+                &labels,
+                AgentPages::ALL.iter().position(|p| *p == pages),
+                cx.listener(|_, index: &usize, _, cx| {
+                    external::set_agent_pages(AgentPages::ALL[*index], cx);
+                    cx.notify();
+                }),
+            ),
+        ));
         if pages != AgentPages::Browser {
             return section.child(div().pt_2().text_xs().text_color(ui::faint()).child(
-                "Choose In my browser to pick which browser opens them; ↗ on a page opens your \
-                     system's default browser.",
+                language::text(cx, "settings.devices.browser.choose_browser"),
             ));
         }
         section.child(
@@ -68,9 +84,10 @@ impl SettingsView {
                 .pt_2()
                 .gap_0p5()
                 .child(
-                    div().text_xs().text_color(ui::muted()).child(
-                        "Which browser · it comes to the front with each page; ↗ uses it too",
-                    ),
+                    div()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(language::text(cx, "settings.devices.browser.which")),
                 )
                 .child(self.browser_list(cx)),
         )
@@ -86,7 +103,7 @@ impl SettingsView {
                 .text_xs()
                 .text_color(ui::muted())
                 .child(Spinner::new().xsmall().color(ui::accent()))
-                .child("Looking for browsers…")
+                .child(language::text(cx, "settings.devices.browser.looking"))
                 .into_any_element();
         };
         let chosen = external::browser(cx);
@@ -107,7 +124,11 @@ impl SettingsView {
                 let selected = choice.map(|b| b.id) == chosen.map(|b| b.id);
                 let label = match choice {
                     None => SYSTEM_DEFAULT.to_string(),
-                    Some(browser) if missing(browser) => format!("{} (not found)", browser.name),
+                    Some(browser) if missing(browser) => format!(
+                        "{} ({})",
+                        browser.name,
+                        language::text(cx, "settings.devices.browser.not_found")
+                    ),
                     Some(browser) => browser.name.to_string(),
                 };
                 ui::picker_row(

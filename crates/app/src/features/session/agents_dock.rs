@@ -9,7 +9,9 @@ use gpui_kit::*;
 
 use super::SessionView;
 use super::agents::{Helper, empty_state, now_ms, status_color};
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 impl SessionView {
     /// The docked panel's body: the helper it shows (back to the list), or
@@ -27,7 +29,7 @@ impl SessionView {
         if helpers.is_empty() {
             return empty_state(
                 IconName::Bot,
-                "No subagents yet. When el Gentleman delegates work, helpers appear here live.",
+                language::text(cx, "session.agents.empty.subagents"),
             );
         }
         v_flex()
@@ -35,7 +37,7 @@ impl SessionView {
             .debug_selector(|| "agents-dock-list".into())
             .size_full()
             .min_h_0()
-            .overflow_y_scroll()
+            .scroll_y()
             .p_2()
             .gap_0p5()
             .children(helpers.iter().map(|helper| {
@@ -102,7 +104,7 @@ impl SessionView {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::ArrowLeft))
-                            .tooltip("Back to agents")
+                            .tooltip(language::text(cx, "session.agents.back_to_agents"))
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.show_dock_activity(None, cx)),
                             ),
@@ -138,16 +140,17 @@ impl SessionView {
             let same = self
                 .selected_helper()
                 .is_some_and(|shown| shown.id() == helper.id());
+            let elsewhere = language::text(
+                cx,
+                if same {
+                    "session.agents.dock.open_elsewhere"
+                } else {
+                    "session.agents.dock.other_helper"
+                },
+            );
             div()
                 .debug_selector(|| "agents-dock-elsewhere".into())
-                .child(empty_state(
-                    IconName::MessageSquare,
-                    if same {
-                        "This helper's activity is open in the Agents window."
-                    } else {
-                        "The Agents window shows another helper's activity; close it to see this one here."
-                    },
-                ))
+                .child(empty_state(IconName::MessageSquare, elsewhere))
                 .into_any_element()
         } else {
             self.render_helper_activity(helper, true, cx)
@@ -162,11 +165,11 @@ impl SessionView {
                     .id("agents-dock-thread")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     // zanagsu: the panel's thread is a chat, kept at its end.
                     .when(!self.agents_window_on_activity(), |d| {
                         d.track_scroll(&self.agents_panel.chat_scroll)
                     })
+                    .scroll_y()
                     .px_2()
                     .pb_2()
                     .child(body),

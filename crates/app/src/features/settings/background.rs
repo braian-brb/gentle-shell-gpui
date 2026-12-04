@@ -22,8 +22,8 @@ use serde_json::Value;
 use super::layout::{or_dash, row, section};
 use super::snapshot::Snapshot;
 use super::{SettingsEvent, SettingsView};
-use crate::features::session::{ReadOutcome, ReadRequest, ReadSupport, ReadTicket};
-use crate::shared::ui;
+use crate::features::session::{ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket};
+use crate::shared::{language, ui};
 
 /// Which source decided the background-subagents policy, in Gentle Shell's
 /// order: project file, then global file, then environment, then off.
@@ -104,22 +104,6 @@ pub fn resolve_background_policy(cwd: &Path, config: &Path, env: Option<&str>) -
 }
 
 impl BackgroundPolicy {
-    /// `on · global file`, `off · default`, `off · project file (malformed)`.
-    pub fn describe(&self) -> String {
-        let source = match self.source {
-            PolicySource::ProjectFile => "project file",
-            PolicySource::GlobalFile => "global file",
-            PolicySource::Environment => "GENTLE_PI_BACKGROUND_SUBAGENTS",
-            PolicySource::Default => "default",
-        };
-        let state = if self.on { "on" } else { "off" };
-        if self.malformed {
-            format!("{state} · {source} (malformed)")
-        } else {
-            format!("{state} · {source}")
-        }
-    }
-
     /// The policy Gentle Shell reported. No path crosses the wire, so the
     /// project file keeps the name the files' read gave it.
     pub(super) fn from_shell(state: &BackgroundSubagents, project_file: PathBuf) -> Self {
@@ -134,6 +118,33 @@ impl BackgroundPolicy {
             malformed: state.malformed,
             project_file,
         }
+    }
+}
+
+/// `on · global file`, `off · default`, `off · project file (malformed)`: the
+/// policy in words, with what decided it.
+fn describe(policy: &BackgroundPolicy, cx: &App) -> String {
+    let state = language::text(
+        cx,
+        if policy.on {
+            "settings.agents.background.on"
+        } else {
+            "settings.agents.background.off"
+        },
+    );
+    let source = match policy.source {
+        PolicySource::ProjectFile => language::text(cx, "settings.agents.background.project_file"),
+        PolicySource::GlobalFile => language::text(cx, "settings.agents.background.global_file"),
+        PolicySource::Environment => "GENTLE_PI_BACKGROUND_SUBAGENTS".to_string(),
+        PolicySource::Default => language::text(cx, "settings.agents.background.default"),
+    };
+    if policy.malformed {
+        format!(
+            "{state} · {source} ({})",
+            language::text(cx, "settings.agents.background.malformed")
+        )
+    } else {
+        format!("{state} · {source}")
     }
 }
 
@@ -161,7 +172,7 @@ pub(super) struct BackgroundUiState {
 
 impl SettingsView {
     /// Whether the active tab's Gentle Shell serves `method`.
-    fn shell_serves(&self, method: DesktopMethod, cx: &App) -> ReadSupport {
+    pub(super) fn shell_serves(&self, method: DesktopMethod, cx: &App) -> ReadSupport {
         self.session
             .as_ref()
             .map_or(ReadSupport::Legacy, |session| {
@@ -200,7 +211,7 @@ impl SettingsView {
             Err(failure) => {
                 self.background.pending = false;
                 if matches!(asked, Asked::Set(_)) {
-                    self.background.note = Some((failure.message(), true));
+                    self.background.note = Some((failure.message(&ReadFailure::words(cx)), true));
                 }
             }
         }
@@ -240,11 +251,10 @@ impl SettingsView {
                     SetBackgroundSubagentsOutcome::Applied { changed } => {
                         self.background.note = Some((
                             if changed {
-                                "Gentle Shell applied it. Helpers launched from now on use it."
+                                language::text(cx, "settings.agents.background.applied")
                             } else {
-                                "Gentle Shell applied it; what decides here did not change."
-                            }
-                            .into(),
+                                language::text(cx, "settings.agents.background.applied_unchanged")
+                            },
                             false,
                         ));
                     }
@@ -254,7 +264,14 @@ impl SettingsView {
             (Asked::Read, _) => {}
             (Asked::Set(_), ReadOutcome::Failed(failure)) => {
                 self.background.pending = false;
-                self.background.note = Some((format!("Not changed: {}", failure.message()), true));
+                self.background.note = Some((
+                    format!(
+                        "{} {}",
+                        language::text(cx, "settings.agents.background.not_changed"),
+                        failure.message(&ReadFailure::words(cx))
+                    ),
+                    true,
+                ));
                 self.ask_background(cx);
             }
             (Asked::Set(_), _) => self.background.pending = false,
@@ -325,8 +342,7 @@ impl SettingsView {
         self.background.pending = false;
         self.background.note = Some(match result {
             Ok(()) => (
-                "Gentle Shell applied it; its report is in 🔔. Helpers launched from now on use it."
-                    .into(),
+                language::text(cx, "settings.agents.background.applied_by_shell"),
                 false,
             ),
             Err(error) => (error, true),
@@ -347,8 +363,8 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Div {
         let action = match policy {
-            ShellPolicy::On => "Turn on",
-            ShellPolicy::Off => "Turn off",
+            ShellPolicy::On => language::text(cx, "settings.agents.background.turn_on"),
+            ShellPolicy::Off => language::text(cx, "settings.agents.background.turn_off"),
         };
         v_flex()
             .gap_2()
@@ -388,7 +404,7 @@ impl SettingsView {
                         Button::new("background-cancel")
                             .ghost()
                             .small()
-                            .label("Cancel")
+                            .label(language::text(cx, "settings.agents.background.cancel"))
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.answer_background(false, cx)),
                             ),
@@ -409,12 +425,16 @@ impl SettingsView {
             "neutral" => Some(1),
             _ => None,
         };
+        let persona = vec![
+            language::text(cx, "settings.agents.persona.choice_gentleman"),
+            language::text(cx, "settings.agents.persona.choice_neutral"),
+        ];
         v_flex()
             .gap_1p5()
             .when(writable && !pending, |d| {
                 d.child(ui::segmented(
                     "persona-mode",
-                    &["Gentleman", "Neutral"],
+                    &persona,
                     selected,
                     cx.listener(|this, index: &usize, _, cx| {
                         this.set_persona(
@@ -434,7 +454,10 @@ impl SettingsView {
                     Button::new("persona-legacy-picker")
                         .ghost()
                         .small()
-                        .label("Choose persona in agent…")
+                        .label(language::text(
+                            cx,
+                            "settings.agents.background.choose_persona",
+                        ))
                         .on_click(
                             cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenPersonaPicker)),
                         ),
@@ -451,16 +474,23 @@ impl SettingsView {
     /// Gentle Shell's agent behavior: permissions, persona and background
     /// subagents (with their existing shell-command switch).
     pub(super) fn gentle_ai_section(&self, s: &Snapshot, cx: &mut Context<Self>) -> Div {
+        let toggle = vec![
+            language::text(cx, "settings.toggle.off"),
+            language::text(cx, "settings.toggle.on"),
+        ];
         section(IconName::ShieldCheck, "Gentle AI")
             .child(row(
-                "Permissions (new sessions)",
+                language::text(cx, "settings.agents.gentle_ai.permissions"),
                 or_dash(&s.permission_mode, "normal"),
             ))
-            .child(row("Persona", or_dash(&s.persona, "gentleman")))
+            .child(row(
+                language::text(cx, "settings.agents.gentle_ai.persona"),
+                or_dash(&s.persona, "gentleman"),
+            ))
             .child(self.persona_controls(s, cx))
             .child(row(
-                "Background subagents",
-                s.background_subagents.describe(),
+                language::text(cx, "settings.agents.background.title"),
+                describe(&s.background_subagents, cx),
             ))
             .child(
                 v_flex()
@@ -474,11 +504,14 @@ impl SettingsView {
                                 div()
                                     .text_xs()
                                     .text_color(ui::muted())
-                                    .child("Send helpers to the background"),
+                                    .child(language::text(
+                                        cx,
+                                        "settings.agents.background.send_helpers",
+                                    )),
                             )
                             .child(ui::segmented(
                                 "background-subagents",
-                                &["Off", "On"],
+                                &toggle,
                                 Some(usize::from(s.background_subagents.on)),
                                 cx.listener(|this, index: &usize, _, cx| {
                                     this.set_background(*index == 1, cx)
@@ -489,24 +522,20 @@ impl SettingsView {
                             }),
                     )
                     .child(
-                        div().text_xs().text_color(ui::faint()).child(
-                            "On: el Gentleman launches helpers in the background and keeps working; each answer arrives when it finishes. Applied by Gentle Shell (/gentle:background-subagents), so the terminal sees the same setting.",
-                        ),
+                        div()
+                            .text_xs()
+                            .text_color(ui::faint())
+                            .child(language::text(cx, "settings.agents.background.hint")),
                     )
                     // The switch writes the global file; a project file wins over it.
                     .when(
                         s.background_subagents.source == PolicySource::ProjectFile,
                         |d| {
-                            d.child(
-                                div().text_xs().text_color(ui::warning()).child(
-                                    format!(
-                                        "{} decides for this project, so the switch (global) won't change it here.",
-                                        s.background_subagents
-                                            .project_file
-                                            .display()
-                                    ),
-                                ),
-                            )
+                            d.child(div().text_xs().text_color(ui::warning()).child(format!(
+                                "{} {}",
+                                s.background_subagents.project_file.display(),
+                                language::text(cx, "settings.agents.background.project_decides")
+                            )))
                         },
                     )
                     .when_some(
@@ -522,11 +551,7 @@ impl SettingsView {
                         d.child(
                             div()
                                 .text_xs()
-                                .text_color(if failed {
-                                    ui::danger()
-                                } else {
-                                    ui::success()
-                                })
+                                .text_color(if failed { ui::danger() } else { ui::success() })
                                 .child(text),
                         )
                     }),
@@ -562,7 +587,6 @@ mod tests {
         };
         let file = PathBuf::from("repo/.pi/gentle-ai").join(BACKGROUND_SUBAGENTS_FILE);
         let policy = BackgroundPolicy::from_shell(&state, file.clone());
-        assert_eq!(policy.describe(), "off · project file (malformed)");
         assert_eq!(
             (
                 policy.on,
@@ -578,10 +602,8 @@ mod tests {
             malformed: false,
             ..state
         };
-        assert_eq!(
-            BackgroundPolicy::from_shell(&global, PathBuf::new()).describe(),
-            "on · global file"
-        );
+        let policy = BackgroundPolicy::from_shell(&global, PathBuf::new());
+        assert_eq!((policy.on, policy.source), (true, PolicySource::GlobalFile));
     }
 
     /// Same order and fail-closed rules as the shell's

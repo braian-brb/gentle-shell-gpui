@@ -5,13 +5,13 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{SettingsEvent, SettingsView, navigation};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -19,36 +19,7 @@ impl Render for SettingsView {
         // for both a category rail and the existing settings controls.
         let compact = window.viewport_size().width < rems(820. / 16.).to_pixels(window.rem_size());
         let page = self.page;
-        let body: AnyElement = match (page, &self.snapshot) {
-            (navigation::SettingsPage::Keyboard, _) => self.render_keyboard(cx),
-            (_, Some(snapshot)) => self.render_page(page, snapshot, cx),
-            (navigation::SettingsPage::Updates, None) => v_flex()
-                .p_4()
-                .gap_3()
-                .child(self.changelog_section(cx))
-                .into_any_element(),
-            (navigation::SettingsPage::General, None) => v_flex()
-                .p_4()
-                .gap_3()
-                .child(self.bug_report_section(cx))
-                .child(self.diagnostics_section(cx))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child("Reading configuration…"),
-                )
-                .into_any_element(),
-            (_, None) => h_flex()
-                .p_6()
-                .gap_2()
-                .justify_center()
-                .text_sm()
-                .text_color(ui::muted())
-                .child(Spinner::new().small().color(ui::accent()))
-                .child("Reading your Gentle Shell configuration…")
-                .into_any_element(),
-        };
+        let body = self.render_page(page, self.snapshot.as_ref(), cx);
         let (backdrop, panel) = ui::workspace_screen(Some(960.));
         backdrop.occlude().child(ui::pop_in(
             "settings-screen",
@@ -73,7 +44,7 @@ impl Render for SettingsView {
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::fg())
-                                .child("Configuration"),
+                                .child(language::text(cx, "settings.title")),
                         )
                         .child(
                             div()
@@ -82,15 +53,15 @@ impl Render for SettingsView {
                                 .truncate()
                                 .text_xs()
                                 .text_color(ui::muted())
-                                .child("Manage Gentle Shell and the desktop experience"),
+                                .child(language::text(cx, "settings.subtitle")),
                         )
                         .child(
                             Button::new("settings-refresh")
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::RefreshCw))
-                                .tooltip("Reload and check for updates")
-                                .on_click(cx.listener(|this, _, _, cx| this.reload_with(true, cx))),
+                                .tooltip(language::text(cx, "settings.reload"))
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                         )
                         .child(
                             Button::new("settings-close")
@@ -138,23 +109,30 @@ impl Render for SettingsView {
                                                 .text_base()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(ui::fg())
-                                                .child(page.label()),
+                                                .child(language::text(cx, page.label())),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(ui::muted())
-                                                .child(page.description()),
+                                                .child(language::text(cx, page.description())),
                                         ),
                                 )
                                 .child(
                                     div()
-                                        .id("settings-body")
+                                        .relative()
                                         .flex_1()
                                         .min_h_0()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.body_scroll)
-                                        .child(body),
+                                        .child(
+                                            div()
+                                                .id("settings-body")
+                                                .debug_selector(|| "settings-body".into())
+                                                .size_full()
+                                                .overflow_y_scroll()
+                                                .track_scroll(&self.body_scroll)
+                                                .child(body),
+                                        )
+                                        .vertical_scrollbar(&self.body_scroll),
                                 ),
                         ),
                 ),

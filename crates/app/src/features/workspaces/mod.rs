@@ -4,12 +4,13 @@
 //!
 //! This module holds the serialized model; `store` reads and writes the file.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
 use serde::{Deserialize, Serialize};
 
+use crate::shared::language;
 use crate::shared::pane::{PaneKind, PaneTree};
 
 mod presentation;
@@ -243,17 +244,18 @@ impl BadgeColor {
         Self::Purple,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Accent => "Accent",
-            Self::Info => "Blue",
-            Self::Teal => "Teal",
-            Self::Success => "Green",
-            Self::Champagne => "Gold",
-            Self::Warning => "Amber",
-            Self::Danger => "Red",
-            Self::Purple => "Purple",
-        }
+    pub fn label(self, cx: &gpui_kit::App) -> String {
+        let key = match self {
+            Self::Accent => "workspace.badge.color.accent",
+            Self::Info => "workspace.badge.color.info",
+            Self::Teal => "workspace.badge.color.teal",
+            Self::Success => "workspace.badge.color.success",
+            Self::Champagne => "workspace.badge.color.champagne",
+            Self::Warning => "workspace.badge.color.warning",
+            Self::Danger => "workspace.badge.color.danger",
+            Self::Purple => "workspace.badge.color.purple",
+        };
+        language::text(cx, key)
     }
 
     /// The color a workspace's name picks while none is chosen: stable for
@@ -446,6 +448,33 @@ pub fn find_root<'a>(
     roots
         .map(|root| root_key(root.clone()))
         .position(|root| root == folder)
+}
+
+/// `state` without the folders older builds saved inside gentle-ai's managed
+/// install (`install`): before #199 the first tab opened where the Windows
+/// shortcut started the app, inside the install, whose `home` stands in for
+/// the profile there, so such a root never was a workspace and the installer
+/// replaces it anyway. Every workspace root and pane folder there comes back
+/// at `neutral`, and the recent folders there go. A folder that is merely
+/// missing elsewhere is kept, to report itself missing. `ignore_case`: the
+/// file system doesn't tell `Install` from `install` apart.
+fn heal_installed_roots(state: &mut SavedState, install: &Path, neutral: &Path, ignore_case: bool) {
+    let install = install.to_string_lossy();
+    let inside =
+        |path: &Path| gentle_core::paths::within(&path.to_string_lossy(), &install, ignore_case);
+    for space in &mut state.workspaces {
+        if inside(&space.root) {
+            space.root = neutral.to_path_buf();
+        }
+        for tab in &mut space.tabs {
+            tab.layout.for_each_leaf_mut(&mut |pane| {
+                if inside(&pane.cwd) {
+                    pane.cwd = neutral.to_path_buf();
+                }
+            });
+        }
+    }
+    state.recent_folders.retain(|folder| !inside(folder));
 }
 
 pub fn now() -> u64 {

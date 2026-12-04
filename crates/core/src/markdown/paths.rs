@@ -19,16 +19,23 @@ pub struct SpanPath {
 }
 
 /// Where the code span `text` would point, or `None` when it can't be a
-/// path. A candidate has no whitespace and no URL scheme (`https://`,
-/// `git@`), holds a letter or digit, and has a `/` (or `\`), starts with
-/// `~` or `.`, or ends in a file extension (`manifest.json`); a bare word
-/// (`cargo`, a hash, a lone `~`) is not one. `~/…` resolves under `home`, an
-/// absolute path stays as is, anything else joins `cwd`. Lexical: whether
-/// it exists is the caller's to check.
+/// path. A candidate has no URL scheme (`https://`, `git@`), holds a letter
+/// or digit, and has a `/` (or `\`), starts with `~` or `.`, or ends in a
+/// file extension (`manifest.json`); a bare word (`cargo`, a hash, a lone
+/// `~`) is not one. It has no whitespace but inner spaces, and those only
+/// after an explicit start (`/`, a drive, `~/`, `./`, `../`):
+/// `./My Folder/a.txt` is a path, `cargo test foo` is not. `~/…` resolves
+/// under `home`, an absolute path stays as is, anything else joins `cwd`.
+/// Lexical: whether it exists is the caller's to check.
 pub fn resolve(text: &str, cwd: &Path, home: Option<&Path>) -> Option<SpanPath> {
+    let has_other_ws = text
+        .chars()
+        .any(|c| c.is_control() || (c.is_whitespace() && c != ' '));
+    let allows_spaces = text.contains(' ') && has_explicit_prefix(text) && text == text.trim();
     if text.is_empty()
         || text.len() > MAX_LEN
-        || text.chars().any(|c| c.is_whitespace() || c.is_control())
+        || has_other_ws
+        || (text.contains(' ') && !allows_spaces)
         || text.contains("://")
         || text.starts_with("git@")
         || !text.chars().any(char::is_alphanumeric)
@@ -41,17 +48,41 @@ pub fn resolve(text: &str, cwd: &Path, home: Option<&Path>) -> Option<SpanPath> 
     if !pathlike {
         return None;
     }
-    let path = if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
-        home?.join(rest)
+    let path = join_base(path, cwd, home)?;
+    Some(SpanPath { path, line })
+}
+
+/// Resolve a tool-card `path` argument (e.g. `Makefile`, `src`, `docs/My Notes.md`)
+/// without requiring an extension or `./` prefix when spaces are present.
+pub fn resolve_tool_path(text: &str, cwd: &Path, home: Option<&Path>) -> Option<SpanPath> {
+    let trimmed = text.trim();
+    let has_other_ws = trimmed
+        .chars()
+        .any(|c| c.is_control() || (c.is_whitespace() && c != ' '));
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_LEN
+        || has_other_ws
+        || trimmed.contains("://")
+        || trimmed.starts_with("git@")
+    {
+        return None;
+    }
+    let (path, line) = split_line(trimmed);
+    let path = join_base(path, cwd, home)?;
+    Some(SpanPath { path, line })
+}
+
+fn join_base(path: &str, cwd: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        home.map(|h| h.join(rest))
     } else if path.starts_with('~') {
         // `~user/…`: someone else's home.
-        return None;
+        None
     } else if is_absolute(path) {
-        PathBuf::from(path)
+        Some(PathBuf::from(path))
     } else {
-        cwd.join(path)
-    };
-    Some(SpanPath { path, line })
+        Some(cwd.join(path))
+    }
 }
 
 /// `text` as its folder and its name, both as written: `build/ui.js` →
@@ -108,6 +139,16 @@ fn has_extension(path: &str) -> bool {
     }
 }
 
+fn has_explicit_prefix(path: &str) -> bool {
+    is_absolute(path)
+        || path.starts_with("~/")
+        || path.starts_with("~\\")
+        || path.starts_with("./")
+        || path.starts_with(".\\")
+        || path.starts_with("../")
+        || path.starts_with("..\\")
+}
+
 fn is_absolute(path: &str) -> bool {
     let bytes = path.as_bytes();
     path.starts_with(['/', '\\'])
@@ -138,6 +179,23 @@ mod tests {
             Some(("/work/.env.dev.example".into(), None))
         );
         assert_eq!(at("crates/"), Some(("/work/crates/".into(), None)));
+        assert_eq!(
+            at("~/My Docs/report.pdf"),
+            Some(("/home/me/My Docs/report.pdf".into(), None))
+        );
+        assert_eq!(
+            at("C:\\Users\\My Name\\doc.pdf"),
+            Some(("C:\\Users\\My Name\\doc.pdf".into(), None))
+        );
+        assert_eq!(at("cargo test foo"), None);
+        assert_eq!(
+            super::resolve_tool_path("Makefile", Path::new("/work"), None).map(|s| s.path),
+            Some("/work/Makefile".into())
+        );
+        assert_eq!(
+            super::resolve_tool_path("docs/My Notes.md", Path::new("/work"), None).map(|s| s.path),
+            Some("/work/docs/My Notes.md".into())
+        );
     }
 
     #[test]

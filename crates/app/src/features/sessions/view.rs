@@ -12,12 +12,15 @@ use pi_rpc::desktop_rpc::{
 };
 
 use super::discovery::{find_session, list_sessions};
-use super::{Pending, Scope, SessionsEvent, SessionsView, Source};
+use super::{OpenTab, Pending, RowKey, Scope, SessionsEvent, SessionsView, Source};
 use crate::features::session::{
     READ_DECIDE_WAIT, ReadFailure, ReadOutcome, ReadRequest, ReadSupport, SessionView,
 };
+use crate::shared::language;
 
-fn same_file(a: &Path, b: &Path) -> bool {
+/// Whether `a` and `b` name the same file, also when spelled differently.
+/// Blocking when they differ (it resolves both): call off the UI thread.
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((dunce::canonicalize(a), dunce::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
@@ -52,10 +55,20 @@ impl Row<'_> {
     }
 }
 
-/// A session to open, from either source.
+/// A session to open, rename or delete, from either source.
+#[derive(Clone)]
 pub(super) enum Target {
     File(Box<SessionSummary>),
     Shell(Box<SessionEntry>),
+}
+
+impl Target {
+    pub(super) fn key(&self) -> RowKey {
+        match self {
+            Target::File(session) => RowKey::File(session.path.clone()),
+            Target::Shell(entry) => RowKey::Shell(entry.id.clone()),
+        }
+    }
 }
 
 /// Who should list the sessions of `cwd`, given the agent tab (if any):
@@ -110,10 +123,12 @@ impl SessionsView {
         cwd: PathBuf,
         current_session_file: Option<PathBuf>,
         session: Option<Entity<SessionView>>,
+        open_tabs: Vec<OpenTab>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::empty(cwd, current_session_file, session, window, cx);
+        this.open_tabs = open_tabs;
         this.source = this.decide(cx);
         this.reload(cx);
         this
@@ -127,9 +142,8 @@ impl SessionsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search by name, first message or path")
-        });
+        let placeholder = language::text(cx, "sessions.filter.placeholder");
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let mut subscriptions = vec![cx.subscribe_in(
             &filter,
             window,
@@ -157,7 +171,10 @@ impl SessionsView {
             error: None,
             loading: false,
             filter,
+            open_tabs: Vec::new(),
+            renaming: None,
             _load: Task::ready(()),
+            _manage: Task::ready(()),
             _subscriptions: subscriptions,
         }
     }
@@ -309,9 +326,7 @@ impl SessionsView {
             (Some(Pending::List { .. }), _) => self.use_files(cx),
             (Some(Pending::Switch { .. }), ReadOutcome::Switched(result)) => {
                 if result.cancelled {
-                    self.error = Some(
-                        "An extension cancelled the switch; this tab keeps its session.".into(),
-                    );
+                    self.error = Some(language::text(cx, "sessions.error.switch_cancelled"));
                 } else {
                     // The tab replaced its session (or already ran it).
                     cx.emit(SessionsEvent::Close);
@@ -321,7 +336,7 @@ impl SessionsView {
                 if opens_elsewhere(&failure, scope) {
                     self.open_from_file(entry, cx);
                 } else {
-                    self.error = Some(failure.message());
+                    self.error = Some(failure.message(&ReadFailure::words(cx)));
                 }
             }
             _ => {}
@@ -470,10 +485,7 @@ impl SessionsView {
             let _ = this.update(cx, |this, cx| match found {
                 Some(session) => this.open(&session, cx),
                 None => {
-                    this.error = Some(
-                        "That session belongs to another project, and its file was not found to open it in a new tab."
-                            .into(),
-                    );
+                    this.error = Some(language::text(cx, "sessions.error.file_not_found"));
                     cx.notify();
                 }
             });

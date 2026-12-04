@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Job, Music};
+use crate::shared::language;
 use crate::shared::ui;
 
 /// The equalizer's height and bar count.
@@ -55,8 +56,8 @@ impl Music {
                 (state.name.clone(), details)
             }
             None => (
-                "Music".to_string(),
-                "Composed live by gentle-stream".to_string(),
+                language::text(cx, "music.title"),
+                language::text(cx, "music.subtitle"),
             ),
         };
         h_flex()
@@ -99,7 +100,7 @@ impl Music {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::Square))
-                        .tooltip("Stop the music")
+                        .tooltip(language::text(cx, "music.stop_tip"))
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                 )
             })
@@ -164,7 +165,7 @@ impl Music {
                         .small()
                         .primary()
                         .icon(Icon::new(IconName::Play))
-                        .label("Start music")
+                        .label(language::text(cx, "music.start"))
                         .disabled(self.job.is_some())
                         .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
                 );
@@ -192,8 +193,12 @@ impl Music {
                             .text_color(ui::popover_bg())
                             .hover(|d| d.bg(ui::petal_active()))
                             .tooltip(move |window, cx| {
-                                Tooltip::new(if playing { "Pause" } else { "Play" })
-                                    .build(window, cx)
+                                Tooltip::new(if playing {
+                                    language::text(cx, "music.pause_tip")
+                                } else {
+                                    language::text(cx, "music.play_tip")
+                                })
+                                .build(window, cx)
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
                             .child(
@@ -210,7 +215,7 @@ impl Music {
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::SkipForward))
-                            .tooltip("Next piece, same mood")
+                            .tooltip(language::text(cx, "music.next_tip"))
                             .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
                     )
                     .child(div().w(px(1.)).h(rems(1.)).mx_1().bg(ui::border()))
@@ -219,7 +224,7 @@ impl Music {
                         div().flex_1().child(
                             Slider::new(&self.volume)
                                 .horizontal()
-                                .accessibility_label("Music volume"),
+                                .accessibility_label(language::text(cx, "music.volume_label")),
                         ),
                     )
                     .child(
@@ -263,8 +268,11 @@ impl Music {
                     .text_color(ui::muted())
                     .child(Spinner::new().xsmall().color(ui::accent()))
                     .child(match job {
-                        Job::Starting => "Starting the player…".to_string(),
-                        Job::Composing(mood) => format!("Composing “{mood}”…"),
+                        Job::Starting => language::text(cx, "music.job.starting"),
+                        Job::Composing(mood) => format!(
+                            "{} “{mood}”…",
+                            language::text(cx, "music.job.composing.prefix")
+                        ),
                     }),
                 (None, Some((text, ok))) => div()
                     .text_xs()
@@ -273,7 +281,7 @@ impl Music {
                 (None, None) => div()
                     .text_xs()
                     .text_color(ui::faint())
-                    .child("Any language; Gentle Shell's model reads it."),
+                    .child(language::text(cx, "music.mood.hint")),
             })
     }
 }
@@ -360,7 +368,9 @@ impl RenderOnce for MusicTrigger {
             .hover(|s| s.bg(ui::surface_hover()))
             .when(self.open, |d| d.bg(ui::surface_hover()))
             .when(!self.open, |d| {
-                d.tooltip(|window, cx| Tooltip::new("Music").build(window, cx))
+                d.tooltip(|window, cx| {
+                    Tooltip::new(language::text(cx, "music.title")).build(window, cx)
+                })
             })
             .child(if self.playing {
                 h_flex()

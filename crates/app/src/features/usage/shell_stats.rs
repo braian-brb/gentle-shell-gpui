@@ -102,25 +102,21 @@ pub(super) fn has_day_cost(stats: &UsageStats) -> bool {
         && (stats.by_provider.is_some() || !stats.by_day.is_empty())
 }
 
-/// What the tab says about rows Gentle Shell left out (totals still count
-/// them).
-pub(super) fn shell_notes(stats: &UsageStats) -> Vec<String> {
+/// The text keys saying what the tab lists less of than the totals count
+/// (Gentle Shell left rows out).
+pub(super) fn shell_notes(stats: &UsageStats) -> Vec<&'static str> {
     let mut notes = Vec::new();
     if stats.truncated.by_model {
-        notes.push("Only the 50 largest models are listed; the totals count every model.".into());
+        notes.push("usage.stats.notes.only_models");
     }
     if stats.truncated.by_project == Some(true) {
-        notes.push(
-            "Only the 50 largest projects are listed; the totals count every project.".into(),
-        );
+        notes.push("usage.stats.notes.only_projects");
     }
     if stats.truncated.by_provider == Some(true) {
-        notes.push(
-            "Only the 50 largest providers are listed; the totals count every provider.".into(),
-        );
+        notes.push("usage.stats.notes.only_providers");
     }
     if stats.truncated.by_day {
-        notes.push("Active days count only the 400 most recent days with usage.".into());
+        notes.push("usage.stats.notes.active_days");
     }
     notes
 }
@@ -201,8 +197,7 @@ mod tests {
     #[test]
     fn truncation_is_said_per_array() {
         let notes = shell_notes(&example());
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].contains("projects"));
+        assert_eq!(notes, ["usage.stats.notes.only_projects"]);
     }
 
     /// The 5.0.0 spec example: the same answer plus cost per day and
@@ -242,8 +237,7 @@ mod tests {
         assert!((providers[0].cost - 1.76).abs() < 1e-9);
         assert_eq!(providers[0].share, 1.0);
         let notes = shell_notes(&stats);
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].contains("providers"));
+        assert_eq!(notes, ["usage.stats.notes.only_providers"]);
 
         // A 5.0.0 answer for a range without usage still says its days
         // carry cost: it lists providers (none).

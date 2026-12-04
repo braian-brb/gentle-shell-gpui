@@ -28,7 +28,9 @@ mod hydration;
 mod input_style;
 mod interface;
 mod keyboard;
+mod language;
 mod layout;
+mod loading;
 mod maestro;
 mod models;
 mod music;
@@ -43,7 +45,9 @@ mod shell_config;
 mod shell_status;
 mod sign_ins;
 mod snapshot;
+mod telemetry;
 mod theme;
+mod todo_style;
 mod tower;
 mod upgrade;
 mod view;
@@ -79,13 +83,20 @@ pub struct SettingsView {
     _settings_search: Subscription,
     shortcut_search: Entity<InputState>,
     _shortcut_search: Subscription,
+    /// Re-set the prompts this screen keeps between frames (its two
+    /// searches', the font picker's, the shortcuts list's) when the
+    /// interface language changes: the selector is on this screen, so
+    /// without it the prompts stay in the language it was opened in.
+    _language: Subscription,
     changelog: changelog::Changelog,
     bug_report: bug_report::BugReport,
     compact_categories_open: bool,
+    /// The configuration files' read, filled in as the slower checks answer.
     snapshot: Option<Snapshot>,
+    /// The phases that fill `snapshot` and their tasks.
+    load: loading::SnapshotLoad,
     /// Package input, progress, output and event subscription.
     package: packages::PackageUiState,
-    _load: Task<()>,
     /// Shared task for package, Gentle Shell and Pi commands.
     _job: Task<()>,
     /// The Appearance sliders: transparency, blur, opacity.
@@ -136,6 +147,9 @@ pub struct SettingsView {
     sign_ins: sign_ins::SignIns,
     /// Where agents run: this computer, a WSL distro or a command.
     runs_on: runs_on::RunsOn,
+    /// The anonymous-usage-telemetry consent (`get_telemetry`,
+    /// `set_telemetry`), which gentle-ai owns.
+    telemetry: telemetry::TelemetryUi,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -158,18 +172,21 @@ impl SettingsView {
         );
         let layout_profiles = initial.presentation_snapshot(cx);
         let package = packages::PackageUiState::new(window, cx);
-        let settings_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Find a setting…"));
+        let settings_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::shared::language::text(cx, "settings.nav.find"))
+        });
         let settings_search_subscription = cx.subscribe(
             &settings_search,
             |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => {
                     let query = input.read(cx).value().to_string();
+                    let text = |key: &'static str| crate::shared::language::text(cx, key);
                     if !query.trim().is_empty()
                         && let Some(page) = SettingsPage::ALL
                             .into_iter()
-                            .find(|page| page.matches_query(&query))
+                            .find(|page| page.matches_query(&query, &text))
                     {
                         this.navigate_to(page, cx);
                     }
@@ -177,8 +194,12 @@ impl SettingsView {
                 _ => {}
             },
         );
-        let shortcut_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search shortcuts…"));
+        let shortcut_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::shared::language::text(
+                cx,
+                "settings.keyboard.search",
+            ))
+        });
         let shortcut_search_subscription = cx.subscribe(
             &shortcut_search,
             |_: &mut Self, _, event: &InputEvent, cx| {
@@ -204,6 +225,10 @@ impl SettingsView {
             _settings_search: settings_search_subscription,
             shortcut_search,
             _shortcut_search: shortcut_search_subscription,
+            _language: cx.observe_global_in::<crate::shared::language::InterfaceLanguage>(
+                window,
+                |this, window, cx| this.refresh_placeholders(window, cx),
+            ),
             changelog: changelog::Changelog::default(),
             bug_report: bug_report::BugReport::new(window, cx),
             _workspace_sub: cx.observe(&workspace, |this, workspace, cx| {
@@ -212,7 +237,7 @@ impl SettingsView {
             compact_categories_open: false,
             snapshot: None,
             package,
-            _load: Task::ready(()),
+            load: loading::SnapshotLoad::default(),
             _job: Task::ready(()),
             glass: theme::GlassSliders::new(cx),
             panel_border_color: theme::PanelBorderColor::new(window, cx),
@@ -240,8 +265,14 @@ impl SettingsView {
             shell_status: shell_status::ShellStatusRead::default(),
             sign_ins: sign_ins::SignIns::default(),
             runs_on: runs_on::RunsOn::new(window, cx),
+            telemetry: telemetry::TelemetryUi::default(),
         };
+        // Engram updated in a terminal since the last look shows its version.
+        crate::features::setup::forget_engram_version();
         this.reload(cx);
+        // The page the dialog opens on runs its checks like any page opened
+        // later (Models / Updates would otherwise wait forever).
+        this.page_opened(this.page, cx);
         this.refresh_maestro(cx);
         this.refresh_music(cx);
         this.refresh_tower(cx);
@@ -249,6 +280,22 @@ impl SettingsView {
         this.refresh_browsers(cx);
         this.refresh_runs_on(cx);
         this
+    }
+
+    /// A language chosen later reaches the prompts this screen keeps between
+    /// frames: the navigator's search, the shortcuts search, the font
+    /// picker's search.
+    fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let find = crate::shared::language::text(cx, "settings.nav.find");
+        self.settings_search
+            .update(cx, |state, cx| state.set_placeholder(find, window, cx));
+        let shortcuts = crate::shared::language::text(cx, "settings.keyboard.search");
+        self.shortcut_search
+            .update(cx, |state, cx| state.set_placeholder(shortcuts, window, cx));
+        self.fonts.refresh_placeholder(window, cx);
+        self.keymap.refresh_placeholder(window, cx);
+        self.bug_report.refresh_placeholder(window, cx);
+        cx.notify();
     }
 
     /// The workspace changed underneath this screen (title-bar toggles, a
@@ -287,6 +334,13 @@ impl SettingsView {
     /// gentle-shell can start, as of the Setup & requirements checklist.
     pub fn setup_usable(&self, cx: &App) -> bool {
         self.setup.read(cx).usable()
+    }
+
+    /// How far the body is scrolled; used by tests to check its scrollbar
+    /// moves it.
+    #[cfg(test)]
+    pub fn body_offset(&self) -> Point<Pixels> {
+        self.body_scroll.offset()
     }
 
     /// Live panel state, read from the workspace; used by tests to verify the
@@ -338,7 +392,15 @@ impl SettingsView {
         if page == SettingsPage::Updates && self.changelog.needs_load() {
             self.load_changelog(cx);
         }
+        self.page_opened(page, cx);
         cx.notify();
+    }
+
+    /// The header's refresh: read everything again, Engram's version and
+    /// the update checks included.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        crate::features::setup::forget_engram_version();
+        self.reload_with(true, cx);
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -353,6 +415,7 @@ impl SettingsView {
         self.shell_config_changed(cx);
         self.background_changed(cx);
         self.sign_ins_changed(cx);
+        self.telemetry_changed(cx);
     }
 
     /// Show what the active tab's Gentle Shell reported over what the files
@@ -369,7 +432,7 @@ impl SettingsView {
                 .shell_config
                 .state(pi_rpc::desktop_rpc::ConfigStore::Banner)
             {
-                snapshot.banner = state.value.as_ref().map(snapshot::describe_banner);
+                snapshot.banner = state.value.clone();
             }
             if let Some(state) = &self.background.shell {
                 let project_file = snapshot.background_subagents.project_file.clone();
@@ -398,16 +461,7 @@ impl SettingsView {
         self.ask_shell_config(cx);
         self.ask_sign_ins(cx);
         self.ask_background(cx);
-        let cwd = self.cwd.clone();
-        self._load = cx.spawn(async move |this, cx| {
-            let snapshot = cx
-                .background_executor()
-                .spawn(async move { services::snapshot::load(&cwd, shell_updates) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.snapshot = Some(snapshot);
-                this.adopt_shell(cx);
-            });
-        });
+        self.ask_telemetry(cx);
+        self.start_load(!shell_updates, refresh_updates, cx);
     }
 }

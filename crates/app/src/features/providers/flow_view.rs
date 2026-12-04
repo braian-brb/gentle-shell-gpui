@@ -1,5 +1,6 @@
 //! Sign-in flow screen: auth URL, device code, log, prompts and outcome.
 
+use gentle_core::login_options::default_option;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -11,6 +12,7 @@ use pi_rpc::AuthPrompt;
 
 use super::render::{badge, notice};
 use super::{Flow, ProvidersView};
+use crate::shared::language;
 use crate::shared::ui;
 
 impl ProvidersView {
@@ -22,7 +24,12 @@ impl ProvidersView {
                 .child(
                     v_flex()
                         .min_w_0()
-                        .child(div().text_xs().text_color(ui::muted()).child("Sign in to"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(ui::muted())
+                                .child(language::text(cx, "providers.header.sign_in_to")),
+                        )
                         .child(
                             div()
                                 .truncate()
@@ -43,7 +50,12 @@ impl ProvidersView {
                         h_flex()
                             .gap_2()
                             .items_start()
-                            .child(Icon::new(IconName::Globe).small().text_color(ui::info()).mt_0p5())
+                            .child(
+                                Icon::new(IconName::Globe)
+                                    .small()
+                                    .text_color(ui::info())
+                                    .mt_0p5(),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -51,7 +63,7 @@ impl ProvidersView {
                                     .text_sm()
                                     .text_color(ui::muted())
                                     .child(instructions.clone().unwrap_or_else(|| {
-                                        "Your browser opened the sign-in page. Finish there; if it does not return here, paste the code or redirect URL below.".into()
+                                        language::text(cx, "providers.flow.opened_note")
                                     })),
                             ),
                     )
@@ -61,7 +73,7 @@ impl ProvidersView {
                                 .small()
                                 .ghost()
                                 .icon(Icon::new(IconName::ExternalLink))
-                                .label("Open the sign-in page again")
+                                .label(language::text(cx, "providers.flow.open_again"))
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         ),
                     ),
@@ -73,9 +85,12 @@ impl ProvidersView {
                 ui::card()
                     .gap_3()
                     .p_4()
-                    .child(div().text_sm().text_color(ui::muted()).child(
-                        "Enter this code on the verification page (copied to the clipboard):",
-                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(ui::muted())
+                            .child(language::text(cx, "providers.flow.device_note")),
+                    )
                     .child(
                         ui::well_box().items_center().py_3().child(
                             div()
@@ -91,7 +106,7 @@ impl ProvidersView {
                                 .small()
                                 .ghost()
                                 .icon(Icon::new(IconName::ExternalLink))
-                                .label("Open verification page")
+                                .label(language::text(cx, "providers.flow.open_verification"))
                                 .on_click(move |_, _, cx| cx.open_url(&uri)),
                         ),
                     ),
@@ -108,31 +123,46 @@ impl ProvidersView {
         }
         if let Some((_, prompt)) = &flow.prompt {
             column = column.child(match prompt {
-                AuthPrompt::Select { message, options } => ui::card()
-                    .p_2()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_sm()
-                            .text_color(ui::fg())
-                            .child(message.clone()),
-                    )
-                    .children(options.iter().enumerate().map(|(i, option)| {
-                        let id = option.id.clone();
-                        Button::new(("auth-option", i))
-                            .small()
-                            .ghost()
-                            .w_full()
-                            .justify_start()
-                            .icon(Icon::new(IconName::ChevronRight))
-                            .label(option.label.clone())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.respond(id.clone(), window, cx)
-                            }))
-                    }))
-                    .into_any_element(),
+                AuthPrompt::Select { message, options } => {
+                    let default = default_option(options.iter().map(|o| o.label.as_str()))
+                        .map(|i| (i, language::text(cx, "providers.flow.default_option")));
+                    let cursor = self.option_cursor.min(options.len().saturating_sub(1));
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .px_3()
+                                .text_sm()
+                                .text_color(ui::fg())
+                                .child(message.clone()),
+                        )
+                        .child(v_flex().w_full().gap_0p5().children(
+                            options.iter().enumerate().map(|(i, option)| {
+                                let id = option.id.clone();
+                                ui::option_row(("auth-option", i), i == cursor)
+                                    .child(div().flex_1().min_w_0().child(option.label.clone()))
+                                    .when_some(
+                                        default.as_ref().filter(|(d, _)| *d == i),
+                                        |row, (_, hint)| {
+                                            row.child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .text_color(ui::muted())
+                                                    .child(hint.clone()),
+                                            )
+                                        },
+                                    )
+                                    .when(i < 9, |row| {
+                                        row.child(ui::kbd(format!("{}", i + 1)).flex_none())
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.respond(id.clone(), window, cx)
+                                    }))
+                            }),
+                        ))
+                        .into_any_element()
+                }
                 AuthPrompt::Text {
                     message,
                     placeholder,
@@ -172,7 +202,7 @@ impl ProvidersView {
                                 Button::new("auth-submit")
                                     .primary()
                                     .icon(Icon::new(IconName::ArrowRight))
-                                    .label("Continue")
+                                    .label(language::text(cx, "providers.flow.continue"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_answer(window, cx)
                                     })),
@@ -189,14 +219,16 @@ impl ProvidersView {
                         .text_sm()
                         .text_color(ui::muted())
                         .child(Spinner::new().small().color(ui::accent()))
-                        .child("Waiting for the provider…"),
+                        .child(language::text(cx, "providers.flow.waiting")),
                 )
             }
-            Some(Ok(())) => column = column.child(notice(
-                IconName::CircleCheck,
-                ui::success(),
-                "Signed in. Tabs without a conversation reload their models now; open a new tab for the others.".into(),
-            )),
+            Some(Ok(())) => {
+                column = column.child(notice(
+                    IconName::CircleCheck,
+                    ui::success(),
+                    language::text(cx, "providers.flow.signed_in"),
+                ))
+            }
             Some(Err(error)) => {
                 column = column.child(notice(IconName::CircleAlert, ui::danger(), error.clone()))
             }

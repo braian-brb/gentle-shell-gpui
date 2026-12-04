@@ -193,6 +193,17 @@ impl<L: Clone + PartialEq> PaneTree<L> {
         }
     }
 
+    /// Change every leaf in place, in reading order.
+    pub fn for_each_leaf_mut(&mut self, f: &mut impl FnMut(&mut L)) {
+        match self {
+            PaneTree::Leaf(l) => f(l),
+            PaneTree::Split { first, second, .. } => {
+                first.for_each_leaf_mut(f);
+                second.for_each_leaf_mut(f);
+            }
+        }
+    }
+
     pub fn contains(&self, target: &L) -> bool {
         match self {
             PaneTree::Leaf(l) => l == target,

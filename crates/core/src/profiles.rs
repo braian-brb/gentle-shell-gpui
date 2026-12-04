@@ -8,11 +8,15 @@
 
 use serde_json::{Map, Value};
 
+mod accounts;
 mod agents;
 mod pins;
 mod routing;
 mod store;
 
+pub use accounts::{
+    AccountsProblem, CLAUDE_ACCOUNTS_FILE, ClaudeAccounts, DEFAULT_ACCOUNT, parse_claude_accounts,
+};
 pub use agents::{
     AgentEntry, AgentSource, CORE_AGENTS, assignment_names, assignment_names_of,
     entry_from_model_profile, model_profile_for, order_agent_names, parse_agent_name,

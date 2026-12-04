@@ -17,8 +17,8 @@ use crate::features::workspace::{
     FocusFiles, FocusNextPane, FocusPrevPane, GoToWorkspace1, GoToWorkspace2, GoToWorkspace3,
     GoToWorkspace4, GoToWorkspace5, GoToWorkspace6, GoToWorkspace7, GoToWorkspace8, GoToWorkspace9,
     NewCanvasTab, NewTab, NewTerminalTab, NextAgent, NextTab, NextWorkspace, PrevAgent, PrevTab,
-    PrevWorkspace, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleSidebar,
-    ToggleZtermChat, Workspace,
+    PrevWorkspace, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleCompactSidebar,
+    ToggleSidebar, ToggleZtermChat, Workspace,
 };
 use crate::features::workspace::{
     ExitPaneMode, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, ResizePaneDown,
@@ -26,7 +26,7 @@ use crate::features::workspace::{
 };
 use crate::{
     features::app_update, features::files, features::session, features::workspace,
-    platform::instance, shared::assets, shared::themes,
+    platform::instance, shared::assets, shared::language, shared::themes,
 };
 
 actions!(gentle, [ZoomIn, ZoomOut, ActualSize]);
@@ -54,6 +54,8 @@ fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
         entry(p, "c", NewTab),
         entry(p, "t", NewTerminalTab),
         entry(p, "shift-c", NewCanvasTab),
+        entry(p, "shift-a", workspace::NewAgentPane),
+        entry(p, "shift-t", workspace::NewTerminalPane),
         entry(p, "n", NextTab),
         entry(p, "p", PrevTab),
         entry(p, "1", ActivateTab1),
@@ -69,6 +71,8 @@ fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
         entry(p, "f", FocusFiles),
         entry(p, "g", FocusChanges),
         entry(p, "b", ToggleSidebar),
+        entry(p, "shift-b", ToggleCompactSidebar),
+        entry(p, "w", workspace::BrowseTabs),
         // `:` is shift-; on most layouts; platforms report it either way.
         entry(p, ":", workspace::OpenPalette),
         entry(p, "shift-;", workspace::OpenPalette),
@@ -124,6 +128,8 @@ fn init_ui(cx: &mut App) -> Vec<String> {
         crate::shared::panel_borders::init(cx);
         crate::features::genui::mode::init(cx);
         crate::features::session::input_style::init(cx);
+        crate::shared::language::init(cx);
+        crate::features::session::todo_style::init(cx);
         crate::features::session::helper_open::init(cx);
         crate::shared::vim_keys::init(cx);
         crate::features::backend::init(cx);
@@ -135,6 +141,10 @@ fn init_ui(cx: &mut App) -> Vec<String> {
         cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
         cx.on_action(|_: &ActualSize, cx| themes::set_interface_size(interface_size::DEFAULT, cx));
         set_menus(cx);
+        // The menu bar is the one surface that keeps its labels: `set_menus`
+        // fixes them, so it runs again whenever the language changes.
+        cx.observe_global::<language::InterfaceLanguage>(set_menus)
+            .detach();
         key_messages
 }
 
@@ -541,6 +551,7 @@ fn bind_keys_from(user: keymap::Keymap, cx: &mut App) -> Vec<String> {
     cx.set_global(ActiveLeader(user.leader.clone()));
     cx.bind_keys(pane_mode_bindings());
     files::bind_keys(cx);
+    workspace::sidebars::bind_keys(cx);
     crate::features::canvas::bind_keys(cx);
     crate::features::terminal::bind_keys(cx);
     crate::features::app_profile::bind_keys(cx); // zanagsu: Claude Code tab
@@ -742,6 +753,14 @@ crate::app::shortcuts::define_shortcuts! {
     ("Interface", "", if cfg!(target_os = "macos") { "cmd-shift-=" } else { "ctrl-shift-=" }, ZoomIn, None),
     ("Interface", "Zoom out", if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" }, ZoomOut, None),
     ("Interface", "Reset zoom", if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" }, ActualSize, None),
+    // Ctrl+Insert / Shift+Insert, the Windows and Linux alternatives to
+    // Ctrl+C / Ctrl+V in text: Copy copies what Ctrl+C would (the focused
+    // text field's selection, or text selected in the conversation), Paste
+    // pastes into a text field. A terminal binds its own.
+    #[cfg(not(target_os = "macos"))]
+    ("Text", "Copy selected text (alternative)", "ctrl-insert", gpui_kit::base::input::Copy, Some("Root")),
+    #[cfg(not(target_os = "macos"))]
+    ("Text", "Paste into a text field (alternative)", "shift-insert", gpui_kit::base::input::Paste, Some("Input")),
 }
 
 fn bind_defaults(cx: &mut App) {
@@ -769,31 +788,40 @@ const TERMINAL_KEEPS: [&str; 26] = [
     "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
 ];
 
+/// The application's menu bar, in the interface language.
+///
+/// Called at startup ([`language::init`](crate::shared::language::init) runs
+/// before it) and again on every change of the language (the observer `run`
+/// registers): the labels are fixed when `cx.set_menus` receives them.
 fn set_menus(cx: &mut App) {
-    cx.set_menus(vec![Menu {
+    let menu = Menu {
         name: "Gentle Shell".into(),
         items: vec![
-            MenuItem::action("New Tab", NewTab),
-            MenuItem::action("New Terminal Tab", NewTerminalTab),
-            MenuItem::action("New Canvas Tab", NewCanvasTab),
-            MenuItem::action("New Pane (Tiled)", TilePane),
-            MenuItem::action("Split Right", SplitRight),
-            MenuItem::action("Split Down", SplitDown),
-            MenuItem::action("Close Pane", ClosePane),
-            MenuItem::action("Close Tab", CloseTab),
-            MenuItem::action("Reopen Closed Pane", ReopenClosed),
+            MenuItem::action(language::text(cx, "menu.new_tab"), NewTab),
+            MenuItem::action(language::text(cx, "menu.new_terminal_tab"), NewTerminalTab),
+            MenuItem::action(language::text(cx, "menu.new_canvas_tab"), NewCanvasTab),
+            MenuItem::action(language::text(cx, "menu.new_pane_tiled"), TilePane),
+            MenuItem::action(language::text(cx, "menu.split_right"), SplitRight),
+            MenuItem::action(language::text(cx, "menu.split_down"), SplitDown),
+            MenuItem::action(language::text(cx, "menu.close_pane"), ClosePane),
+            MenuItem::action(language::text(cx, "menu.close_tab"), CloseTab),
+            MenuItem::action(language::text(cx, "menu.reopen_closed_pane"), ReopenClosed),
             MenuItem::separator(),
-            MenuItem::action("Toggle Sidebar", ToggleSidebar),
-            MenuItem::action("Configuration…", workspace::OpenSettings),
+            MenuItem::action(language::text(cx, "menu.toggle_sidebar"), ToggleSidebar),
+            MenuItem::action(
+                language::text(cx, "menu.configuration"),
+                workspace::OpenSettings,
+            ),
             MenuItem::separator(),
-            MenuItem::action("Zoom In", ZoomIn),
-            MenuItem::action("Zoom Out", ZoomOut),
-            MenuItem::action("Actual Size", ActualSize),
+            MenuItem::action(language::text(cx, "menu.zoom_in"), ZoomIn),
+            MenuItem::action(language::text(cx, "menu.zoom_out"), ZoomOut),
+            MenuItem::action(language::text(cx, "menu.actual_size"), ActualSize),
             MenuItem::separator(),
-            MenuItem::action("Quit Gentle Shell", Quit),
+            MenuItem::action(language::text(cx, "menu.quit"), Quit),
         ],
         disabled: false,
-    }]);
+    };
+    cx.set_menus(vec![menu]);
 }
 
 #[cfg(test)]
@@ -1003,6 +1031,46 @@ mod tests {
     /// the keys the app binds (without the user's entries) and the user's
     /// entries, so it can tell a default key from a user one; a reload
     /// replaces both.
+    /// The Keyboard page names the app's own actions in the interface
+    /// language: each has a text key, in English as the generated name and
+    /// in Spanish as a real translation. The technical id never changes.
+    #[gpui::test]
+    fn every_app_action_has_a_title_in_both_languages(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        let live = cx.update(|cx| live_keymap(cx));
+        let catalog = gentle_core::locale::Catalog::builtin();
+        let mut checked = 0;
+        for action in live.actions.iter().filter(|a| {
+            [
+                "gentle::",
+                "session::",
+                "canvas::",
+                "file_tree::",
+                "file_view::",
+                "terminal::",
+                "browser::",
+            ]
+            .iter()
+            .any(|prefix| a.starts_with(prefix))
+        }) {
+            let key = keymap::action_text_key(action);
+            assert_eq!(
+                catalog.lookup("en", &key),
+                Some(keymap::action_label(action).as_str()),
+                "{action}"
+            );
+            let spanish = catalog.lookup("es", &key).unwrap_or_default();
+            assert!(!spanish.is_empty(), "{action} has no Spanish title");
+            checked += 1;
+        }
+        assert!(checked > 90, "{checked}");
+        assert_eq!(
+            catalog.lookup("es", &keymap::action_text_key("gentle::ActivateTab1")),
+            Some("Ir a la pestaña 1")
+        );
+    }
+
     #[gpui::test]
     fn the_live_keymap_tells_default_keys_from_user_entries(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -1058,6 +1126,44 @@ mod tests {
         );
     }
 
+    /// The leader's ⇧A and ⇧T split the focused pane with an agent or a
+    /// terminal; the keys the pane menu and the palette show for them follow
+    /// the leader in use.
+    #[gpui::test]
+    fn leader_splits_with_an_agent_or_a_terminal(cx: &mut TestAppContext) {
+        use crate::features::workspace::{NewAgentPane, NewTerminalPane};
+        use crate::shared::ui::action_keys;
+        use gpui::{KeyContext, Keystroke};
+        use gpui_kit::component::kbd::Kbd;
+
+        cx.update(gpui_kit::init);
+        for leader in [DEFAULT_LEADER, "ctrl-a"] {
+            let user = keymap::parse(&format!(r#"{{"leader": "{leader}"}}"#));
+            cx.update(|cx| bind_keys_from(user, cx));
+            let workspace = [KeyContext::parse("GentleWorkspace").unwrap()];
+            for (key, action) in [
+                ("shift-a", &NewAgentPane as &dyn gpui_kit::Action),
+                ("shift-t", &NewTerminalPane),
+            ] {
+                let input = [leader, key].map(|k| Keystroke::parse(k).unwrap());
+                cx.update(|cx| {
+                    let map = cx.key_bindings();
+                    let (found, pending) = map.borrow().bindings_for_input(&input, &workspace);
+                    assert!(!pending);
+                    assert_eq!(
+                        found.first().map(|b| b.action().name()),
+                        Some(action.name()),
+                        "{leader} {key}"
+                    );
+                    assert_eq!(
+                        action_keys(action, None, cx).map(String::from),
+                        Some(input.each_ref().map(Kbd::format).join(" ")),
+                    );
+                });
+            }
+        }
+    }
+
     /// A user keymap entry becomes a binding; an unknown action and a bad
     /// context are reported as per-entry errors, not fatal.
     #[gpui::test]
@@ -1099,6 +1205,85 @@ mod tests {
         assert_eq!(resolved, ["keymap_test::Probe"]);
     }
 
+    /// Tooltips, menus and the palette read the live keymap: a default shows
+    /// its chord (not the leader keys bound after it), the compact sidebar
+    /// its leader keys, which run it and nothing else, and a keymap.json
+    /// binding shows as soon as it is bound.
+    #[gpui::test]
+    fn hints_show_the_live_bindings(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+
+        use crate::features::session;
+        use crate::features::workspace::{
+            NewTab, OpenWorkspaces, ToggleCompactSidebar, ToggleSidebar,
+        };
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        let keys = |cx: &mut TestAppContext, action: &dyn gpui_kit::Action, context| {
+            cx.update(|cx| crate::shared::ui::action_keys(action, context, cx).map(String::from))
+        };
+        let shown = |mac: &str, other: &str| {
+            Some(
+                if cfg!(target_os = "macos") {
+                    mac
+                } else {
+                    other
+                }
+                .to_string(),
+            )
+        };
+        assert_eq!(keys(cx, &OpenWorkspaces, None), shown("⌃⌘K", "Ctrl+Alt+K"));
+        assert_eq!(keys(cx, &ToggleSidebar, None), shown("⌘B", "Ctrl+B"));
+        assert_eq!(keys(cx, &NewTab, None), shown("⌘T", "Ctrl+T"));
+        let in_session = Some(session::CONTEXT);
+        assert_eq!(keys(cx, &NewTab, in_session), shown("⌘N", "Ctrl+N"));
+        assert_eq!(keys(cx, &session::Stop, in_session), shown("⌘.", "Ctrl+."));
+        assert_eq!(
+            keys(cx, &ToggleCompactSidebar, None),
+            shown("⌃Space ⇧B", "Ctrl+Space Shift+B")
+        );
+
+        let compact = ["ctrl-space", "shift-b"].map(|k| Keystroke::parse(k).unwrap());
+        let (bound, runs, pending) = cx.update(|cx| {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let bound = keymap
+                .bindings()
+                .filter(|b| {
+                    b.keystrokes()
+                        .iter()
+                        .map(keystroke_string)
+                        .collect::<Vec<_>>()
+                        == ["ctrl-space", "shift-b"]
+                })
+                .count();
+            let (route, pending) = keymap.bindings_for_input(
+                &compact,
+                &[
+                    KeyContext::parse("GentleWorkspace").unwrap(),
+                    KeyContext::parse("Terminal").unwrap(),
+                ],
+            );
+            let runs: Vec<String> = route.iter().map(|b| b.action().name().into()).collect();
+            (bound, runs, pending)
+        });
+        assert_eq!(
+            (bound, runs, pending),
+            (1, vec!["gentle::ToggleCompactSidebar".to_string()], false)
+        );
+
+        let user = keymap::parse(
+            r#"{"bindings":[{"keys":"ctrl-alt-b","action":"gentle::ToggleCompactSidebar"}]}"#,
+        );
+        let messages = cx.update(|cx| bind_keys_from(user, cx));
+        assert!(messages.is_empty(), "{messages:?}");
+        assert_eq!(
+            keys(cx, &ToggleCompactSidebar, None),
+            shown("⌃⌥B", "Ctrl+Alt+B")
+        );
+    }
+
     /// `keystroke_string` writes the keymap's modifier order and spelling, so
     /// the contextual-override warning matches however the default was bound.
     #[test]
@@ -1117,9 +1302,9 @@ mod tests {
             .map(|(keys, _)| keys)
             .collect();
         let expected: Vec<String> = [
-            "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "n", "p", "1", "2", "3",
-            "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", ":", "shift-;", "shift-w", "]", "[",
-            "}", "shift-]", "{", "shift-[", "space",
+            "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "shift-a", "shift-t", "n",
+            "p", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", "shift-b", "w",
+            ":", "shift-;", "shift-w", "]", "[", "}", "shift-]", "{", "shift-[", "space",
         ]
         .into_iter()
         .map(|key| format!("{DEFAULT_LEADER} {key}"))

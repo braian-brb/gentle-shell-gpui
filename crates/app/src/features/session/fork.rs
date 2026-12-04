@@ -15,7 +15,8 @@ use gpui_kit::*;
 use serde_json::json;
 
 use super::{SessionEvent, SessionView};
-use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
+use crate::shared::{language, ui};
 
 pub(crate) struct ForkEvent;
 
@@ -44,7 +45,9 @@ impl ForkView {
         let agent = session.read(cx);
         let (conversation, original, title) =
             (agent.conversation(), agent.session_file(), agent.title());
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search user messages"));
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "session.fork.search"))
+        });
         let subscriptions = vec![
             cx.subscribe_in(
                 &filter,
@@ -78,10 +81,7 @@ impl ForkView {
                     this.creating = false;
                     this.messages.clear();
                     this.selected = None;
-                    this.error = Some(
-                        "The backend disconnected during the fork. Check Sessions before retrying."
-                            .into(),
-                    );
+                    this.error = Some(language::text(cx, "session.fork.backend_gone"));
                     cx.notify();
                 }
             }),
@@ -108,7 +108,7 @@ impl ForkView {
 
     pub(crate) fn load(&mut self, cx: &mut Context<Self>) {
         if self.original.is_none() {
-            self.error = Some("Start a saved conversation before creating a fork.".into());
+            self.error = Some(language::text(cx, "session.fork.needs_saved"));
             cx.notify();
             return;
         }
@@ -124,17 +124,16 @@ impl ForkView {
                 json!({"type": "get_fork_messages"}),
                 cx,
                 move |agent, result, cx| {
+                    let changed = language::text(cx, "session.fork.conversation_changed");
+                    let invalid = language::text(cx, "session.fork.invalid_response");
                     let result = if agent.conversation() != conversation
                         || agent.session_file() != original
                     {
-                        Err("The conversation changed. Reopen /fork.".into())
+                        Err(changed)
                     } else {
                         result
                             .map_err(|error| format!("{error:#}"))
-                            .and_then(|data| {
-                                candidates(&data)
-                                    .ok_or_else(|| "Invalid fork message response.".into())
-                            })
+                            .and_then(|data| candidates(&data).ok_or(invalid))
                     };
                     let _ = target.update(cx, |view, cx| {
                         if !view.loading {
@@ -153,8 +152,9 @@ impl ForkView {
         });
         if !sent {
             self.loading = false;
-            self.error = Some("The agent is not ready to list fork messages.".into());
+            self.error = Some(language::text(cx, "session.fork.not_ready"));
         } else {
+            let no_response = language::text(cx, "session.fork.no_response");
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_secs(15))
@@ -162,8 +162,7 @@ impl ForkView {
                 let _ = this.update(cx, |view, cx| {
                     if view.loading {
                         view.loading = false;
-                        view.error =
-                            Some("No response from the agent. Reopen /fork to retry.".into());
+                        view.error = Some(no_response);
                         cx.notify();
                     }
                 });
@@ -193,7 +192,7 @@ impl ForkView {
             if agent.conversation() != conversation
                 || agent.session_file().as_ref() != Some(&original)
             {
-                return Err("The conversation changed. Reopen /fork.");
+                return Err(language::text(cx, "session.fork.conversation_changed"));
             }
             if agent.process().is_none()
                 || agent.fork_pending
@@ -201,14 +200,14 @@ impl ForkView {
                 || agent.usage.compacting
                 || agent.needs_you()
             {
-                return Err("Wait until the agent is idle before creating a fork.");
+                return Err(language::text(cx, "session.fork.wait_idle"));
             }
             if !agent.composer.read(cx).value().trim().is_empty()
                 || !agent.attachments.is_empty()
                 || !agent.files.is_empty()
                 || !agent.pasted.is_empty()
             {
-                return Err("Save or clear the current draft and attachments before forking.");
+                return Err(language::text(cx, "session.fork.clear_draft"));
             }
             agent.fork_pending = true;
             agent.conversation += 1;
@@ -219,9 +218,7 @@ impl ForkView {
                     agent.fork_pending = false;
                     let response = match result {
                         Ok(data) if data["cancelled"].as_bool() == Some(false) => Ok(data),
-                        Ok(_) => {
-                            Err("The backend cancelled or did not confirm the fork.".to_string())
-                        }
+                        Ok(_) => Err(language::text(cx, "session.fork.cancelled")),
                         Err(error) => Err(format!("{error:#}")),
                     };
                     match response {
@@ -258,7 +255,7 @@ impl ForkView {
         });
         match started {
             Ok(()) => self.creating = true,
-            Err(error) => self.error = Some(error.into()),
+            Err(error) => self.error = Some(error),
         }
         cx.notify();
     }
@@ -266,6 +263,10 @@ impl ForkView {
     fn render_messages(&self, cx: &mut Context<Self>) -> Div {
         let query = self.filter.read(cx).value().trim().to_string();
         let creating = self.creating;
+        let reading = language::text(cx, "session.fork.reading");
+        let no_messages = language::text(cx, "session.fork.no_messages");
+        let no_match = language::text(cx, "session.fork.no_match");
+        let message = language::text(cx, "session.fork.message");
         let mut list = v_flex().gap_1();
         if self.loading {
             return list.child(
@@ -276,7 +277,7 @@ impl ForkView {
                     .text_sm()
                     .text_color(ui::muted())
                     .child(Spinner::new().small().color(ui::accent()))
-                    .child("Reading user messages…"),
+                    .child(reading),
             );
         }
         let matching: Vec<_> = self
@@ -295,9 +296,9 @@ impl ForkView {
                     .child(Icon::new(IconName::MessageSquare).text_color(ui::faint()))
                     .child(div().text_sm().text_color(ui::muted()).child(
                         if self.messages.is_empty() {
-                            "No messages to fork from"
+                            no_messages
                         } else {
-                            "No matching messages"
+                            no_match
                         },
                     )),
             );
@@ -338,7 +339,7 @@ impl ForkView {
                             div()
                                 .text_xs()
                                 .text_color(ui::muted())
-                                .child(format!("Message {}", index + 1)),
+                                .child(format!("{message} {}", index + 1)),
                         )
                         .child(
                             div()
@@ -366,6 +367,17 @@ impl Render for ForkView {
             .filter(|row| row.matches(&query))
             .count();
         let creating = self.creating;
+        let heading = language::text(cx, "session.fork.title");
+        let hint = language::text(cx, "session.fork.hint");
+        let creating_label = language::text(cx, "session.fork.creating");
+        let count_label = if count == 1 {
+            language::text(cx, "session.fork.message_count.one")
+        } else {
+            language::text(cx, "session.fork.message_count.other")
+        };
+        let close = language::text(cx, "session.fork.close");
+        let cancel = language::text(cx, "session.fork.cancel");
+        let create = language::text(cx, "session.fork.create");
         let list = self.render_messages(cx);
         let (backdrop, panel) = ui::workspace_screen(Some(640.));
         backdrop.occlude().child(ui::pop_in(
@@ -375,16 +387,28 @@ impl Render for ForkView {
                 .max_w(rems(640. / 16.))
                 .child(
                     ui::screen_header()
-                        .child(Icon::new(IconName::GitBranch).small().text_color(ui::muted()))
+                        .child(
+                            Icon::new(IconName::GitBranch)
+                                .small()
+                                .text_color(ui::muted()),
+                        )
                         .child(
                             div()
                                 .flex_shrink_0()
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::fg())
-                                .child("Fork conversation"),
+                                .child(heading),
                         )
-                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(ui::muted()).child(self.title.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(ui::muted())
+                                .child(self.title.clone()),
+                        )
                         .child(
                             Button::new("fork-close")
                                 .ghost()
@@ -399,14 +423,15 @@ impl Render for ForkView {
                         .pt_4()
                         .pb_2()
                         .gap_2()
-                        .child(ui::field().child(Icon::new(IconName::Search).small().text_color(ui::faint()))
-                            .child(Input::new(&self.filter).appearance(false).small()))
-                        .child(div().text_xs().text_color(ui::muted()).child(
-                            "Choose a previous prompt. The fork opens before that message, with its text ready to edit. The original conversation is kept."
-                        ))
-                        .when_some(self.error.clone(), |d, error| d.child(
-                            div().text_sm().text_color(ui::danger()).child(error)
-                        )),
+                        .child(
+                            ui::field()
+                                .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
+                                .child(Input::new(&self.filter).appearance(false).small()),
+                        )
+                        .child(div().text_xs().text_color(ui::muted()).child(hint))
+                        .when_some(self.error.clone(), |d, error| {
+                            d.child(div().text_sm().text_color(ui::danger()).child(error))
+                        }),
                 )
                 .child(
                     div()
@@ -414,7 +439,7 @@ impl Render for ForkView {
                         .flex_1()
                         .min_h_0()
                         .max_h(rems(340. / 16.))
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .px_4()
                         .pb_3()
                         .child(list),
@@ -426,14 +451,23 @@ impl Render for ForkView {
                         .gap_2()
                         .border_t_1()
                         .border_color(ui::border())
-                        .child(div().flex_1().min_w_0().text_xs().text_color(ui::muted()).child(
-                            if creating { "Creating fork…".to_string() } else { format!("{count} messages") }
-                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(ui::muted())
+                                .child(if creating {
+                                    creating_label
+                                } else {
+                                    format!("{count} {count_label}")
+                                }),
+                        )
                         .child(
                             Button::new("fork-cancel")
                                 .ghost()
                                 .small()
-                                .label(if creating { "Close" } else { "Cancel" })
+                                .label(if creating { close } else { cancel })
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ForkEvent))),
                         )
                         .child(
@@ -441,7 +475,7 @@ impl Render for ForkView {
                                 .primary()
                                 .small()
                                 .icon(Icon::new(IconName::GitBranch))
-                                .label("Create fork")
+                                .label(create)
                                 .loading(creating)
                                 .disabled(creating || self.loading || self.selected.is_none())
                                 .on_click(cx.listener(|this, _, _, cx| this.create(cx))),

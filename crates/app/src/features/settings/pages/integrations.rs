@@ -11,7 +11,7 @@ use super::super::{
     navigation::SettingsPage,
     snapshot::Snapshot,
 };
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 pub(super) fn render(
     view: &SettingsView,
@@ -21,20 +21,25 @@ pub(super) fn render(
     v_flex()
         .gap_3()
         .child(
-            section(IconName::Bot, "MCP servers")
-                .child(row(
-                    "Configured servers",
-                    if snapshot.mcp_servers.is_empty() {
-                        "—".into()
-                    } else {
-                        snapshot.mcp_servers.join(", ")
-                    },
-                ))
-                .child(
-                    div().pt_2().text_xs().text_color(ui::faint()).child(
-                        "Detected from Gentle Shell's MCP configuration; edit the server definitions in the terminal configuration.",
-                    ),
-                ),
+            section(
+                IconName::Bot,
+                language::text(cx, "settings.integrations.mcp.section"),
+            )
+            .child(row(
+                language::text(cx, "settings.integrations.mcp.configured"),
+                if snapshot.mcp_servers.is_empty() {
+                    "—".into()
+                } else {
+                    snapshot.mcp_servers.join(", ")
+                },
+            ))
+            .child(
+                div()
+                    .pt_2()
+                    .text_xs()
+                    .text_color(ui::faint())
+                    .child(language::text(cx, "settings.integrations.mcp.note")),
+            ),
         )
         .child(view.maestro_section(cx))
         .child(
@@ -43,10 +48,10 @@ pub(super) fn render(
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Smartphone))
-                    .label("Configure devices")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.navigate_to(SettingsPage::Devices, cx)
-                    })),
+                    .label(language::text(cx, "settings.integrations.devices"))
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.navigate_to(SettingsPage::Devices, cx)),
+                    ),
             ),
         )
         .child(view.music_section(cx))

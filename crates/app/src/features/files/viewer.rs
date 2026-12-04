@@ -30,7 +30,8 @@ use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _,
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{file_icon, human_size, language, mermaid};
+use super::{content_language, file_icon, human_size, mermaid};
+use crate::shared::language;
 use crate::shared::pane::{CloseViewer, ShowInPane};
 use crate::shared::ui;
 
@@ -38,8 +39,6 @@ actions!(file_view, [Save]);
 
 /// Key context of a file pane, where ⌘S saves.
 const CONTEXT: &str = "GentleFileView";
-/// The save shortcut as the header shows it.
-const SAVE_HINT: &str = ui::platform_shortcut("⌘S", "Ctrl+S");
 /// How often an open file is checked for outside writes while it has focus.
 const POLL: Duration = Duration::from_millis(800);
 /// The same for an unfocused pane, which may be in a hidden tab or
@@ -49,8 +48,6 @@ const POLL_UNFOCUSED: Duration = Duration::from_secs(5);
 const SAVED_FLASH: Duration = Duration::from_millis(1600);
 /// How long typing pauses before the Markdown preview catches up.
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(150);
-/// The header's language chip for content too large for syntax colors.
-const PLAIN_NOTE: &str = "Plain text";
 
 enum Body {
     Loading,
@@ -70,9 +67,11 @@ enum Body {
 struct Meta {
     size: Option<u64>,
     lines: Option<usize>,
-    language: &'static str,
-    /// Diff mode: status label, additions, deletions.
-    change: Option<(&'static str, usize, usize)>,
+    /// The language's own name; `None` when no language claims the file, which
+    /// the header names as plain text in the interface language.
+    language: Option<&'static str>,
+    /// Diff mode: the file's status, additions, deletions.
+    change: Option<(DiffFileStatus, usize, usize)>,
     /// Too large for syntax colors (see [`preview::colors`]).
     plain: bool,
 }
@@ -214,7 +213,7 @@ impl FileView {
         let mut this = Self {
             crumbs: ui::split_path(&path),
             meta: Meta {
-                language: language(&path).1,
+                language: content_language(&path).1,
                 ..Meta::default()
             },
             path,
@@ -233,7 +232,7 @@ impl FileView {
         let stamp = stamp_of(&this.path);
         match read_text(&this.path, false) {
             Ok((text, size)) => this.show_text(text, size, stamp, false, window, cx),
-            Err(notice) => this.show_notice(notice),
+            Err(notice) => this.show_notice(notice, cx),
         }
         this
     }
@@ -251,7 +250,7 @@ impl FileView {
                 let focused = this.focus.contains_focused(window, cx);
                 match read {
                     Ok((text, size)) => this.show_text(text, size, stamp, true, window, cx),
-                    Err(notice) => this.show_notice(notice),
+                    Err(notice) => this.show_notice(notice, cx),
                 }
                 this.refocus(focused, window, cx);
                 cx.notify();
@@ -269,9 +268,35 @@ impl FileView {
         }
     }
 
-    fn show_notice(&mut self, notice: Notice) {
+    /// Show `notice` in place of content, its text in the interface language.
+    fn show_notice(&mut self, notice: Notice, cx: &App) {
         self.meta.size = notice.size.or(self.meta.size);
-        self.body = notice.into_body();
+        let detail = match &notice.detail {
+            Detail::Key(key) => language::text(cx, key),
+            Detail::Text(text) => text.clone(),
+            Detail::TooLarge {
+                before,
+                after,
+                limit,
+            } => {
+                let size = human_size(notice.size.unwrap_or_default());
+                // Over the hard limit there is no kind to name, and the
+                // sentence ends the limit with a comma instead of a space.
+                let comma = if notice.load_anyway { "" } else { "," };
+                format!(
+                    "{size} {} {}{comma} {}",
+                    language::text(cx, before),
+                    human_size(*limit),
+                    language::text(cx, after)
+                )
+            }
+        };
+        self.body = Body::Notice {
+            icon: notice.icon,
+            title: language::text(cx, notice.title).into(),
+            detail: detail.into(),
+            load_anyway: notice.load_anyway,
+        };
     }
 
     /// Put `text` (the file's `size` bytes, read at `stamp`) in the editor;
@@ -291,7 +316,7 @@ impl FileView {
         let plain = !preview::colors(size);
         self.meta.size = Some(size);
         self.meta.plain = plain;
-        let token = language(&path).0.filter(|_| !plain);
+        let token = content_language(&path).0.filter(|_| !plain);
         let diagrams = Arc::new(mermaid::Diagrams::default());
         let (mut drawing, mut diagram_blocks) = (Vec::new(), 0);
         let preview = (!plain && is_markdown(&path)).then(|| {
@@ -404,7 +429,7 @@ impl FileView {
             .map(|(hash, _)| hash.get(..7).unwrap_or(hash).to_string());
         let mut this = Self {
             meta: Meta {
-                language: language(&abs).1,
+                language: content_language(&abs).1,
                 size: std::fs::metadata(&abs).ok().map(|m| m.len()),
                 ..Meta::default()
             },
@@ -533,11 +558,7 @@ impl FileView {
     fn install_patch(&mut self, loaded: Result<(DiffFile, u64), Notice>, cx: &mut Context<Self>) {
         match loaded {
             Ok((file, size)) => {
-                self.meta.change = Some((
-                    status_label(file.status()),
-                    file.additions(),
-                    file.deletions(),
-                ));
+                self.meta.change = Some((file.status(), file.additions(), file.deletions()));
                 self.meta.plain = !preview::colors(size);
                 let file = if self.meta.plain {
                     file.with_language("text")
@@ -547,7 +568,7 @@ impl FileView {
                 let mode = self.diff_mode;
                 self.body = Body::Diff(cx.new(|cx| DiffState::new([file], cx).with_mode(mode)));
             }
-            Err(notice) => self.show_notice(notice),
+            Err(notice) => self.show_notice(notice, cx),
         }
         cx.notify();
     }
@@ -930,10 +951,15 @@ impl FileView {
             facts.push(human_size(size));
         }
         if let Some(lines) = self.meta.lines {
-            facts.push(format!(
-                "{lines} {}",
-                if lines == 1 { "line" } else { "lines" }
-            ));
+            let unit = language::text(
+                cx,
+                if lines == 1 {
+                    "files.viewer.line_one"
+                } else {
+                    "files.viewer.line_other"
+                },
+            );
+            facts.push(format!("{lines} {unit}"));
         }
         let facts = facts.join(" · ");
 
@@ -971,21 +997,46 @@ impl FileView {
             .sum::<f32>()
             + 14.;
         let full_mode = has_mode && !stacked && budget.take((full_mode_width - 28.).max(0.));
-        let chip_label = if self.meta.plain {
-            PLAIN_NOTE
-        } else {
-            self.meta.language
-        };
+        // The chip: the language's own name, else the app's text for plain
+        // text (no language claims the file, or it is over the color limit).
+        let plain_text = language::text(cx, "files.viewer.plain_text");
+        let language_chip = self
+            .meta
+            .language
+            .filter(|_| !self.meta.plain)
+            .map(str::to_string);
+        let plain_chip = language_chip.is_none();
+        let chip_label = language_chip.unwrap_or_else(|| plain_text.clone());
+        let colors_off = format!(
+            "{} {}",
+            language::text(cx, "files.viewer.colors_off"),
+            human_size(preview::COLOR_LIMIT)
+        );
+        let saved = language::text(cx, "files.viewer.saved");
+        let save_label = language::text(cx, "files.viewer.save");
+        let wrap_off = language::text(cx, "files.viewer.wrap_off");
+        let wrap_on = language::text(cx, "files.viewer.wrap_on");
         let show_saved = !stacked && just_saved && budget.take(66.);
+        let change_label = self
+            .meta
+            .change
+            .map(|(status, ..)| language::text(cx, status_key(status)));
         let show_change = !stacked
-            && self.meta.change.is_some_and(|(status, added, removed)| {
+            && self.meta.change.is_some_and(|(_, added, removed)| {
                 let counts = format!("+{added} −{removed}");
-                budget.take(chars(&counts) * 7. + chars(status) * 6. + 42.)
+                let label = change_label.as_deref().unwrap_or_default();
+                budget.take(chars(&counts) * 7. + chars(label) * 6. + 42.)
             });
-        let show_language = !stacked && budget.take(chars(chip_label) * 6. + 24.);
+        let show_language = !stacked && budget.take(chars(&chip_label) * 6. + 24.);
         let show_facts = !stacked && !facts.is_empty() && budget.take(chars(&facts) * 6.6 + 8.);
         let show_prefix = !stacked && budget.take((chars(&self.crumbs.0) * 6.8).min(90.) + 8.);
-        let show_hint = !stacked && dirty && budget.take(chars(SAVE_HINT) * 7. + 8.);
+        // The keys bound to Save right now, as the hint and tooltip name them.
+        let save_keys = ui::action_keys(&Save, Some(CONTEXT), cx);
+        let show_hint = !stacked
+            && dirty
+            && save_keys
+                .as_ref()
+                .is_some_and(|keys| budget.take(chars(keys) * 7. + 8.));
 
         let path = self.path.clone();
         let width = self.header_width.clone();
@@ -1054,7 +1105,10 @@ impl FileView {
                                 d.child(div().text_color(ui::danger()).child(format!("−{removed}")))
                             }),
                     )
-                    .child(ui::chip(status, status_tint(status)).flex_none())
+                    .child(
+                        ui::chip(language::text(cx, status_key(status)), status_tint(status))
+                            .flex_none(),
+                    )
                 },
             )
             .when(show_facts, |d| {
@@ -1066,20 +1120,16 @@ impl FileView {
                         .child(facts),
                 )
             })
-            .when(show_language && !self.meta.plain, |d| {
-                d.child(ui::chip(self.meta.language, ui::info()).flex_none())
+            .when(show_language && !plain_chip, |d| {
+                d.child(ui::chip(chip_label.clone(), ui::info()).flex_none())
             })
-            .when(show_language && self.meta.plain, |d| {
+            .when(show_language && plain_chip, |d| {
                 d.child(
-                    ui::chip(PLAIN_NOTE, ui::muted())
+                    ui::chip(plain_text.clone(), ui::muted())
                         .id("file-view-plain")
                         .flex_none()
-                        .tooltip(|window, cx| {
-                            ui::tooltip(format!(
-                                "Syntax colors are off for content over {}",
-                                human_size(preview::COLOR_LIMIT)
-                            ))
-                            .build(window, cx)
+                        .tooltip(move |window, cx| {
+                            ui::tooltip(colors_off.clone()).build(window, cx)
                         }),
                 )
             })
@@ -1092,17 +1142,17 @@ impl FileView {
                         .text_size(rems(12. / 16.))
                         .text_color(ui::success())
                         .child(Icon::new(IconName::Check).xsmall())
-                        .child("Saved"),
+                        .child(saved.clone()),
                 ))
             })
-            .when(show_hint, |d| {
+            .when_some(save_keys.filter(|_| show_hint), |d, keys| {
                 d.child(
                     div()
                         .flex_none()
                         .font_family(ui::mono())
                         .text_size(ui::code_rems(11.5))
                         .text_color(ui::faint())
-                        .child(SAVE_HINT),
+                        .child(keys),
                 )
             });
 
@@ -1144,9 +1194,9 @@ impl FileView {
                         .icon(Icon::new(IconName::TextWrap))
                         .selected(wraps)
                         .tooltip(if wraps {
-                            "Don't wrap long lines (scroll sideways)"
+                            wrap_off.clone()
                         } else {
-                            "Wrap long lines"
+                            wrap_on.clone()
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.diff_wrap = Some(!wraps);
@@ -1160,7 +1210,7 @@ impl FileView {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::Save))
-                        .tooltip(format!("Save ({SAVE_HINT})"))
+                        .tooltip(ui::with_action_keys(&save_label, &Save, Some(CONTEXT), cx))
                         .loading(saving)
                         .disabled(!dirty || saving)
                         .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
@@ -1171,7 +1221,7 @@ impl FileView {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::ExternalLink))
-                    .tooltip("Open with default app")
+                    .tooltip(language::text(cx, "files.viewer.open_default"))
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&path))),
             )
             .child({
@@ -1180,7 +1230,7 @@ impl FileView {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Close pane")
+                    .tooltip(language::text(cx, "files.viewer.close_pane"))
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(Box::new(CloseViewer { pane: view }), cx)
                     })
@@ -1229,59 +1279,71 @@ impl FileView {
     /// its answers.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let banner = self.edit.as_ref()?.banner.as_ref()?;
-        let action = |id: &'static str, label: &'static str, tooltip: &'static str| {
+        let action = |id: &'static str, label: String, tooltip: String| {
             Button::new(id)
                 .ghost()
                 .xsmall()
                 .label(label)
                 .tooltip(tooltip)
         };
-        let (tint, icon, title, detail, actions): (_, _, _, SharedString, Vec<Button>) =
-            match banner {
-                Banner::Conflict(_) => (
+        let (tint, icon, title, detail, actions): (_, _, _, String, Vec<Button>) = match banner {
+            Banner::Conflict(_) => (
+                ui::warning(),
+                IconName::TriangleAlert,
+                language::text(cx, "files.viewer.banner.changed"),
+                language::text(cx, "files.viewer.banner.changed_why"),
+                vec![
+                    action(
+                        "file-view-reload",
+                        language::text(cx, "files.viewer.banner.reload"),
+                        language::text(cx, "files.viewer.banner.reload_why"),
+                    )
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .on_click(cx.listener(|this, _, window, cx| this.reload_from_disk(window, cx))),
+                    action(
+                        "file-view-keep",
+                        language::text(cx, "files.viewer.banner.keep"),
+                        language::text(cx, "files.viewer.banner.keep_why"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
+                ],
+            ),
+            Banner::Deleted => {
+                let save = language::text(cx, "files.viewer.banner.deleted_save");
+                let rest = language::text(cx, "files.viewer.banner.deleted_why");
+                (
                     ui::warning(),
                     IconName::TriangleAlert,
-                    "Changed on disk",
-                    "This file was changed outside the editor while you had unsaved edits.".into(),
+                    language::text(cx, "files.viewer.banner.deleted"),
+                    match ui::action_keys(&Save, Some(CONTEXT), cx) {
+                        Some(keys) => format!("{save} ({keys}) {rest}"),
+                        None => format!("{save} {rest}"),
+                    },
                     vec![
                         action(
-                            "file-view-reload",
-                            "Reload",
-                            "Discard your edits and load the file from disk",
+                            "file-view-dismiss",
+                            language::text(cx, "files.viewer.banner.dismiss"),
+                            language::text(cx, "files.viewer.banner.dismiss_why"),
                         )
-                        .icon(Icon::new(IconName::RefreshCw))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.reload_from_disk(window, cx)),
-                        ),
-                        action(
-                            "file-view-keep",
-                            "Keep mine",
-                            "Keep your edits; saving overwrites the file on disk",
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_banner(cx))),
                     ],
-                ),
-                Banner::Deleted => (
-                    ui::warning(),
-                    IconName::TriangleAlert,
-                    "Deleted on disk",
-                    format!("Save ({SAVE_HINT}) to write it back.").into(),
-                    vec![
-                        action("file-view-dismiss", "Dismiss", "Hide this notice")
-                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_banner(cx))),
-                    ],
-                ),
-                Banner::SaveFailed(err) => (
-                    ui::danger(),
-                    IconName::CircleAlert,
-                    "Couldn't save",
-                    err.clone(),
-                    vec![
-                        action("file-view-dismiss", "Dismiss", "Hide this notice")
-                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_banner(cx))),
-                    ],
-                ),
-            };
+                )
+            }
+            Banner::SaveFailed(err) => (
+                ui::danger(),
+                IconName::CircleAlert,
+                language::text(cx, "files.viewer.banner.save_failed"),
+                err.to_string(),
+                vec![
+                    action(
+                        "file-view-dismiss",
+                        language::text(cx, "files.viewer.banner.dismiss"),
+                        language::text(cx, "files.viewer.banner.dismiss_why"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.dismiss_banner(cx))),
+                ],
+            ),
+        };
         Some(
             h_flex()
                 .flex_none()
@@ -1420,7 +1482,7 @@ impl Render for FileView {
                                     Button::new("file-view-load-anyway")
                                         .small()
                                         .outline()
-                                        .label("Load anyway")
+                                        .label(language::text(cx, "files.viewer.load_anyway"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.load_anyway(window, cx)
                                         })),
@@ -1449,54 +1511,75 @@ impl Render for FileView {
 #[derive(Debug, Clone, PartialEq)]
 struct Notice {
     icon: IconName,
+    /// The text key of its title.
     title: &'static str,
-    detail: String,
+    detail: Detail,
     size: Option<u64>,
     /// Over a soft size limit: the notice offers to load it anyway.
     load_anyway: bool,
 }
 
+/// What a notice says under its title.
+#[derive(Debug, Clone, PartialEq)]
+enum Detail {
+    /// The app's text for a key.
+    Key(&'static str),
+    /// Text already formatted: a path, an OS error.
+    Text(String),
+    /// Over a size limit: `before` and `after` hold the limit in the
+    /// sentence, in the interface language.
+    TooLarge {
+        before: &'static str,
+        after: &'static str,
+        limit: u64,
+    },
+}
+
 impl Notice {
-    fn new(icon: IconName, title: &'static str, detail: impl Into<String>) -> Self {
+    fn new(icon: IconName, title: &'static str, detail: Detail) -> Self {
         Self {
             icon,
             title,
-            detail: detail.into(),
+            detail,
             size: None,
             load_anyway: false,
         }
     }
 
-    /// Content of `size` bytes didn't load: over `limits`' soft one (the
-    /// `kind` limit: preview, diff) it can still be asked for; over the hard
-    /// one it can't.
-    fn too_large(title: &'static str, kind: &str, size: u64, limits: Limits, fit: Fit) -> Self {
-        let ask = fit == Fit::Ask;
-        let detail = if ask {
-            format!(
-                "{} is over the {} {kind} limit.",
-                human_size(size),
-                human_size(limits.soft)
-            )
+    /// Content of `size` bytes didn't load: over `limits`' soft one (its
+    /// `before`/`after` name which limit: preview, diff) it can still be asked
+    /// for; over the hard one it can't.
+    fn too_large(
+        title: &'static str,
+        before: &'static str,
+        after: &'static str,
+        size: u64,
+        limits: Limits,
+        fit: Fit,
+    ) -> Self {
+        let soft = fit == Fit::Ask;
+        // Over the hard one there is no kind to name: the sentence only says
+        // how many bytes the app loads at most.
+        let (before, after) = if soft {
+            (before, after)
         } else {
-            format!(
-                "{} is over {}, the most the app loads.",
-                human_size(size),
-                human_size(limits.hard)
+            (
+                "files.viewer.notice.over_hard_before",
+                "files.viewer.notice.over_hard_after",
             )
         };
         Self {
-            load_anyway: ask,
-            ..Self::new(IconName::TriangleAlert, title, detail)
-        }
-    }
-
-    fn into_body(self) -> Body {
-        Body::Notice {
-            icon: self.icon,
-            title: self.title.into(),
-            detail: self.detail.into(),
-            load_anyway: self.load_anyway,
+            size: Some(size),
+            load_anyway: soft,
+            ..Self::new(
+                IconName::TriangleAlert,
+                title,
+                Detail::TooLarge {
+                    before,
+                    after,
+                    limit: if soft { limits.soft } else { limits.hard },
+                },
+            )
         }
     }
 }
@@ -1505,28 +1588,30 @@ impl Notice {
 /// `asked` reads it past its soft size limit.
 fn read_text(path: &Path, asked: bool) -> Result<(String, u64), Notice> {
     let unreadable = |e: std::io::Error| {
-        Notice::new(IconName::CircleAlert, "Can't read this file", e.to_string())
+        Notice::new(
+            IconName::CircleAlert,
+            "files.viewer.notice.unreadable",
+            Detail::Text(e.to_string()),
+        )
     };
     let meta = std::fs::metadata(path).map_err(unreadable)?;
     if meta.is_dir() {
         return Err(Notice::new(
             IconName::FolderOpen,
-            "This is a folder",
-            path.display().to_string(),
+            "files.viewer.notice.folder",
+            Detail::Text(path.display().to_string()),
         ));
     }
     let fit = preview::FILE.fit(meta.len(), asked);
     if fit != Fit::Load {
-        return Err(Notice {
-            size: Some(meta.len()),
-            ..Notice::too_large(
-                "Too large to preview",
-                "preview",
-                meta.len(),
-                preview::FILE,
-                fit,
-            )
-        });
+        return Err(Notice::too_large(
+            "files.viewer.notice.too_large_preview",
+            "files.viewer.notice.over_preview_before",
+            "files.viewer.notice.over_preview_after",
+            meta.len(),
+            preview::FILE,
+            fit,
+        ));
     }
     let bytes = std::fs::read(path).map_err(unreadable)?;
     let size = bytes.len() as u64;
@@ -1534,8 +1619,8 @@ fn read_text(path: &Path, asked: bool) -> Result<(String, u64), Notice> {
         size: Some(size),
         ..Notice::new(
             IconName::File,
-            "Binary file",
-            "This file isn't text. Open it with its default app instead.",
+            "files.viewer.notice.binary",
+            Detail::Key("files.viewer.notice.binary_why"),
         )
     };
     if looks_binary(&bytes) {
@@ -1867,8 +1952,9 @@ fn patch_fits(size: u64, asked: bool) -> Result<(), Notice> {
     match preview::PATCH.fit(size, asked) {
         Fit::Load => Ok(()),
         fit => Err(Notice::too_large(
-            "Diff too large",
-            "diff",
+            "files.viewer.notice.too_large_diff",
+            "files.viewer.notice.over_diff_before",
+            "files.viewer.notice.over_diff_after",
             size,
             preview::PATCH,
             fit,
@@ -1894,8 +1980,8 @@ fn load_commit_patch(
     let Some(patch) = git(root, &args) else {
         return Err(Notice::new(
             IconName::GitBranch,
-            "Commit not found",
-            commit.get(..7).unwrap_or(commit).to_string(),
+            "files.viewer.notice.commit_missing",
+            Detail::Text(commit.get(..7).unwrap_or(commit).to_string()),
         ));
     };
     patch_fits(patch.len() as u64, asked)?;
@@ -1923,8 +2009,8 @@ fn load_patch(root: &Path, abs: &Path, rel: &str, asked: bool) -> Result<String,
     let Some(patch) = tracked else {
         return Err(Notice::new(
             IconName::GitBranch,
-            "Not a git repository",
-            root.display().to_string(),
+            "files.not_a_git_repo",
+            Detail::Text(root.display().to_string()),
         ));
     };
     if !patch.trim().is_empty() {
@@ -1946,8 +2032,8 @@ fn load_patch(root: &Path, abs: &Path, rel: &str, asked: bool) -> Result<String,
     if !untracked {
         return Err(Notice::new(
             IconName::CircleCheck,
-            "No changes",
-            "This file matches HEAD.",
+            "files.viewer.notice.no_changes",
+            Detail::Key("files.viewer.notice.matches_head"),
         ));
     }
     // Its patch is the file plus a byte a line: the file's size decides.
@@ -1983,57 +2069,58 @@ fn parse_patch(patch: &str) -> Result<DiffFile, Notice> {
     let files = DiffFile::parse(patch).map_err(|e| {
         Notice::new(
             IconName::CircleAlert,
-            "Couldn't read the diff",
-            e.to_string(),
+            "files.viewer.notice.diff_unreadable",
+            Detail::Text(e.to_string()),
         )
     })?;
     let Some(file) = files.into_iter().next() else {
         return Err(Notice::new(
             IconName::CircleCheck,
-            "No changes",
-            "This file matches HEAD.",
+            "files.viewer.notice.no_changes",
+            Detail::Key("files.viewer.notice.matches_head"),
         ));
     };
     if file.is_binary() {
         return Err(Notice::new(
             IconName::File,
-            "Binary file changed",
-            "Binary changes can't be shown as text.",
+            "files.viewer.notice.binary_changed",
+            Detail::Key("files.viewer.notice.binary_changed_why"),
         ));
     }
     // `has_changes` also counts mode-only changes and empty added files.
     if file.additions() == 0 && file.deletions() == 0 {
         let detail = match file.status() {
-            DiffFileStatus::Added => "A new, empty file.",
-            DiffFileStatus::Deleted => "An empty file was deleted.",
-            DiffFileStatus::Renamed => "Renamed without content changes.",
-            _ => "Only the file mode changed.",
+            DiffFileStatus::Added => "files.viewer.notice.added_empty",
+            DiffFileStatus::Deleted => "files.viewer.notice.deleted_empty",
+            DiffFileStatus::Renamed => "files.viewer.notice.renamed_only",
+            _ => "files.viewer.notice.mode_only",
         };
         return Err(Notice::new(
             IconName::CircleCheck,
-            "No content changes",
-            detail,
+            "files.viewer.notice.no_content",
+            Detail::Key(detail),
         ));
     }
     Ok(file)
 }
 
-fn status_label(status: DiffFileStatus) -> &'static str {
+/// The status chip's text key, drawn in the interface language.
+fn status_key(status: DiffFileStatus) -> &'static str {
     match status {
-        DiffFileStatus::Added => "Added",
-        DiffFileStatus::Deleted => "Deleted",
-        DiffFileStatus::Renamed => "Renamed",
-        DiffFileStatus::Copied => "Copied",
-        DiffFileStatus::Conflicted => "Conflict",
-        _ => "Modified",
+        DiffFileStatus::Added => "files.viewer.status_added",
+        DiffFileStatus::Deleted => "files.viewer.status_deleted",
+        DiffFileStatus::Renamed => "files.viewer.status_renamed",
+        DiffFileStatus::Copied => "files.viewer.status_copied",
+        DiffFileStatus::Conflicted => "files.viewer.status_conflict",
+        _ => "files.viewer.status_modified",
     }
 }
 
-fn status_tint(label: &str) -> Hsla {
-    match label {
-        "Added" => ui::success(),
-        "Deleted" | "Conflict" => ui::danger(),
-        "Renamed" | "Copied" => ui::info(),
+fn status_tint(status: DiffFileStatus) -> Hsla {
+    match status {
+        DiffFileStatus::Added => ui::success(),
+        DiffFileStatus::Deleted | DiffFileStatus::Conflicted => ui::danger(),
+        DiffFileStatus::Renamed | DiffFileStatus::Copied => ui::info(),
         _ => ui::warning(),
     }
 }
@@ -2061,7 +2148,7 @@ mod tests {
     use super::{
         EmbeddedImages, Outside, Rope, atomic_write, data_image, has_scheme, is_markdown,
         local_target, looks_binary, offline_image, outside_write, parse_patch, percent_decode,
-        read_text, rope_lines, save_rope, scroll_share, status_label, untracked_patch,
+        read_text, rope_lines, save_rope, scroll_share, status_key, untracked_patch,
     };
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -2102,7 +2189,7 @@ index 3b18e51..a1c2d3e 100644
         let file = parse_patch(MODIFIED).expect("parses");
         assert_eq!(file.path().as_ref(), "src/lib.rs");
         assert_eq!((file.additions(), file.deletions()), (2, 1));
-        assert_eq!(status_label(file.status()), "Modified");
+        assert_eq!(status_key(file.status()), "files.viewer.status_modified");
     }
 
     #[test]
@@ -2112,7 +2199,7 @@ index 3b18e51..a1c2d3e 100644
         let file = parse_patch(&patch).expect("parses");
         assert_eq!(file.path().as_ref(), "notes/todo.md");
         assert_eq!((file.additions(), file.deletions()), (3, 0));
-        assert_eq!(status_label(file.status()), "Added");
+        assert_eq!(status_key(file.status()), "files.viewer.status_added");
     }
 
     #[test]
@@ -2124,7 +2211,7 @@ index 1111111..2222222 100644
 Binary files a/logo.png and b/logo.png differ
 ";
         match parse_patch(binary) {
-            Err(notice) => assert_eq!(notice.title, "Binary file changed"),
+            Err(notice) => assert_eq!(notice.title, "files.viewer.notice.binary_changed"),
             Ok(_) => panic!("binary patches are notices"),
         }
     }

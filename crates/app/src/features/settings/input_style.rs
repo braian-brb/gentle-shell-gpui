@@ -9,42 +9,73 @@ use gpui_kit::*;
 use super::SettingsView;
 use super::layout::section;
 use crate::features::session::input_style;
-use crate::shared::ui;
+use crate::shared::{language, ui};
+
+/// What each style is called, as the catalog key of its label.
+fn label_key(style: InputStyle) -> &'static str {
+    match style {
+        InputStyle::Card => "settings.appearance.composer.choice_card",
+        InputStyle::Bar => "settings.appearance.composer.choice_bar",
+        InputStyle::Prompt => "settings.appearance.composer.choice_prompt",
+        InputStyle::Pill => "settings.appearance.composer.choice_pill",
+        InputStyle::Soft => "settings.appearance.composer.choice_soft",
+    }
+}
+
+/// One line under the choice, as the catalog key of its summary.
+fn summary_key(style: InputStyle) -> &'static str {
+    match style {
+        InputStyle::Card => "settings.appearance.composer.summary_card",
+        InputStyle::Bar => "settings.appearance.composer.summary_bar",
+        InputStyle::Prompt => "settings.appearance.composer.summary_prompt",
+        InputStyle::Pill => "settings.appearance.composer.summary_pill",
+        InputStyle::Soft => "settings.appearance.composer.summary_soft",
+    }
+}
 
 impl SettingsView {
     pub(super) fn input_style_section(&self, cx: &mut Context<Self>) -> Div {
         let current = input_style::style(cx);
-        let labels = InputStyle::ALL.map(InputStyle::label);
-        section(IconName::MessageSquare, "Composer")
-            .child(
-                h_flex()
-                    .pt_2()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(rems(120. / 16.))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(ui::muted())
-                            .child("Input style"),
-                    )
-                    .child(ui::segmented(
-                        "input-style",
-                        &labels,
-                        InputStyle::ALL.iter().position(|s| *s == current),
-                        cx.listener(|_, index: &usize, _, cx| {
-                            input_style::set_style(InputStyle::ALL[*index], cx);
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .child(
-                div()
-                    .pt_2()
-                    .text_xs()
-                    .text_color(ui::faint())
-                    .child(current.summary()),
-            )
+        let labels: Vec<String> = InputStyle::ALL
+            .iter()
+            .map(|style| language::text(cx, label_key(*style)))
+            .collect();
+        section(
+            IconName::MessageSquare,
+            language::text(cx, "settings.appearance.composer.section"),
+        )
+        .child(
+            h_flex()
+                .pt_2()
+                .gap_3()
+                .items_center()
+                .child(
+                    div()
+                        .w(rems(120. / 16.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(language::text(
+                            cx,
+                            "settings.appearance.composer.input_style",
+                        )),
+                )
+                .child(ui::segmented(
+                    "input-style",
+                    &labels,
+                    InputStyle::ALL.iter().position(|s| *s == current),
+                    cx.listener(|_, index: &usize, _, cx| {
+                        input_style::set_style(InputStyle::ALL[*index], cx);
+                        cx.notify();
+                    }),
+                )),
+        )
+        .child(
+            div()
+                .pt_2()
+                .text_xs()
+                .text_color(ui::faint())
+                .child(language::text(cx, summary_key(current))),
+        )
     }
 }

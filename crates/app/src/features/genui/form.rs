@@ -18,7 +18,8 @@ use serde_json::{Map, Value, json};
 
 use super::diagram::SendState;
 use super::panel::{Body, CHROME, MAX_HEIGHT, PanelView};
-use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
+use crate::shared::{language, ui};
 
 /// A text field's state: one line, or several.
 pub(super) enum TextField {
@@ -41,8 +42,10 @@ pub(super) struct FormState {
     /// need the window).
     pub texts: HashMap<String, TextField>,
     pub sliders: HashMap<String, Entity<SliderState>>,
-    /// Checkbox, select, multiselect and radio answers.
+    /// Checkbox, select, multiselect and radio answers (the options picked).
     pub choices: Map<String, Value>,
+    /// The typed answer of choice fields that take one of the user's own.
+    pub customs: HashMap<String, Entity<InputState>>,
     /// The last Submit's problems, by field id.
     pub errors: Vec<(String, String)>,
     subscriptions: Vec<Subscription>,
@@ -55,6 +58,7 @@ impl FormState {
             texts: HashMap::new(),
             sliders: HashMap::new(),
             choices: Map::new(),
+            customs: HashMap::new(),
             errors: Vec::new(),
             subscriptions: Vec::new(),
         };
@@ -70,7 +74,8 @@ impl FormState {
                 FieldType::Checkbox | FieldType::Select | FieldType::Multiselect | FieldType::Radio
             );
             if choice && !self.choices.contains_key(&field.id) {
-                self.choices.insert(field.id.clone(), form.value(&field.id));
+                let (chosen, _) = field.split_custom(&form.value(&field.id));
+                self.choices.insert(field.id.clone(), chosen);
             }
         }
     }
@@ -86,10 +91,13 @@ impl FormState {
             self.texts.clear();
             self.sliders.clear();
             self.choices.clear();
+            self.customs.clear();
         }
         self.texts.retain(|id, _| form.field(id).is_some());
         self.sliders.retain(|id, _| form.field(id).is_some());
         self.choices.retain(|id, _| form.field(id).is_some());
+        self.customs
+            .retain(|id, _| form.field(id).is_some_and(|f| f.custom));
         self.errors.clear();
         self.load_choices();
     }
@@ -108,6 +116,11 @@ impl FormState {
                     FieldType::Checkbox => 0.,
                     FieldType::Select | FieldType::Multiselect => 34.,
                     _ => 36.,
+                }
+                + if field.custom && !form.submitted {
+                    38.
+                } else {
+                    0.
                 };
         }
         h.clamp(140., MAX_HEIGHT - CHROME)
@@ -123,10 +136,15 @@ impl FormState {
             } else if let Some(slider) = self.sliders.get(&field.id) {
                 json!(f64::from(slider.read(cx).value().start()))
             } else {
-                self.choices
+                let chosen = self
+                    .choices
                     .get(&field.id)
                     .cloned()
-                    .unwrap_or_else(|| form.value(&field.id))
+                    .unwrap_or_else(|| form.value(&field.id));
+                match self.customs.get(&field.id) {
+                    Some(input) => field.with_custom(&chosen, &input.read(cx).value()),
+                    None => chosen,
+                }
             };
             values.insert(field.id.clone(), value);
         }
@@ -159,6 +177,7 @@ impl PanelView {
     }
 
     fn ensure_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_customs(window, cx);
         let Some(s) = self.form() else { return };
         let form = s.edits.working();
         let missing: Vec<Field> = form
@@ -242,6 +261,65 @@ impl PanelView {
         }
     }
 
+    /// The text input of each choice field that takes a custom answer,
+    /// filled with the one it holds.
+    fn ensure_customs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.form() else { return };
+        let form = s.edits.working();
+        let missing: Vec<(String, bool, Option<String>, String)> = form
+            .fields
+            .iter()
+            .filter(|f| f.custom && !s.customs.contains_key(&f.id))
+            .map(|f| {
+                let (_, text) = f.split_custom(&form.value(&f.id));
+                let single = f.kind != FieldType::Multiselect;
+                (f.id.clone(), single, f.placeholder.clone(), text)
+            })
+            .collect();
+        for (id, single, placeholder, text) in missing {
+            let placeholder =
+                placeholder.unwrap_or_else(|| language::text(cx, "genui.form.custom").to_string());
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(text)
+            });
+            let field = id.clone();
+            let subscription = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
+                match event {
+                    InputEvent::PressEnter { .. } => this.submit_form(cx),
+                    // Typing an answer of one's own replaces a single choice.
+                    InputEvent::Change if single => this.set_choice(&field, Value::Null, cx),
+                    InputEvent::Change => {
+                        if let Some(s) = state(this) {
+                            s.errors.retain(|(id, _)| *id != field);
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            });
+            if let Some(s) = state(self) {
+                s.customs.insert(id, input);
+                s.subscriptions.push(subscription);
+            }
+        }
+    }
+
+    /// Picking an option of a single choice drops the typed answer.
+    fn pick_option(
+        &mut self,
+        field: &str,
+        value: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.form().and_then(|s| s.customs.get(field)).cloned() {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.set_choice(field, value, cx);
+    }
+
     fn set_choice(&mut self, field: &str, value: Value, cx: &mut Context<Self>) {
         if let Some(s) = state(self) {
             s.choices.insert(field.to_string(), value);
@@ -319,8 +397,9 @@ impl PanelView {
         };
         v_flex()
             .id("genui-form")
+            .debug_selector(|| "genui-form".into())
             .size_full()
-            .overflow_y_scroll()
+            .scroll_y()
             .p_3()
             .gap_3()
             .when_some(form.description.clone(), |d, description| {
@@ -420,51 +499,49 @@ impl PanelView {
                     .children(error.map(problem))
                     .into_any_element();
             }
-            FieldType::Radio => {
-                v_flex()
-                    .gap_0p5()
-                    .children(field.options.iter().enumerate().map(|(i, option)| {
-                        let on = choice.as_str() == Some(option.value.as_str());
-                        let (id, value) = (field.id.clone(), option.value.clone());
-                        let selector = format!("genui-option-{}-{}", field.id, option.value);
-                        h_flex()
-                            .id((SharedString::from(format!("genui-radio-{}", field.id)), i))
-                            .debug_selector(move || selector)
-                            .gap_2()
-                            .min_h(rems(24. / 16.))
-                            .py_0p5()
-                            .px_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|d| d.bg(ui::surface_hover()))
-                            .child(
-                                Icon::new(if on {
-                                    IconName::CircleCheck
-                                } else {
-                                    IconName::Circle
-                                })
-                                .small()
-                                .text_color(if on {
-                                    ui::accent()
-                                } else {
-                                    ui::faint()
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .text_size(rems(12.5 / 16.))
-                                    .text_color(if on { ui::fg() } else { ui::muted() })
-                                    .child(option.label.clone()),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_choice(&id, json!(value), cx)
-                            }))
-                    }))
-                    .into_any_element()
-            }
+            FieldType::Radio => v_flex()
+                .gap_0p5()
+                .children(field.options.iter().enumerate().map(|(i, option)| {
+                    let on = choice.as_str() == Some(option.value.as_str());
+                    let (id, value) = (field.id.clone(), option.value.clone());
+                    let selector = format!("genui-option-{}-{}", field.id, option.value);
+                    h_flex()
+                        .id((SharedString::from(format!("genui-radio-{}", field.id)), i))
+                        .debug_selector(move || selector)
+                        .gap_2()
+                        .min_h(rems(24. / 16.))
+                        .py_0p5()
+                        .px_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(ui::surface_hover()))
+                        .child(
+                            Icon::new(if on {
+                                IconName::CircleCheck
+                            } else {
+                                IconName::Circle
+                            })
+                            .small()
+                            .text_color(if on {
+                                ui::accent()
+                            } else {
+                                ui::faint()
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_size(rems(12.5 / 16.))
+                                .text_color(if on { ui::fg() } else { ui::muted() })
+                                .child(option.label.clone()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick_option(&id, json!(value), window, cx)
+                        }))
+                }))
+                .into_any_element(),
             FieldType::Select | FieldType::Multiselect => {
                 let multiple = field.kind == FieldType::Multiselect;
                 h_flex()
@@ -513,11 +590,11 @@ impl PanelView {
                                     .whitespace_normal()
                                     .child(option.label.clone()),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 if multiple {
                                     this.toggle_option(&id, &value, cx)
                                 } else {
-                                    this.set_choice(&id, json!(value), cx)
+                                    this.pick_option(&id, json!(value), window, cx)
                                 }
                             }))
                     }))
@@ -546,6 +623,18 @@ impl PanelView {
             )
             .children(field.help.clone().map(help))
             .child(control)
+            .children(s.customs.get(&field.id).map(|input| {
+                ui::field()
+                    .debug_selector({
+                        let selector = format!("genui-custom-{}", field.id);
+                        move || selector
+                    })
+                    .h(rems(32. / 16.))
+                    .when(error.is_some(), |d| {
+                        d.border_color(ui::danger().opacity(0.6))
+                    })
+                    .child(Input::new(input).appearance(false).small())
+            }))
             .children(error.map(problem))
             .into_any_element()
     }
@@ -558,11 +647,15 @@ impl PanelView {
             return footer
                 .text_color(ui::success())
                 .child(Icon::new(IconName::CircleCheck).xsmall())
-                .child(div().flex_1().child("Submitted to the agent"))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(language::text(cx, "genui.form.submitted")),
+                )
                 .child(
                     div()
                         .text_color(ui::faint())
-                        .child("It can reopen the form to ask again"),
+                        .child(language::text(cx, "genui.form.reopen")),
                 );
         }
         if working.submitted {
@@ -573,12 +666,16 @@ impl PanelView {
                 .when(sending, |d| {
                     d.text_color(ui::muted())
                         .child(ui::spinner(gpui_kit::component::Size::XSmall, ui::info()))
-                        .child(div().flex_1().child("Submitting…"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(language::text(cx, "genui.form.sending")),
+                        )
                 })
                 .when(!sending, |d| {
                     let error = match &self.send {
                         SendState::Failed(error) => error.clone(),
-                        _ => "Not sent yet".into(),
+                        _ => language::text(cx, "genui.form.not_sent"),
                     };
                     d.child(
                         div()
@@ -592,7 +689,7 @@ impl PanelView {
                         Button::new("genui-form-edit")
                             .ghost()
                             .xsmall()
-                            .label("Edit answers")
+                            .label(language::text(cx, "genui.form.edit_answers"))
                             .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
                     )
                     .child(
@@ -600,7 +697,7 @@ impl PanelView {
                             .primary()
                             .xsmall()
                             .icon(Icon::new(IconName::Send))
-                            .label("Retry")
+                            .label(language::text(cx, "genui.form.retry"))
                             .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                     )
                 });
@@ -613,15 +710,20 @@ impl PanelView {
                     .min_w_0()
                     .truncate()
                     .when(problems > 0, |d| {
-                        d.text_color(ui::danger()).child(if problems == 1 {
-                            "1 answer needs a fix".to_string()
-                        } else {
-                            format!("{problems} answers need a fix")
-                        })
+                        let fix = language::text(
+                            cx,
+                            if problems == 1 {
+                                "genui.form.problems.one"
+                            } else {
+                                "genui.form.problems.other"
+                            },
+                        );
+                        d.text_color(ui::danger())
+                            .child(format!("{problems} {fix}"))
                     })
                     .when(problems == 0, |d| {
                         d.text_color(ui::faint())
-                            .child("The agent gets every answer at once")
+                            .child(language::text(cx, "genui.form.all_at_once"))
                     }),
             )
             .child(

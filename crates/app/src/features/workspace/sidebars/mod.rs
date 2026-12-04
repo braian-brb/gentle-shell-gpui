@@ -5,15 +5,20 @@
 use super::badge::Mark;
 use super::tab_panel::TabMenu;
 use super::*;
+use crate::shared::language;
 
 mod accordion;
 mod compact;
+mod keys;
 mod parts;
 mod zterm_rail; // zanagsu: zterm's rail
 pub(super) use zterm_rail::{
     CHIP_GAP as RAIL_CHIP_GAP, CHIP_H as RAIL_CHIP_H, RailAgent, St as RailState, Who as RailWho,
     current_bar, rail_chip, rail_lead,
 };
+
+pub(super) use keys::TabList;
+pub use keys::bind_keys;
 
 /// One tab as the sidebar draws it.
 #[derive(Clone)]
@@ -35,6 +40,8 @@ pub(super) struct TabEntry {
     pub needs_you: bool,
     /// Panes tiled in the tab.
     pub panes: usize,
+    /// Its agent's task list (drawn while Progress on tab is on).
+    pub todo: Option<crate::features::session::TodoBrief>,
 }
 
 impl TabEntry {
@@ -57,9 +64,15 @@ impl TabEntry {
         expanded_agent_status(self.running, self.needs_you, reduce_motion)
     }
 
-    pub fn tooltip(&self) -> SharedString {
+    pub fn tooltip(&self, cx: &App) -> SharedString {
         if self.panes > 1 {
-            format!("{} · {} panes", self.title, self.panes).into()
+            format!(
+                "{} · {} {}",
+                self.title,
+                self.panes,
+                language::text(cx, "workspace.tabs.panes")
+            )
+            .into()
         } else {
             self.title.clone()
         }
@@ -107,23 +120,37 @@ pub(super) struct SpaceEntry {
 impl SpaceEntry {
     /// The workspace switcher's dot: amber when an agent needs you, the
     /// accent while one works.
-    pub fn dot(&self) -> Option<(Hsla, &'static str)> {
+    pub fn dot(&self, cx: &App) -> Option<(Hsla, String)> {
         if self.activity.needs_you > 0 {
-            Some((ui::warning(), "An agent here needs you"))
+            Some((
+                ui::warning(),
+                language::text(cx, "workspace.sidebar.entry.needs_you"),
+            ))
         } else if self.activity.working > 0 {
-            Some((ui::accent(), "Agents are working here"))
+            Some((
+                ui::accent(),
+                language::text(cx, "workspace.sidebar.entry.working"),
+            ))
         } else {
             None
         }
     }
 
     /// Name, tab count and activity, for a tooltip.
-    pub fn tooltip(&self) -> SharedString {
-        let tabs = match self.tabs {
-            1 => "1 tab".to_string(),
-            n => format!("{n} tabs"),
-        };
-        match self.dot() {
+    pub fn tooltip(&self, cx: &App) -> SharedString {
+        let tabs = format!(
+            "{} {}",
+            self.tabs,
+            language::text(
+                cx,
+                if self.tabs == 1 {
+                    "workspace.tabs.one"
+                } else {
+                    "workspace.tabs.other"
+                }
+            )
+        );
+        match self.dot(cx) {
             Some((_, what)) => format!("{} · {tabs} · {what}", self.name),
             None => format!("{} · {tabs}", self.name),
         }
@@ -131,9 +158,23 @@ impl SpaceEntry {
     }
 }
 
+/// The navigator's name for a pane kind.
+pub(super) fn pane_kind_name(kind: PaneKind, cx: &App) -> String {
+    let key = match kind {
+        PaneKind::Agent => "workspace.pane_kind.agent",
+        PaneKind::Terminal => "workspace.pane_kind.terminal",
+        PaneKind::File => "workspace.pane_kind.file",
+        PaneKind::History => "workspace.pane_kind.git",
+        PaneKind::Canvas => "workspace.pane_kind.canvas",
+        PaneKind::Tower => "workspace.pane_kind.tower",
+        PaneKind::SubagentChat => return "Subagent".to_string(), // zanagsu
+    };
+    language::text(cx, key)
+}
+
 /// What a tab not built yet shows: the name it had, its file, or its kind
 /// and folder.
-pub(super) fn saved_title(pane: &SavedPane) -> SharedString {
+pub(super) fn saved_title(pane: &SavedPane, cx: &App) -> SharedString {
     let name = |path: &Path| {
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -145,16 +186,7 @@ pub(super) fn saved_title(pane: &SavedPane) -> SharedString {
     if let Some(path) = &pane.path {
         return name(path).into();
     }
-    let kind = match pane.kind {
-        PaneKind::Agent => "Agent",
-        PaneKind::Terminal => "Terminal",
-        PaneKind::File => "File",
-        PaneKind::History => "Git",
-        PaneKind::Canvas => "Canvas",
-        PaneKind::Tower => "Tower",
-        PaneKind::SubagentChat => "Subagent",
-    };
-    format!("{kind} · {}", name(&pane.cwd)).into()
+    format!("{} · {}", pane_kind_name(pane.kind, cx), name(&pane.cwd)).into()
 }
 
 impl Workspace {
@@ -184,7 +216,7 @@ impl Workspace {
 
     /// The tabs of workspace `index`: built ones with their panes' titles and
     /// state, unbuilt ones from what was saved (idle, no live pane).
-    pub(super) fn sidebar_tabs(&self, index: usize) -> Vec<TabEntry> {
+    pub(super) fn sidebar_tabs(&self, index: usize, cx: &App) -> Vec<TabEntry> {
         let Some(space) = self.spaces.get(index) else {
             return Vec::new();
         };
@@ -203,13 +235,16 @@ impl Workspace {
                             index: i,
                             id: tab.id,
                             pane: None,
-                            title: focused.map(saved_title).unwrap_or_default(),
+                            title: focused
+                                .map(|pane| saved_title(pane, cx))
+                                .unwrap_or_default(),
                             kind: focused.map_or(PaneKind::Agent, |p| p.kind),
                             shown,
                             pinned: tab.pinned,
                             running: false,
                             needs_you: false,
                             panes: saved.layout.len(),
+                            todo: None,
                         }
                     }
                     TabState::Built { tree, focused } => {
@@ -231,6 +266,7 @@ impl Workspace {
                                 .iter()
                                 .any(|pane| self.panes.get(pane).is_some_and(|p| p.needs_you)),
                             panes: leaves.len(),
+                            todo: self.tab_todo(tab),
                         }
                     }
                 }
@@ -327,6 +363,10 @@ impl Workspace {
                 .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
                     this.move_tab(drag.tab, index, cx);
                 }))
+                .drag_over::<PaneDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
+                .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
+                    this.drop_pane_on_tab_list(drag.pane, index, window, cx);
+                }))
                 .into_any_element()
         } else {
             row.into_any_element()
@@ -386,7 +426,12 @@ impl Workspace {
             .ghost()
             .xsmall()
             .icon(Icon::new(icon))
-            .tooltip_with_action("New workspace", &OpenWorkspaces, None)
+            .tooltip(ui::with_action_keys(
+                &language::text(cx, "workspace.menu.new_workspace"),
+                &OpenWorkspaces,
+                None,
+                cx,
+            ))
             .on_click(cx.listener(|this, _, window, cx| this.open_workspace_switcher(window, cx)))
     }
 
@@ -408,17 +453,25 @@ impl Workspace {
             .child(Self::new_tab_tile(
                 agent,
                 IconName::Bot,
-                "Agent",
-                ui::platform_shortcut("⌘T", "Ctrl+T"),
-                "New agent tab",
+                language::text(cx, "workspace.pane_kind.agent").into(),
+                ui::with_action_keys(
+                    &language::text(cx, "workspace.menu.new_agent_tab"),
+                    &NewTab,
+                    None,
+                    cx,
+                ),
                 cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)),
             ))
             .child(Self::new_tab_tile(
                 terminal,
                 IconName::SquareTerminal,
-                "Terminal",
-                ui::platform_shortcut("⌘⇧T", "Ctrl+Shift+T"),
-                "New terminal tab",
+                language::text(cx, "workspace.pane_kind.terminal").into(),
+                ui::with_action_keys(
+                    &language::text(cx, "workspace.menu.new_terminal_tab"),
+                    &NewTerminalTab,
+                    None,
+                    cx,
+                ),
                 cx.listener(|this, _, window, cx| {
                     this.on_new_terminal_tab(&NewTerminalTab, window, cx)
                 }),

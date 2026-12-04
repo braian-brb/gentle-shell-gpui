@@ -11,7 +11,7 @@ use super::diagram::{
     Diagram, Direction, Edge, EdgeStyle, Errors, MAX_LABEL, MAX_TEXT, Node, NodeKind, array, id_of,
     text, truncate, wire_enum,
 };
-use super::edits::{Editable, fresh_id, plural};
+use super::edits::{Editable, Words, counted, fresh_id, plural};
 use super::layout::{self, Cubic, EdgePath, Point, Rect};
 use super::refs::CodeRef;
 use super::style::{self, Tint};
@@ -1099,7 +1099,7 @@ impl Editable for Erd {
             Change::AddTable { table } => format!(
                 "added table “{}” ({})",
                 table.name,
-                plural(table.columns.len(), "column")
+                plural(table.columns.len(), "column", "columns")
             ),
             Change::RemoveTable { table } => {
                 let gone = before
@@ -1113,7 +1113,7 @@ impl Editable for Erd {
                     format!(
                         "removed table {} (and its {})",
                         before.name(table),
-                        plural(gone, "relation")
+                        plural(gone, "relation", "relations")
                     )
                 }
             }
@@ -1480,14 +1480,30 @@ fn relation_ends(erd: &Erd, tables: &[Rect], r: &Relation) -> Option<(Point, Poi
     ))
 }
 
-/// The header's counts.
-pub fn counts(erd: &Erd) -> String {
+/// The header's counts, in the interface language.
+pub fn counts(erd: &Erd, text: &dyn Fn(&'static str) -> String) -> String {
     format!(
         "{} · {}",
-        plural(erd.tables.len(), "table"),
-        plural(erd.relations.len(), "relation")
+        counted(erd.tables.len(), TABLES, text),
+        counted(erd.relations.len(), RELATIONS, text)
     )
 }
+
+const TABLES: Words = Words {
+    one: "genui.erd.counts.tables.one",
+    other: "genui.erd.counts.tables.other",
+};
+
+const RELATIONS: Words = Words {
+    one: "genui.erd.counts.relations.one",
+    other: "genui.erd.counts.relations.other",
+};
+
+/// A table's columns, as its details row counts them.
+pub const COLUMNS: Words = Words {
+    one: "genui.erd.counts.columns.one",
+    other: "genui.erd.counts.columns.other",
+};
 
 #[cfg(test)]
 mod tests {

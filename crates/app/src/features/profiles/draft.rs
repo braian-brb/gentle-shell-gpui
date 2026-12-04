@@ -5,6 +5,7 @@ use gentle_core::profiles::{ORCHESTRATOR, RouteEntry, normalize_model_id};
 use gpui_kit::*;
 
 use super::{ProfilesView, Tone};
+use crate::shared::language;
 
 impl ProfilesView {
     pub(super) fn set_model(&mut self, key: &str, model: Option<String>, cx: &mut Context<Self>) {
@@ -27,12 +28,15 @@ impl ProfilesView {
                 },
             );
         }
-        let label = model.unwrap_or_else(|| self.inherit_label(key).to_string());
+        let label = model.unwrap_or_else(|| self.inherit_label(key, cx));
         let selected = self.selected.clone().unwrap_or_default();
         self.say(
             format!(
-                "{}: model {label}. Save keeps it in {selected}.",
-                Self::row_label(key)
+                "{}{}{}{}{selected}.",
+                Self::row_label(key, cx),
+                language::text(cx, "profiles.say.model_mid"),
+                label,
+                language::text(cx, "profiles.say.kept_suffix"),
             ),
             Tone::Info,
         );
@@ -67,11 +71,14 @@ impl ProfilesView {
             );
         }
         let selected = self.selected.clone().unwrap_or_default();
-        let level = thinking.unwrap_or_else(|| "inherit".into());
+        let level = thinking.unwrap_or_else(|| language::text(cx, "profiles.say.inherit_level"));
         self.say(
             format!(
-                "{}: effort {level}. Save keeps it in {selected}.",
-                Self::row_label(key)
+                "{}{}{}{}{selected}.",
+                Self::row_label(key, cx),
+                language::text(cx, "profiles.say.effort_mid"),
+                level,
+                language::text(cx, "profiles.say.kept_suffix"),
             ),
             Tone::Info,
         );
@@ -84,7 +91,7 @@ impl ProfilesView {
         };
         if !self.fast_capable(entry.model.as_deref()) {
             self.say(
-                "Standard/Fast is available only for compatible OpenAI models.",
+                language::text(cx, "profiles.say.fast_needs_openai"),
                 Tone::Bad,
             );
             cx.notify();
@@ -94,12 +101,21 @@ impl ProfilesView {
         entry.tier = Some(if fast { "fast" } else { "standard" }.into());
         self.draft.set(key, entry);
         let selected = self.selected.clone().unwrap_or_default();
+        let tier = if fast {
+            language::text(cx, "profiles.cell.fast")
+        } else {
+            language::text(cx, "profiles.cell.standard")
+        };
+        let note = if fast {
+            language::text(cx, "profiles.say.fast_note")
+        } else {
+            String::new()
+        };
         self.say(
             format!(
-                "{}: {}. Save keeps it in {selected}.{}",
-                Self::row_label(key),
-                if fast { "Fast" } else { "Standard" },
-                if fast { " Fast depends on plan/model; subscription usage 2.5x or purchased credits 2x. API pricing differs." } else { "" }
+                "{}: {tier}{}{selected}.{note}",
+                Self::row_label(key, cx),
+                language::text(cx, "profiles.say.kept_suffix"),
             ),
             Tone::Info,
         );
@@ -120,12 +136,18 @@ impl ProfilesView {
             count += 1;
         }
         if count == 0 {
-            self.say("No compatible OpenAI routes in this profile.", Tone::Info);
+            self.say(language::text(cx, "profiles.say.no_compatible"), Tone::Info);
         } else {
             self.say(
                 format!(
-                    "All Fast: {count} compatible route{}. Save to keep. Subscription 2.5x; purchased credits 2x. API pricing differs.",
-                    if count == 1 { "" } else { "s" }
+                    "{} {count} {}{}",
+                    language::text(cx, "profiles.say.all_fast_prefix"),
+                    if count == 1 {
+                        language::text(cx, "profiles.say.route")
+                    } else {
+                        language::text(cx, "profiles.say.routes")
+                    },
+                    language::text(cx, "profiles.say.all_fast_suffix")
                 ),
                 Tone::Info,
             );
@@ -155,14 +177,11 @@ impl ProfilesView {
         self.custom_input
             .update(cx, |s, cx| s.set_value("", window, cx));
         if answer.is_empty() {
-            self.say("No custom model set.", Tone::Info);
+            self.say(language::text(cx, "profiles.say.no_custom"), Tone::Info);
         } else if let Some(model) = normalize_model_id(&answer) {
             self.set_model(&key, Some(model), cx);
         } else {
-            self.say(
-                "Custom model id must be one provider/model line using letters, numbers, '.', '-', '_', '~', ':', '@', '/', '+', '%' only.",
-                Tone::Bad,
-            );
+            self.say(language::text(cx, "profiles.say.custom_invalid"), Tone::Bad);
         }
         cx.notify();
     }

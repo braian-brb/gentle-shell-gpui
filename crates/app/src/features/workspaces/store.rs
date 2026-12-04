@@ -10,11 +10,18 @@ fn file_path() -> Option<PathBuf> {
     crate::shared::data_dir::app().map(|dir| dir.join("workspaces.json"))
 }
 
-/// The saved list; empty when there is none or it can't be read.
+/// The saved list; empty when there is none or it can't be read. Folders a
+/// build before #199 saved inside gentle-ai's managed install come back at
+/// the profile, where a launch inside the install opens now
+/// ([`super::heal_installed_roots`], `cli::default_cwd`).
 pub fn load() -> SavedState {
-    file_path()
+    let mut state = file_path()
         .and_then(|path| load_from(&path))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let (Some(install), Some(home)) = (pi_rpc::managed_install_root(), dirs::home_dir()) {
+        super::heal_installed_roots(&mut state, &install, &home, cfg!(windows));
+    }
+    state
 }
 
 /// The saved list. Panes this build can't restore (a kind from a newer

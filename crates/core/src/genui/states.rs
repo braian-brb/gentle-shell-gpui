@@ -9,7 +9,7 @@ use super::diagram::{
     self, Diagram, Direction, Edge, EdgeStyle, Errors, MAX_LABEL, MAX_TEXT, Node, NodeKind, array,
     id_of, text, truncate, wire_enum,
 };
-use super::edits::{Editable, fresh_id, plural};
+use super::edits::{Editable, Words, counted, fresh_id, plural};
 use super::layout::{self, Layout, Point};
 use super::style::{self, Tint};
 
@@ -789,7 +789,7 @@ impl Editable for Machine {
                     format!(
                         "removed {} (and its {})",
                         before.name(state),
-                        plural(gone, "transition")
+                        plural(gone, "transition", "transitions")
                     )
                 }
             }
@@ -981,14 +981,24 @@ pub fn layout(m: &Machine) -> Layout {
     l
 }
 
-/// The header's counts.
-pub fn counts(m: &Machine) -> String {
+/// The header's counts, in the interface language.
+pub fn counts(m: &Machine, text: &dyn Fn(&'static str) -> String) -> String {
     format!(
         "{} · {}",
-        plural(m.states.len(), "state"),
-        plural(m.transitions.len(), "transition")
+        counted(m.states.len(), STATES, text),
+        counted(m.transitions.len(), TRANSITIONS, text)
     )
 }
+
+const STATES: Words = Words {
+    one: "genui.states.counts.states.one",
+    other: "genui.states.counts.states.other",
+};
+
+const TRANSITIONS: Words = Words {
+    one: "genui.states.counts.transitions.one",
+    other: "genui.states.counts.transitions.other",
+};
 
 #[cfg(test)]
 mod tests {

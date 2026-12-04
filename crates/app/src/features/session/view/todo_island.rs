@@ -10,7 +10,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 impl SessionView {
     /// The todo island: a Dynamic-Island-style pill at the top of the
@@ -86,12 +88,12 @@ impl SessionView {
             .when(t > 0.02, |d| d.border_b_1().border_color(ui::border()))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_todo(cx)))
             .tooltip({
-                let tip = if self.todo.open {
-                    "Hide tasks"
+                let key = if self.todo.open {
+                    "session.todo.hide"
                 } else {
-                    "Show tasks"
+                    "session.todo.show"
                 };
-                move |window, cx| Tooltip::new(tip).build(window, cx)
+                move |window, cx| Tooltip::new(language::text(cx, key)).build(window, cx)
             })
             .child(badge)
             .child(
@@ -100,7 +102,7 @@ impl SessionView {
                     .text_size(rems(11.5 / 16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ui::fg())
-                    .child("Todos"),
+                    .child(language::text(cx, "session.todo.title")),
             )
             .child(
                 div()
@@ -127,7 +129,10 @@ impl SessionView {
                     .text_color(ui::faint())
                     .hover(|d| d.text_color(ui::fg()).bg(ui::surface_hover()))
                     .child(Icon::new(IconName::ListChecks).xsmall())
-                    .tooltip(|window, cx| Tooltip::new("Show as checklist").build(window, cx))
+                    .tooltip(|window, cx| {
+                        Tooltip::new(language::text(cx, "session.todo.show_as_checklist"))
+                            .build(window, cx)
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
@@ -155,10 +160,10 @@ impl SessionView {
                 v_flex()
                     .id("todo-island-list")
                     .size_full()
-                    .overflow_y_scroll()
+                    .scroll_y()
                     .p(rems(TODO_LIST_PAD / 16.))
                     .gap(rems(TODO_ROW_GAP / 16.))
-                    .children(todo_rows(&self.todo.tasks)),
+                    .children(todo_rows(&self.todo, 0..self.todo.tasks.len())),
             )
             .when(fade > 0.01, |d| {
                 d.child(
@@ -225,7 +230,7 @@ impl SessionView {
     }
 
     /// Where the island's unfold is right now (0 folded, 1 open), eased.
-    fn todo_morph(&self) -> f32 {
+    pub(super) fn todo_morph(&self) -> f32 {
         let seconds = self.todo.motion_at.elapsed().as_secs_f32();
         let t = (seconds / TODO_MOTION.as_secs_f32()).clamp(0., 1.);
         // Opening springs a touch past the target, like the iOS island; closing
@@ -241,7 +246,17 @@ impl SessionView {
     /// Unfold or fold the card, starting from wherever the morph is now so
     /// a click mid-animation reverses smoothly. `render` repaints for the
     /// duration of the motion.
-    fn toggle_todo(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_todo(&mut self, cx: &mut Context<Self>) {
+        // The click that folded the list from outside landed on its toggle.
+        if !self.todo.open
+            && self
+                .todo
+                .folded_outside_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(300))
+        {
+            self.todo.folded_outside_at = None;
+            return;
+        }
         let from = self.todo_morph();
         self.todo.open = !self.todo.open;
         self.todo.motion_from = from;
@@ -266,11 +281,11 @@ impl SessionView {
 }
 
 /// Height of the collapsed island, and of its header once unfolded.
-const TODO_PILL: f32 = 36.;
+pub(super) const TODO_PILL: f32 = 36.;
 /// The island's 1 px border on both sides, inside its height.
 const TODO_FRAME: f32 = 2.;
 /// Air between the island and the top of the conversation.
-const TODO_TOP: f32 = 10.;
+pub(super) const TODO_TOP: f32 = 10.;
 /// Conversations wider than this dock the island to the top-right; narrower
 /// ones keep it centered over the transcript.
 const TODO_WIDE: f32 = 800.;
@@ -280,13 +295,18 @@ const TODO_EDGE: f32 = 24.;
 const TODO_PILL_W: f32 = 200.;
 const TODO_CARD_W: f32 = 420.;
 /// The list never gets taller than this; past it, it scrolls.
-const TODO_MAX_BODY: f32 = 288.;
-const TODO_LIST_PAD: f32 = 10.;
-const TODO_ROW: f32 = 24.;
-const TODO_ROW_NOTE: f32 = 38.;
-const TODO_ROW_GAP: f32 = 2.;
+pub(super) const TODO_MAX_BODY: f32 = 288.;
+pub(super) const TODO_LIST_PAD: f32 = 10.;
+pub(super) const TODO_ROW: f32 = 24.;
+pub(super) const TODO_ROW_NOTE: f32 = 38.;
+pub(super) const TODO_ROW_GAP: f32 = 2.;
 /// Unfold/fold duration; the morph is eased out and interruptible.
 const TODO_MOTION: Duration = Duration::from_millis(360);
+
+/// Ease out (cubic): fast, then settling.
+pub(super) fn ease_out(t: f32) -> f32 {
+    1. - (1. - t.clamp(0., 1.)).powi(3)
+}
 
 /// The island's left edge: centered while the conversation is narrow, docked
 /// to the top-right once there is room beside the messages.
@@ -299,7 +319,7 @@ fn todo_left(pane: f32, width: f32) -> f32 {
 }
 
 /// Exact height of the list's content, so the island can size its unfold.
-fn todo_content_height(todo: &[gentle_core::tools::TodoTask]) -> f32 {
+pub(super) fn todo_content_height(todo: &[gentle_core::tools::TodoTask]) -> f32 {
     if todo.is_empty() {
         return 0.;
     }
@@ -318,7 +338,7 @@ fn todo_content_height(todo: &[gentle_core::tools::TodoTask]) -> f32 {
 
 /// A small equalizer for the island: one bar per task (up to six), filled as
 /// tasks complete. It gives the pill a live, Dynamic-Island-like feel.
-fn todo_bars(done: usize, total: usize, color: Hsla) -> Div {
+pub(super) fn todo_bars(done: usize, total: usize, color: Hsla) -> Div {
     const HEIGHTS: [f32; 6] = [8., 12., 9., 14., 11., 6.];
     let count = total.clamp(1, HEIGHTS.len());
     let filled = if total == 0 {
@@ -338,14 +358,25 @@ fn todo_bars(done: usize, total: usize, color: Hsla) -> Div {
         }))
 }
 
-/// One row per todo task (status badge, one-line title, optional note) for
-/// the task island. Rows have a fixed height so the unfold can size itself.
-fn todo_rows(todo: &[gentle_core::tools::TodoTask]) -> Vec<AnyElement> {
-    todo.iter()
-        .enumerate()
-        .map(|(index, task)| {
+/// One row per todo task in `range` (status badge, one-line title, optional
+/// note), for every view of the list. Rows have a fixed height so a view
+/// can size its unfold. A task that just finished draws its check in and
+/// strikes its title from left to right.
+pub(super) fn todo_rows(
+    state: &crate::features::session::state::TodoIsland,
+    range: std::ops::Range<usize>,
+) -> Vec<AnyElement> {
+    state.tasks[range.clone()]
+        .iter()
+        .zip(range)
+        .map(|(task, index)| {
             let done = task.status == "done";
             let active = task.status == "in_progress";
+            let drawn = if done {
+                state.fresh_progress(&task.title)
+            } else {
+                1.
+            };
             let note = task.note.as_deref().filter(|note| !note.trim().is_empty());
             let (title_color, note_color) = match task.status.as_str() {
                 "done" => (ui::muted(), ui::faint()),
@@ -369,7 +400,7 @@ fn todo_rows(todo: &[gentle_core::tools::TodoTask]) -> Vec<AnyElement> {
                 .px_2()
                 .rounded_lg()
                 .when(active, |d| d.bg(ui::accent().opacity(0.07)))
-                .child(todo_badge(&task.status))
+                .child(todo_badge(&task.status).opacity(ease_out(drawn)))
                 .child(
                     v_flex()
                         .flex_1()
@@ -377,14 +408,28 @@ fn todo_rows(todo: &[gentle_core::tools::TodoTask]) -> Vec<AnyElement> {
                         .gap(px(1.))
                         .child(
                             div()
+                                .relative()
+                                .max_w_full()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .text_size(rems(12. / 16.))
                                 .text_color(title_color)
-                                .when(done, |d| d.line_through())
-                                .child(task.title.clone()),
+                                .when(done && drawn >= 1., |d| d.line_through())
+                                .child(task.title.clone())
+                                // Struck from left to right as it finishes.
+                                .when(done && drawn < 1., |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top(relative(0.52))
+                                            .h(px(1.))
+                                            .w(relative(ease_out(drawn)))
+                                            .bg(title_color),
+                                    )
+                                }),
                         )
                         .when_some(note, |this, note| {
                             this.child(
@@ -405,7 +450,7 @@ fn todo_rows(todo: &[gentle_core::tools::TodoTask]) -> Vec<AnyElement> {
 }
 
 /// The task's status as a soft little disc: check, live dot, `!`, dash, ring.
-fn todo_badge(status: &str) -> Div {
+pub(super) fn todo_badge(status: &str) -> Div {
     let base = div()
         .size(rems(1.))
         .flex_shrink_0()

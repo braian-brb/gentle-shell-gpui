@@ -9,7 +9,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
-use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
+use crate::shared::{language, ui};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum SettingsPage {
@@ -58,35 +59,37 @@ impl SettingsPage {
         }
     }
 
+    /// The catalog key of the category's title.
     pub fn label(self) -> &'static str {
         match self {
-            Self::General => "General",
-            Self::Appearance => "Appearance",
-            Self::Keyboard => "Keyboard",
-            Self::Agents => "Agents",
-            Self::Models => "Models",
-            Self::Devices => "Devices",
-            Self::Integrations => "Integrations",
-            Self::Notifications => "Notifications",
-            Self::Updates => "Updates",
-            Self::Extensions => "Extensions",
-            Self::About => "About",
+            Self::General => "settings.nav.general",
+            Self::Appearance => "settings.nav.appearance",
+            Self::Keyboard => "settings.nav.keyboard",
+            Self::Agents => "settings.nav.agents",
+            Self::Models => "settings.nav.models",
+            Self::Devices => "settings.nav.devices",
+            Self::Integrations => "settings.nav.integrations",
+            Self::Notifications => "settings.nav.notifications",
+            Self::Updates => "settings.nav.updates",
+            Self::Extensions => "settings.nav.extensions",
+            Self::About => "settings.nav.about",
         }
     }
 
+    /// The catalog key of the category's one-line description.
     pub fn description(self) -> &'static str {
         match self {
-            Self::General => "Environment and setup",
-            Self::Appearance => "Theme and window appearance",
-            Self::Keyboard => "Shortcuts, leader key and Vim keys",
-            Self::Agents => "Agent behavior and background work",
-            Self::Models => "Model and profile defaults",
-            Self::Devices => "Development devices and the browser",
-            Self::Integrations => "Companions and external tools",
-            Self::Notifications => "Alerts and notification preferences",
-            Self::Updates => "Application and tool updates",
-            Self::Extensions => "Packages and extension management",
-            Self::About => "Version, license and credits",
+            Self::General => "settings.nav.general.description",
+            Self::Appearance => "settings.nav.appearance.description",
+            Self::Keyboard => "settings.nav.keyboard.description",
+            Self::Agents => "settings.nav.agents.description",
+            Self::Models => "settings.nav.models.description",
+            Self::Devices => "settings.nav.devices.description",
+            Self::Integrations => "settings.nav.integrations.description",
+            Self::Notifications => "settings.nav.notifications.description",
+            Self::Updates => "settings.nav.updates.description",
+            Self::Extensions => "settings.nav.extensions.description",
+            Self::About => "settings.nav.about.description",
         }
     }
 
@@ -114,7 +117,7 @@ impl SettingsPage {
                 "home setup requirements agent directory configuration launcher path environment initial diagnostics performance cpu memory slow record recording report bug feedback backend wsl linux distro remote vm orbstack lima docker container where agents run status doctor dev binary assets routing workspace workspaces close closing last tab keep ask"
             }
             Self::Appearance => {
-                "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles panel borders border outline edge lines composer input style card bar prompt pill soft"
+                "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion decorations wallpaper background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles panel borders border outline edge lines composer input style card bar prompt pill soft task tasks todo todos list checklist plan island chip line panel card corner drawer progress ring tab notices toasts"
             }
             Self::Keyboard => {
                 "keyboard shortcuts shortcut keys keymap keybindings key bindings hotkeys commands leader ctrl space reload vim keys navigation lists changes change rebind unbind reset actions"
@@ -146,11 +149,14 @@ impl SettingsPage {
         }
     }
 
-    pub fn matches_query(self, query: &str) -> bool {
+    /// `text` is the interface language's text for a key, so a category is
+    /// found by its title and description in the language it is drawn in, and
+    /// by the names people use for it.
+    pub fn matches_query(self, query: &str, text: &dyn Fn(&'static str) -> String) -> bool {
         let searchable = format!(
             "{} {} {}",
-            self.label(),
-            self.description(),
+            text(self.label()),
+            text(self.description()),
             self.keywords()
         )
         .to_lowercase();
@@ -177,7 +183,7 @@ fn search_field(filter: &Entity<InputState>, query: &str, cx: &mut Context<Setti
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Clear settings search")
+                    .tooltip(language::text(cx, "settings.nav.search_clear"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.settings_search.update(cx, |state, cx| {
                             state.set_value("", window, cx);
@@ -189,9 +195,10 @@ fn search_field(filter: &Entity<InputState>, query: &str, cx: &mut Context<Setti
 }
 
 fn navigation_items(selected: SettingsPage, query: &str, cx: &mut Context<SettingsView>) -> Div {
+    let text = |key: &'static str| language::text(cx, key);
     let matches: Vec<_> = SettingsPage::ALL
         .into_iter()
-        .filter(|page| page.matches_query(query))
+        .filter(|page| page.matches_query(query, &text))
         .collect();
 
     v_flex()
@@ -202,7 +209,7 @@ fn navigation_items(selected: SettingsPage, query: &str, cx: &mut Context<Settin
                     .p_3()
                     .text_xs()
                     .text_color(ui::muted())
-                    .child("No matching settings. Try another term."),
+                    .child(language::text(cx, "settings.nav.no_match")),
             )
         })
         .children(matches.into_iter().map(|page| {
@@ -244,7 +251,7 @@ fn navigation_items(selected: SettingsPage, query: &str, cx: &mut Context<Settin
                                 .text_sm()
                                 .text_color(if active { ui::fg() } else { ui::muted() })
                                 .when(active, |title| title.font_weight(FontWeight::SEMIBOLD))
-                                .child(page.label()),
+                                .child(language::text(cx, page.label())),
                         ),
                 )
         }))
@@ -271,7 +278,10 @@ pub(super) fn sidebar(
                 .pt_4()
                 .pb_3()
                 .gap_2()
-                .child(ui::section_label("Categories"))
+                .child(ui::section_label(language::text(
+                    cx,
+                    "settings.nav.categories",
+                )))
                 .child(search_field(filter, &query, cx)),
         )
         .child(
@@ -279,7 +289,7 @@ pub(super) fn sidebar(
                 .id("settings-navigation-scroll")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scroll_y()
                 .px_2()
                 .pb_2()
                 .child(navigation_items(selected, &query, cx)),
@@ -306,8 +316,12 @@ pub(super) fn compact(
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::ChevronDown))
-                .label(format!("Category: {}", selected.label()))
-                .tooltip("Choose a configuration category")
+                .label(format!(
+                    "{}: {}",
+                    language::text(cx, "settings.nav.category"),
+                    language::text(cx, selected.label())
+                ))
+                .tooltip(language::text(cx, "settings.nav.choose_category"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.compact_categories_open = !this.compact_categories_open;
                     cx.notify();
@@ -318,7 +332,7 @@ pub(super) fn compact(
                 div()
                     .id("settings-compact-scroll")
                     .max_h(rems(260. / 16.))
-                    .overflow_y_scroll()
+                    .scroll_y()
                     .child(navigation_items(selected, &query, cx)),
             )
         })
@@ -328,24 +342,37 @@ pub(super) fn compact(
 mod tests {
     use super::SettingsPage;
 
+    /// The text every category is drawn with in English: what the search sees
+    /// when the interface language is the default one.
+    fn english() -> impl Fn(&'static str) -> String {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        move |key| catalog.text("en", key).to_string()
+    }
+
     #[test]
-    fn categories_have_unique_ids_and_user_facing_labels() {
+    fn categories_have_unique_ids_and_a_title_and_description_in_every_language() {
         let mut ids = std::collections::HashSet::new();
+        let catalog = gentle_core::locale::Catalog::builtin();
 
         for page in SettingsPage::ALL {
             assert!(ids.insert(page.id()), "duplicate settings page id");
-            assert!(!page.label().is_empty(), "settings page without label");
-            assert!(
-                !page.description().is_empty(),
-                "settings page without description"
-            );
+            for key in [page.label(), page.description()] {
+                assert!(!key.is_empty(), "settings page without text key");
+                for language in ["en", "es"] {
+                    assert_ne!(
+                        catalog.text(language, key),
+                        key,
+                        "`{key}` has no `{language}` text"
+                    );
+                }
+            }
         }
         assert_eq!(ids.len(), 11);
         assert_eq!(SettingsPage::ALL[2], SettingsPage::Keyboard);
         assert_eq!(SettingsPage::ALL[8], SettingsPage::Extensions);
         assert_eq!(SettingsPage::ALL[9], SettingsPage::Updates);
         assert_eq!(SettingsPage::ALL[10], SettingsPage::About);
-        assert!(SettingsPage::Keyboard.matches_query("hotkeys"));
+        assert!(SettingsPage::Keyboard.matches_query("hotkeys", &english()));
     }
 
     #[test]
@@ -353,7 +380,7 @@ mod tests {
         for query in ["about", "credits", "contributors", "license", "third-party"] {
             let first = SettingsPage::ALL
                 .into_iter()
-                .find(|page| page.matches_query(query));
+                .find(|page| page.matches_query(query, &english()));
             assert_eq!(first, Some(SettingsPage::About), "{query:?}");
         }
     }
@@ -361,39 +388,40 @@ mod tests {
     #[test]
     fn every_category_can_be_found_by_its_display_name() {
         for page in SettingsPage::ALL {
+            let label = english()(page.label());
             assert!(
-                page.matches_query(page.label()),
-                "{} must remain discoverable",
-                page.label()
+                page.matches_query(&label, &english()),
+                "{label} must remain discoverable"
             );
             assert!(
-                page.matches_query(&page.label().to_ascii_uppercase()),
-                "{} must match case-insensitively",
-                page.label()
+                page.matches_query(&label.to_ascii_uppercase(), &english()),
+                "{label} must match case-insensitively"
             );
         }
     }
 
     #[test]
     fn search_requires_all_terms_and_ignores_whitespace_and_case() {
-        assert!(SettingsPage::Appearance.matches_query("  ThEmE   WINDOW  "));
-        assert!(SettingsPage::Notifications.matches_query("HYDRATION water"));
-        assert!(SettingsPage::Models.matches_query("thinking provider"));
-        assert!(!SettingsPage::Appearance.matches_query("theme no-such-option"));
-        assert!(!SettingsPage::Extensions.matches_query("theme"));
-        assert!(!SettingsPage::Appearance.matches_query("vim keys"));
-        assert!(!SettingsPage::Appearance.matches_query("keymap"));
-        assert!(!SettingsPage::General.matches_query("this-setting-does-not-exist"));
+        let text = english();
+        assert!(SettingsPage::Appearance.matches_query("  ThEmE   WINDOW  ", &text));
+        assert!(SettingsPage::Notifications.matches_query("HYDRATION water", &text));
+        assert!(SettingsPage::Models.matches_query("thinking provider", &text));
+        assert!(!SettingsPage::Appearance.matches_query("theme no-such-option", &text));
+        assert!(!SettingsPage::Extensions.matches_query("theme", &text));
+        assert!(!SettingsPage::Appearance.matches_query("vim keys", &text));
+        assert!(!SettingsPage::Appearance.matches_query("keymap", &text));
+        assert!(!SettingsPage::General.matches_query("this-setting-does-not-exist", &text));
 
         // Empty search returns all categories, so clearing it restores the rail.
         for page in SettingsPage::ALL {
-            assert!(page.matches_query(""));
-            assert!(page.matches_query("  \t "));
+            assert!(page.matches_query("", &text));
+            assert!(page.matches_query("  \t ", &text));
         }
     }
 
     #[test]
     fn moved_settings_are_discoverable_in_their_new_categories() {
+        let text = english();
         let locations = [
             ("water reminder", SettingsPage::Notifications),
             ("hydration", SettingsPage::Notifications),
@@ -405,6 +433,7 @@ mod tests {
             ("terminal theme", SettingsPage::Appearance),
             ("banner", SettingsPage::Appearance),
             ("scene motion", SettingsPage::Appearance),
+            ("theme decorations", SettingsPage::Appearance),
             ("ffmpeg", SettingsPage::Devices),
             ("agent ui", SettingsPage::Agents),
             ("packages npm", SettingsPage::Extensions),
@@ -415,38 +444,39 @@ mod tests {
         ];
         for (query, owner) in locations {
             assert!(
-                owner.matches_query(query),
+                owner.matches_query(query, &text),
                 "{query:?} must locate {}",
-                owner.label()
+                text(owner.label())
             );
         }
-        assert!(!SettingsPage::Agents.matches_query("hydration"));
-        assert!(!SettingsPage::Integrations.matches_query("claude bridge"));
-        assert!(!SettingsPage::Extensions.matches_query("theme"));
+        assert!(!SettingsPage::Agents.matches_query("hydration", &text));
+        assert!(!SettingsPage::Integrations.matches_query("claude bridge", &text));
+        assert!(!SettingsPage::Extensions.matches_query("theme", &text));
     }
 
     #[test]
     fn search_finds_options_by_category_and_setting_name() {
+        let text = english();
         for term in ["tabs", "vertical", "horizontal", "placement"] {
-            assert!(SettingsPage::Appearance.matches_query(term));
+            assert!(SettingsPage::Appearance.matches_query(term, &text));
         }
         for term in ["panels", "sidebar", "files", "icon rail", "compact"] {
-            assert!(SettingsPage::Appearance.matches_query(term));
+            assert!(SettingsPage::Appearance.matches_query(term, &text));
         }
-        assert!(SettingsPage::Appearance.matches_query("window transparency"));
+        assert!(SettingsPage::Appearance.matches_query("window transparency", &text));
         for term in ["blur", "opacity", "contrast"] {
-            assert!(SettingsPage::Appearance.matches_query(term));
+            assert!(SettingsPage::Appearance.matches_query(term, &text));
         }
-        assert!(SettingsPage::Appearance.matches_query("THEME"));
-        assert!(SettingsPage::Models.matches_query("claude bridge"));
-        assert!(SettingsPage::Extensions.matches_query("install npm"));
-        assert!(SettingsPage::Updates.matches_query("engram version"));
-        assert!(SettingsPage::General.matches_query("setup"));
-        assert!(!SettingsPage::Devices.matches_query("theme"));
+        assert!(SettingsPage::Appearance.matches_query("THEME", &text));
+        assert!(SettingsPage::Models.matches_query("claude bridge", &text));
+        assert!(SettingsPage::Extensions.matches_query("install npm", &text));
+        assert!(SettingsPage::Updates.matches_query("engram version", &text));
+        assert!(SettingsPage::General.matches_query("setup", &text));
+        assert!(!SettingsPage::Devices.matches_query("theme", &text));
         assert!(
             SettingsPage::ALL
                 .iter()
-                .all(|page| page.matches_query("  "))
+                .all(|page| page.matches_query("  ", &text))
         );
     }
 
@@ -455,7 +485,7 @@ mod tests {
         for query in ["browser", "open pages", "firefox", "inside app", "safari"] {
             let first = SettingsPage::ALL
                 .into_iter()
-                .find(|page| page.matches_query(query));
+                .find(|page| page.matches_query(query, &english()));
             assert_eq!(first, Some(SettingsPage::Devices), "{query:?}");
         }
     }

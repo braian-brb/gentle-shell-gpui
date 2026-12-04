@@ -78,10 +78,13 @@ pub(in crate::features::settings) fn prewarm_shell(cwd: &Path) {
 }
 
 /// Update Engram using its existing installer, capturing command output.
-pub(in crate::features::settings) fn upgrade_engram() -> (Result<String, String>, Vec<String>) {
+pub(in crate::features::settings) fn upgrade_engram(
+    words: &crate::features::setup::Words,
+) -> (Result<String, String>, Vec<String>) {
     let lines = std::sync::Mutex::new(Vec::new());
-    let result = crate::features::setup::upgrade_engram(&|line| {
+    let log = |line: String| {
         lines.lock().unwrap().push(line);
-    });
+    };
+    let result = crate::features::setup::upgrade_engram(&log, words);
     (result, lines.into_inner().unwrap())
 }

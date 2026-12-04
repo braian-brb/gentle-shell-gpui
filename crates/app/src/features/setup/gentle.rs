@@ -9,8 +9,8 @@ use super::probe::{
     Version, capture, go_version, output_of, parse_version, run_logged, show_version,
 };
 use super::{
-    Fix, Log, MIN_GENTLE_SHELL, MIN_GO, MIN_PI, Status, prefix_bin, refresh_paths, toolchain_dir,
-    user_home,
+    Fix, Log, MIN_GENTLE_SHELL, MIN_GO, MIN_PI, Status, Words, prefix_bin, refresh_paths,
+    toolchain_dir, user_home,
 };
 
 /// The first launcher with `gentle-shell upgrade`: an older install is
@@ -63,14 +63,11 @@ pub fn launcher() -> Result<Launcher, String> {
     Ok(Launcher { spec, version })
 }
 
-pub fn check_gentle_shell(launcher: &Result<Launcher, String>) -> (Status, Fix) {
+pub fn check_gentle_shell(launcher: &Result<Launcher, String>, words: &Words) -> (Status, Fix) {
     let launcher = match launcher {
         Ok(launcher) => launcher,
         Err(_) => {
-            return (
-                Status::Missing("gentle-shell isn't installed".into()),
-                Fix::Auto,
-            );
+            return (Status::Missing(words.shell_missing.clone()), Fix::Auto);
         }
     };
     let Some(version) = &launcher.version else {
@@ -79,29 +76,30 @@ pub fn check_gentle_shell(launcher: &Result<Launcher, String>) -> (Status, Fix) 
             Status::Failed(gentle_core::setup::failed_version(
                 &launcher.spec.launcher,
                 stderr.as_deref(),
+                &|key| words.text(key),
             )),
             Fix::Auto,
         );
     };
-    launcher_status(version)
+    launcher_status(version, words)
 }
 
 /// What a launcher's `--version` says about it: Pi next to it, Pi's floor,
 /// and Gentle Shell's own floor (Gentle Desktop). A version that doesn't
 /// parse (a source checkout) is not called outdated.
-fn launcher_status(version: &LauncherVersion) -> (Status, Fix) {
+fn launcher_status(version: &LauncherVersion, words: &Words) -> (Status, Fix) {
     let Some(pi) = &version.pi else {
-        return (
-            Status::Failed("Pi wasn't found next to gentle-shell".into()),
-            Fix::Auto,
-        );
+        return (Status::Failed(words.shell_no_pi.clone()), Fix::Auto);
     };
     let shell = &version.gentle_shell;
     if parse_version(shell).is_some_and(|v| v < MIN_GENTLE_SHELL) {
         return (
             Status::Outdated(format!(
-                "gentle-shell {shell} — needs {} or newer for Gentle Desktop",
-                show_version(MIN_GENTLE_SHELL)
+                "gentle-shell {shell} — {} {} {} {}",
+                words.needs,
+                show_version(MIN_GENTLE_SHELL),
+                words.or_newer,
+                words.for_desktop
             )),
             Fix::Auto,
         );
@@ -112,7 +110,12 @@ fn launcher_status(version: &LauncherVersion) -> (Status, Fix) {
             Fix::None,
         ),
         _ => (
-            Status::Outdated(format!("pi {pi} — needs {} or newer", show_version(MIN_PI))),
+            Status::Outdated(format!(
+                "pi {pi} — {} {} {}",
+                words.needs,
+                show_version(MIN_PI),
+                words.or_newer
+            )),
             Fix::Auto,
         ),
     }
@@ -172,12 +175,13 @@ pub fn install_prefix(npm: &Path) -> Option<PathBuf> {
 
 /// Install with npm or upgrade the chosen launcher, but never put a second
 /// copy behind a broken self-contained or managed launcher.
-pub fn install_gentle_shell(log: &Log) -> Result<(), String> {
-    install_found(launcher().ok(), log)
+pub fn install_gentle_shell(log: &Log, words: &Words) -> Result<(), String> {
+    install_found(launcher().ok(), log, words)
 }
 
 fn installation_action(
     found: Option<&Launcher>,
+    words: &Words,
 ) -> Result<gentle_core::setup::InstallAction, String> {
     let protected = found.is_some_and(|launcher| {
         launcher.version.is_none() && launcher.spec.requires_installer_repair()
@@ -185,20 +189,23 @@ fn installation_action(
     let stderr = found
         .filter(|_| protected)
         .and_then(|launcher| pi_rpc::version_stderr(&launcher.spec));
-    gentle_core::setup::install_action(found.map(|launcher| gentle_core::setup::Launcher {
-        path: &launcher.spec.launcher,
-        can_upgrade: launcher.version.as_ref().map(|version| {
-            parse_version(&version.gentle_shell).is_some_and(|v| v >= UPGRADE_SINCE)
+    gentle_core::setup::install_action(
+        found.map(|launcher| gentle_core::setup::Launcher {
+            path: &launcher.spec.launcher,
+            can_upgrade: launcher.version.as_ref().map(|version| {
+                parse_version(&version.gentle_shell).is_some_and(|v| v >= UPGRADE_SINCE)
+            }),
+            protected,
+            stderr: stderr.as_deref(),
         }),
-        protected,
-        stderr: stderr.as_deref(),
-    }))
+        &|key| words.text(key),
+    )
 }
 
-fn install_found(found: Option<Launcher>, log: &Log) -> Result<(), String> {
-    match (installation_action(found.as_ref())?, found.as_ref()) {
+fn install_found(found: Option<Launcher>, log: &Log, words: &Words) -> Result<(), String> {
+    match (installation_action(found.as_ref(), words)?, found.as_ref()) {
         (gentle_core::setup::InstallAction::Upgrade, Some(launcher)) => {
-            return upgrade_gentle_shell(&launcher.spec, log);
+            return upgrade_gentle_shell(&launcher.spec, log, words);
         }
         (gentle_core::setup::InstallAction::Upgrade, None) => {
             unreachable!("an upgrade requires a resolved launcher")
@@ -211,12 +218,14 @@ fn install_found(found: Option<Launcher>, log: &Log) -> Result<(), String> {
             .and_then(|out| go_version(&out));
         if go.is_none_or(|v: Version| v < MIN_GO) {
             return Err(format!(
-                "On Windows gentle-pi builds its Gentle AI companion with Go {} or newer. Install Go first, then try again.",
-                show_version(MIN_GO)
+                "{} {} {}",
+                words.shell_needs_go_prefix,
+                show_version(MIN_GO),
+                words.shell_needs_go_suffix
             ));
         }
     }
-    let npm = pi_rpc::find_program("npm").ok_or("npm wasn't found. Install Node.js first.")?;
+    let npm = pi_rpc::find_program("npm").ok_or_else(|| words.shell_no_npm.clone())?;
     let mut command = pi_rpc::command(&npm);
     command.args([
         "install",
@@ -227,44 +236,48 @@ fn install_found(found: Option<Launcher>, log: &Log) -> Result<(), String> {
     ]);
     if let Some(prefix) = install_prefix(&npm) {
         log(format!(
-            "npm's global folder needs admin rights; installing into {} instead.",
-            prefix.display()
+            "{} {} {}",
+            words.shell_admin_prefix,
+            prefix.display(),
+            words.shell_admin_suffix
         ));
         std::fs::create_dir_all(prefix_bin(&prefix, cfg!(windows)))
-            .map_err(|e| format!("Couldn't create {}: {e}", prefix.display()))?;
+            .map_err(|e| format!("{} {}: {e}", words.error_create, prefix.display()))?;
         command.arg("--prefix").arg(&prefix);
     }
-    log("Installing gentle-pi with npm…".into());
-    run_logged(command, "npm install -g gentle-pi", log)?;
+    log(words.shell_npm_installing.clone());
+    run_logged(command, "npm install -g gentle-pi", log, words)?;
     refresh_paths();
-    let spec = pi_rpc::resolve_backend(&user_home()).map_err(|_| {
-        "gentle-pi was installed, but gentle-shell still isn't on the PATH.".to_string()
-    })?;
-    log(format!("gentle-shell is at {}.", spec.launcher.display()));
+    let spec = pi_rpc::resolve_backend(&user_home())
+        .map_err(|_| words.shell_installed_off_path.clone())?;
+    log(format!("{} {}.", words.shell_at, spec.launcher.display()));
     Ok(())
 }
 
 /// `gentle-shell upgrade` along the launcher's own channel, then the same
 /// check again against the launcher the app resolves now.
-fn upgrade_gentle_shell(spec: &pi_rpc::LaunchSpec, log: &Log) -> Result<(), String> {
+fn upgrade_gentle_shell(spec: &pi_rpc::LaunchSpec, log: &Log, words: &Words) -> Result<(), String> {
     log(format!(
-        "Updating Gentle Shell with {} upgrade…",
-        spec.launcher.display()
+        "{} {} {}",
+        words.shell_upgrading_prefix,
+        spec.launcher.display(),
+        words.shell_upgrading_suffix
     ));
     run_logged(
         spec.launcher_command(["upgrade"]),
         "gentle-shell upgrade",
         log,
+        words,
     )?;
     refresh_paths();
-    match check_gentle_shell(&launcher()) {
+    match check_gentle_shell(&launcher(), words) {
         (Status::Ok(found), _) => {
-            log(format!("Now running {found}."));
+            log(format!("{} {found}.", words.shell_now_running));
             Ok(())
         }
-        (Status::Missing(why) | Status::Outdated(why) | Status::Failed(why), _) => Err(format!(
-            "gentle-shell upgrade finished, but the launcher the app runs still reports: {why}"
-        )),
+        (Status::Missing(why) | Status::Outdated(why) | Status::Failed(why), _) => {
+            Err(format!("{} {why}", words.shell_upgrade_failed))
+        }
     }
 }
 
@@ -358,16 +371,13 @@ pub fn settings_list(settings: &Value, name: &str) -> bool {
     })
 }
 
-pub fn check_setup(launcher: &Result<Launcher, String>) -> (Status, Fix) {
+pub fn check_setup(launcher: &Result<Launcher, String>, words: &Words) -> (Status, Fix) {
     let Some((launcher, version)) = launcher
         .as_ref()
         .ok()
         .and_then(|l| Some((l, l.version.as_ref()?)))
     else {
-        return (
-            Status::Missing("Needs a working Gentle Shell first".into()),
-            Fix::Auto,
-        );
+        return (Status::Missing(words.setup_needs_shell.clone()), Fix::Auto);
     };
     let home = version
         .home_dir
@@ -377,12 +387,12 @@ pub fn check_setup(launcher: &Result<Launcher, String>) -> (Status, Fix) {
     if version.home_mode.as_deref() == Some("link") {
         return if lists_package(&home, "gentle-engram") {
             (
-                Status::Ok(format!("Linked to {}", home.display())),
+                Status::Ok(format!("{} {}", words.setup_linked, home.display())),
                 Fix::None,
             )
         } else {
             (
-                Status::Missing(format!("{} isn't set up yet", home.display())),
+                Status::Missing(format!("{} {}", home.display(), words.setup_isnt_set_up)),
                 Fix::Auto,
             )
         };
@@ -398,28 +408,30 @@ pub fn check_setup(launcher: &Result<Launcher, String>) -> (Status, Fix) {
     ) {
         Marker::Match { at } => (
             Status::Ok(format!(
-                "Gentle AI {} · set up {}",
-                pin.as_deref().unwrap_or("companion"),
+                "Gentle AI {} {} {}",
+                pin.as_deref().unwrap_or(&words.setup_companion),
+                words.setup_set_up_at,
                 at.get(..10).unwrap_or(&at)
             )),
             Fix::None,
         ),
-        Marker::Missing => (
-            Status::Missing("Not set up yet — the first chat would do it silently".into()),
-            Fix::Auto,
-        ),
+        Marker::Missing => (Status::Missing(words.setup_not_yet.clone()), Fix::Auto),
         Marker::StalePin { recorded } => (
             Status::Outdated(format!(
-                "Set up with Gentle AI {recorded}; gentle-pi now pins {}",
+                "{} {recorded}{} {}",
+                words.setup_stale_pin,
+                words.setup_now_pins,
                 pin.unwrap_or_default()
             )),
             Fix::Auto,
         ),
         Marker::StaleGentlePi { recorded } => (
             Status::Outdated(format!(
-                "Set up with gentle-pi {}; {} is installed",
-                recorded.as_deref().unwrap_or("an older version"),
-                version.gentle_shell
+                "{} {}; {} {}",
+                words.setup_stale_gentle_pi,
+                recorded.as_deref().unwrap_or(&words.setup_older_version),
+                version.gentle_shell,
+                words.setup_is_installed
             )),
             Fix::Auto,
         ),
@@ -428,16 +440,21 @@ pub fn check_setup(launcher: &Result<Launcher, String>) -> (Status, Fix) {
 
 /// `gentle-shell setup` (non-interactive: stdin is closed); done once the
 /// launcher recorded it.
-pub fn run_setup(log: &Log) -> Result<(), String> {
+pub fn run_setup(log: &Log, words: &Words) -> Result<(), String> {
     let spec = pi_rpc::resolve_backend(&user_home()).map_err(|e| format!("{e:#}"))?;
-    log("Running gentle-shell setup; this can take a few minutes…".into());
-    run_logged(spec.launcher_command(["setup"]), "gentle-shell setup", log)?;
+    log(words.setup_running.clone());
+    run_logged(
+        spec.launcher_command(["setup"]),
+        "gentle-shell setup",
+        log,
+        words,
+    )?;
     refresh_paths();
-    match check_setup(&launcher()) {
+    match check_setup(&launcher(), words) {
         (Status::Ok(_), _) => Ok(()),
-        (Status::Missing(why) | Status::Outdated(why) | Status::Failed(why), _) => Err(format!(
-            "Setup finished, but it isn't recorded as done: {why}"
-        )),
+        (Status::Missing(why) | Status::Outdated(why) | Status::Failed(why), _) => {
+            Err(format!("{} {why}", words.setup_not_recorded))
+        }
     }
 }
 
@@ -530,7 +547,7 @@ mod tests {
     fn failed_launcher_status_shows_the_real_error() {
         let broken = BrokenLauncher::new();
         assert_eq!(
-            check_gentle_shell(&Ok(broken.launcher())),
+            check_gentle_shell(&Ok(broken.launcher()), &Words::english()),
             (
                 Status::Failed(format!(
                     "gentle-shell: no active Gentle Shell version; run the Gentle Shell installer again. ({})",
@@ -553,7 +570,7 @@ mod tests {
             log_count.fetch_add(1, Ordering::Relaxed);
         };
         assert_eq!(
-            install_found(Some(broken.launcher()), &log),
+            install_found(Some(broken.launcher()), &log, &Words::english()),
             Err(format!(
                 "gentle-shell: no active Gentle Shell version; run the Gentle Shell installer again. ({})\nNo second gentle-pi copy was installed.",
                 broken.path.display()
@@ -575,10 +592,13 @@ mod tests {
         };
         let version = parse_launcher_version("gentle-shell 4.8.0\npi 1.5.2\n").unwrap();
         assert_eq!(
-            check_gentle_shell(&Ok(Launcher {
-                spec,
-                version: Some(version)
-            })),
+            check_gentle_shell(
+                &Ok(Launcher {
+                    spec,
+                    version: Some(version)
+                }),
+                &Words::english()
+            ),
             (
                 Status::Ok("gentle-shell 4.8.0 · pi 1.5.2".into()),
                 Fix::None
@@ -589,8 +609,9 @@ mod tests {
     #[test]
     fn installation_keeps_npm_fallback_and_upgrade_threshold() {
         use gentle_core::setup::InstallAction;
+        let words = Words::english();
 
-        assert_eq!(installation_action(None), Ok(InstallAction::Npm));
+        assert_eq!(installation_action(None, &words), Ok(InstallAction::Npm));
         let broken = BrokenLauncher::new();
         let path = broken.dir.join("npm.cmd");
         std::fs::write(&path, "@node gentle-shell.mjs %*\r\n").unwrap();
@@ -605,7 +626,10 @@ mod tests {
             },
             version: None,
         };
-        assert_eq!(installation_action(Some(&launcher)), Ok(InstallAction::Npm));
+        assert_eq!(
+            installation_action(Some(&launcher), &words),
+            Ok(InstallAction::Npm)
+        );
         for (version, expected) in [
             ("4.0.9", InstallAction::Npm),
             ("dev", InstallAction::Npm),
@@ -614,7 +638,7 @@ mod tests {
         ] {
             launcher.version = parse_launcher_version(&format!("gentle-shell {version}\n"));
             assert_eq!(
-                installation_action(Some(&launcher)),
+                installation_action(Some(&launcher), &words),
                 Ok(expected),
                 "{version}"
             );
@@ -641,7 +665,8 @@ mod tests {
 
     #[test]
     fn flags_a_gentle_shell_without_gentle_desktop() {
-        let status = |text: &str| launcher_status(&parse_launcher_version(text).unwrap());
+        let words = Words::english();
+        let status = |text: &str| launcher_status(&parse_launcher_version(text).unwrap(), &words);
         // Issue #62: a main build from before Gentle Desktop chats, but
         // every tab warns; the setup screen must say so too.
         assert_eq!(

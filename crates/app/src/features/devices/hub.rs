@@ -30,7 +30,7 @@ fn state_path() -> Option<PathBuf> {
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::shared::http::config()
         .http_status_as_error(false)
         .timeout_global(Some(timeout))
         .build()

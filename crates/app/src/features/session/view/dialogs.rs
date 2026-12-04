@@ -1,6 +1,7 @@
 //! Extension dialogs (`select`, `confirm`, `input`, `editor`): the card over
 //! the composer and its keyboard handling.
 
+use gentle_core::questionnaire::{self, Step};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
@@ -10,6 +11,7 @@ use gpui_kit::*;
 use pi_rpc::{UiAnswer, UiMethod};
 
 use crate::features::session::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
 
 impl SessionView {
@@ -91,15 +93,25 @@ impl SessionView {
     pub(super) fn render_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.extension.dialogs.front()?;
         let cursor = self.dialog_cursor();
+        let request = language::text(cx, "session.dialogs.extension_request");
         let (icon, raw_title) = match &dialog.method {
             UiMethod::Select { title, .. } => (IconName::ListTodo, title.as_str()),
             UiMethod::Confirm { title, .. } => (IconName::ShieldCheck, title.as_str()),
             UiMethod::Input { title, .. } => (IconName::SquareTerminal, title.as_str()),
             UiMethod::Editor { title, .. } => (IconName::FilePen, title.as_str()),
-            _ => (IconName::Info, "Extension request"),
+            _ => (IconName::Info, request.as_str()),
         };
         let (title, current) = split_current(raw_title);
-        let title = if title.is_empty() { "Choose" } else { title };
+        let title = if title.is_empty() {
+            language::text(cx, "session.dialogs.choose")
+        } else {
+            title.to_string()
+        };
+        let progress = match &dialog.method {
+            UiMethod::Select { title, .. } => self.questionnaire_progress(cx, title),
+            _ => None,
+        };
+        let current_label = language::text(cx, "session.dialogs.current");
 
         let header = h_flex()
             .gap_2p5()
@@ -121,24 +133,34 @@ impl SessionView {
                     .text_size(rems(14. / 16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui::fg())
-                    .child(title.to_string()),
+                    .child(title),
             )
             .when_some(current, |this, current| {
-                this.child(ui::chip(format!("current: {current}"), ui::accent()).flex_shrink_0())
+                this.child(
+                    ui::chip(format!("{current_label} {current}"), ui::accent()).flex_shrink_0(),
+                )
             });
 
-        let mut hints: Vec<(&str, &str, Option<KeyAction>)> = Vec::new();
+        let mut hints: Vec<(&str, String, Option<KeyAction>)> = Vec::new();
         let body: AnyElement = match &dialog.method {
             UiMethod::Select { options, .. } => {
                 let choose = options
                     .get(cursor.min(options.len().saturating_sub(1)))
                     .map(|o| KeyAction::Answer(UiAnswer::Value(o.clone())));
                 hints = vec![
-                    ("↑↓", "navigate", None),
-                    ("↵", "choose", choose),
+                    (
+                        "↑↓",
+                        language::text(cx, "session.dialogs.hint_navigate"),
+                        None,
+                    ),
+                    (
+                        "↵",
+                        language::text(cx, "session.dialogs.hint_choose"),
+                        choose,
+                    ),
                     (
                         "esc",
-                        "cancel",
+                        language::text(cx, "session.dialogs.hint_cancel"),
                         Some(KeyAction::Answer(UiAnswer::Cancelled)),
                     ),
                 ];
@@ -173,21 +195,7 @@ impl SessionView {
                         .to_string();
                     let is_current = current.is_some_and(|c| option_matches(option, c));
                     rows = rows.child(
-                        h_flex()
-                            .id(("option", i))
-                            .relative()
-                            .w_full()
-                            .gap_3()
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .cursor_pointer()
-                            .text_size(rems(13. / 16.))
-                            .text_color(ui::fg())
-                            .hover(|s| s.bg(ui::surface_hover()))
-                            .when(selected, |this| {
-                                this.bg(ui::surface_hover()).child(accent_bar())
-                            })
+                        ui::option_row(("option", i), selected)
                             .when_some(checkbox, |this, (checked, _)| {
                                 this.child(checkbox_box(checked))
                             })
@@ -211,17 +219,17 @@ impl SessionView {
                 hints = vec![
                     (
                         "↵",
-                        "yes",
+                        language::text(cx, "session.dialogs.hint_yes"),
                         Some(KeyAction::Answer(UiAnswer::Confirmed(true))),
                     ),
                     (
                         "n",
-                        "no",
+                        language::text(cx, "session.dialogs.hint_no"),
                         Some(KeyAction::Answer(UiAnswer::Confirmed(false))),
                     ),
                     (
                         "esc",
-                        "cancel",
+                        language::text(cx, "session.dialogs.hint_cancel"),
                         Some(KeyAction::Answer(UiAnswer::Cancelled)),
                     ),
                 ];
@@ -244,7 +252,7 @@ impl SessionView {
                                     .primary()
                                     .small()
                                     .icon(Icon::new(IconName::Check))
-                                    .label("Yes")
+                                    .label(language::text(cx, "session.dialogs.yes"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.answer_dialog(UiAnswer::Confirmed(true), window, cx)
                                     })),
@@ -253,7 +261,7 @@ impl SessionView {
                                 Button::new("confirm-no")
                                     .ghost()
                                     .small()
-                                    .label("No")
+                                    .label(language::text(cx, "session.dialogs.no"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.answer_dialog(UiAnswer::Confirmed(false), window, cx)
                                     })),
@@ -270,12 +278,12 @@ impl SessionView {
                         } else {
                             "↵"
                         },
-                        "submit",
+                        language::text(cx, "session.dialogs.hint_submit"),
                         Some(KeyAction::SubmitInput),
                     ),
                     (
                         "esc",
-                        "cancel",
+                        language::text(cx, "session.dialogs.hint_cancel"),
                         Some(KeyAction::Answer(UiAnswer::Cancelled)),
                     ),
                 ];
@@ -298,7 +306,7 @@ impl SessionView {
                             Button::new("dialog-submit")
                                 .primary()
                                 .small()
-                                .label("Submit")
+                                .label(language::text(cx, "session.dialogs.submit"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let value = this.dialog_input.read(cx).value().to_string();
                                     this.answer_dialog(UiAnswer::Value(value), window, cx)
@@ -311,6 +319,7 @@ impl SessionView {
         };
 
         let waiting = self.extension.dialogs.len() - 1;
+        let more_waiting = language::text(cx, "session.dialogs.more_waiting");
         let footer = h_flex()
             .gap_3()
             .pt_2()
@@ -336,13 +345,13 @@ impl SessionView {
             )
             .child(div().flex_1())
             .when(waiting > 0, |this| {
-                this.child(ui::chip(format!("{waiting} more waiting"), ui::warning()))
+                this.child(ui::chip(format!("{waiting} {more_waiting}"), ui::warning()))
             })
             .child(
                 Button::new("dialog-cancel")
                     .ghost()
                     .xsmall()
-                    .label("Cancel")
+                    .label(language::text(cx, "session.dialogs.cancel"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.answer_dialog(UiAnswer::Cancelled, window, cx)
                     })),
@@ -357,6 +366,7 @@ impl SessionView {
             .border_color(ui::accent().opacity(0.45))
             .bg(ui::surface())
             .shadow_lg()
+            .when_some(progress, |this, progress| this.child(progress))
             .child(header)
             .child(body)
             .child(footer);
@@ -388,16 +398,76 @@ enum KeyAction {
     SubmitInput,
 }
 
-/// The selected-row marker of lists and pickers.
-fn accent_bar() -> Div {
-    div()
-        .absolute()
-        .left_0()
-        .top(rems(6. / 16.))
-        .bottom(rems(6. / 16.))
-        .w(rems(3. / 16.))
-        .rounded_full()
-        .bg(ui::accent())
+impl SessionView {
+    /// `Question 2 of 3` and the questionnaire's steps, when this Select is
+    /// one question of the pending `ask_user_question` (its title is
+    /// `"<header>: <question>"`). Multi-select rounds repeat the title, so
+    /// they keep their step.
+    fn questionnaire_progress(&self, cx: &App, title: &str) -> Option<Div> {
+        let questionnaire = self.desktop.sections().questionnaire()?;
+        let questions = &questionnaire.questions;
+        let Step { index, total } = questionnaire::step(
+            title,
+            questions
+                .iter()
+                .map(|q| (q.header.as_deref(), q.question.as_str())),
+        )?;
+        let question_label = language::text(cx, "session.dialogs.question");
+        let of_label = language::text(cx, "session.dialogs.question_of");
+        let steps = questions.iter().enumerate().map(|(i, question)| {
+            let header = question.header.as_deref().unwrap_or_default();
+            let header = gentle_core::text::first_line(header, 16);
+            let header = if header.is_empty() {
+                format!("{question_label} {}", i + 1)
+            } else {
+                header
+            };
+            if i == index {
+                // The current step keeps its room; the others yield first.
+                return ui::chip(header, ui::accent())
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::SEMIBOLD);
+            }
+            let done = i < index;
+            h_flex()
+                .min_w_0()
+                .gap_1()
+                .text_size(rems(10.5 / 16.))
+                .text_color(if done { ui::muted() } else { ui::faint() })
+                .when(done, |this| {
+                    this.child(
+                        Icon::new(IconName::Check)
+                            .xsmall()
+                            .flex_shrink_0()
+                            .text_color(ui::success()),
+                    )
+                })
+                .child(div().min_w_0().truncate().child(header))
+        });
+        Some(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(rems(11. / 16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui::muted())
+                        .child(format!("{question_label} {} {of_label} {total}", index + 1)),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .overflow_hidden()
+                        .children(steps),
+                ),
+        )
+    }
 }
 
 pub(super) fn checkbox_box(checked: bool) -> Div {

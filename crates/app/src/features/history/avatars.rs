@@ -168,7 +168,7 @@ fn resolve(dir: &Path, email: &str, github: Option<&(String, String)>) -> Lookup
         return done(Found::Nothing);
     }
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::shared::http::config()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(15)))
         .build()

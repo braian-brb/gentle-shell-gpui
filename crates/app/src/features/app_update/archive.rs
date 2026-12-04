@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
 
-use super::BINARY;
+use super::{BINARY, Extraction, Words};
 
 /// `__MACOSX/…` and `._name` AppleDouble entries are Finder metadata, not
 /// part of the app; extracting them would break the bundle's seal.
@@ -46,14 +46,14 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 /// Extract a zip, keeping Unix modes and symlinks (a `.app` needs both).
-pub fn extract_zip(archive: &Path, dest: &Path) -> io::Result<()> {
+pub fn extract_zip(archive: &Path, dest: &Path, text: &Extraction) -> io::Result<()> {
     let mut zip = zip::ZipArchive::new(fs::File::open(archive)?).map_err(io::Error::other)?;
     fs::create_dir_all(dest)?;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(io::Error::other)?;
         let rel = entry
             .enclosed_name()
-            .ok_or_else(|| invalid("the archive has an entry outside its folder"))?;
+            .ok_or_else(|| invalid(text.entry_outside.clone()))?;
         if is_resource_fork(&rel) {
             continue;
         }
@@ -70,11 +70,13 @@ pub fn extract_zip(archive: &Path, dest: &Path) -> io::Result<()> {
             entry.read_to_string(&mut target)?;
             if !link_stays_inside(&rel, Path::new(&target)) {
                 return Err(invalid(format!(
-                    "the archive links {} outside its folder",
-                    rel.display()
+                    "{} {} {}",
+                    text.links_prefix,
+                    rel.display(),
+                    text.links_suffix
                 )));
             }
-            symlink(Path::new(&target), &out)?;
+            symlink(Path::new(&target), &out, &text.symlink_suffix)?;
             continue;
         }
         io::copy(&mut entry, &mut fs::File::create(&out)?)?;
@@ -88,16 +90,14 @@ pub fn extract_zip(archive: &Path, dest: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn symlink(target: &Path, link: &Path) -> io::Result<()> {
+fn symlink(target: &Path, link: &Path, _refusal: &str) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Refuse a symlink where the platform can't draw one, saying why.
 #[cfg(not(unix))]
-fn symlink(_target: &Path, link: &Path) -> io::Result<()> {
-    Err(invalid(format!(
-        "{} is a symlink; this platform's archive should not have one",
-        link.display()
-    )))
+fn symlink(_target: &Path, link: &Path, refusal: &str) -> io::Result<()> {
+    Err(invalid(format!("{} {refusal}", link.display())))
 }
 
 /// Extract a `.tar.gz` (the tar crate refuses entries escaping `dest`).
@@ -107,25 +107,30 @@ pub fn extract_tar_gz(archive: &Path, dest: &Path) -> io::Result<()> {
 }
 
 /// Extract a `.tar.xz` (the tar crate refuses entries escaping `dest`).
-pub fn extract_tar_xz(archive: &Path, dest: &Path) -> io::Result<()> {
+pub fn extract_tar_xz(archive: &Path, dest: &Path, text: &Extraction) -> io::Result<()> {
     let mut tar = Vec::new();
     lzma_rs::xz_decompress(&mut io::BufReader::new(fs::File::open(archive)?), &mut tar)
-        .map_err(|e| invalid(format!("not a valid .tar.xz: {e}")))?;
+        .map_err(|e| invalid(format!("{} {e}", text.not_xz)))?;
     fs::create_dir_all(dest)?;
     tar::Archive::new(io::Cursor::new(tar)).unpack(dest)
 }
 
-pub(super) fn extract(archive: &Path, dest: &Path) -> io::Result<()> {
+pub(super) fn extract(archive: &Path, dest: &Path, text: &Extraction) -> io::Result<()> {
     let name = archive.file_name().unwrap_or_default().to_string_lossy();
     if name.ends_with(".tar.gz") {
         extract_tar_gz(archive, dest)
     } else {
-        extract_zip(archive, dest)
+        extract_zip(archive, dest, text)
     }
 }
 
 /// What to install from an extracted archive, per the release layout.
-pub(super) fn find_payload(os: &str, root: &Path, version: &str) -> io::Result<PathBuf> {
+pub(super) fn find_payload(
+    os: &str,
+    root: &Path,
+    version: &str,
+    words: &Words,
+) -> io::Result<PathBuf> {
     let payload = match os {
         "macos" => {
             let apps: Vec<PathBuf> = fs::read_dir(root)?
@@ -133,12 +138,13 @@ pub(super) fn find_payload(os: &str, root: &Path, version: &str) -> io::Result<P
                 .filter(|p| p.extension().is_some_and(|x| x == "app"))
                 .collect();
             let [app] = apps.as_slice() else {
-                return Err(invalid("the archive should hold exactly one .app"));
+                return Err(invalid(words.one_app.clone()));
             };
             if !app.join("Contents").join("MacOS").join(BINARY).is_file() {
                 return Err(invalid(format!(
-                    "{} has no Contents/MacOS/{BINARY}",
-                    app.display()
+                    "{} {}",
+                    app.display(),
+                    words.no_macos_binary
                 )));
             }
             app.clone()
@@ -150,7 +156,8 @@ pub(super) fn find_payload(os: &str, root: &Path, version: &str) -> io::Result<P
         Ok(payload)
     } else {
         Err(invalid(format!(
-            "the archive has no {}",
+            "{} {}",
+            words.archive_missing,
             payload.strip_prefix(root).unwrap_or(&payload).display()
         )))
     }
@@ -190,8 +197,9 @@ mod tests {
         zip.write_all(b"fork").unwrap();
         zip.finish().unwrap();
 
+        let text = Extraction::english();
         let out = dir.join("out");
-        extract_zip(&archive, &out).unwrap();
+        extract_zip(&archive, &out, &text).unwrap();
         let binary = out.join("Gentle Shell.app/Contents/MacOS/gentle-shell-gpui");
         assert_eq!(fs::read(&binary).unwrap(), b"binary");
         #[cfg(unix)]
@@ -206,7 +214,7 @@ mod tests {
         }
         assert!(!out.join("__MACOSX").exists());
         assert_eq!(
-            find_payload("macos", &out, "0.2.0").unwrap(),
+            find_payload("macos", &out, "0.2.0", &Words::english()).unwrap(),
             out.join("Gentle Shell.app")
         );
         fs::remove_dir_all(&dir).unwrap();
@@ -224,7 +232,7 @@ mod tests {
         zip.add_symlink("link", "target", SimpleFileOptions::default())
             .unwrap();
         zip.finish().unwrap();
-        let error = extract_zip(&archive, &dir.join("out")).unwrap_err();
+        let error = extract_zip(&archive, &dir.join("out"), &Extraction::english()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -247,9 +255,10 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+        let text = Extraction::english();
         let out = dir.join("out");
-        extract_zip(&archive, &out).unwrap();
-        let app = find_payload("macos", &out, "0.2.0").unwrap();
+        extract_zip(&archive, &out, &text).unwrap();
+        let app = find_payload("macos", &out, "0.2.0", &Words::english()).unwrap();
         let extracted = app.join("Contents/MacOS").join(BINARY);
         assert_eq!(fs::read_to_string(&extracted).unwrap(), "binary");
         assert_eq!(
@@ -273,7 +282,7 @@ mod tests {
         zip.add_symlink("app/evil", "../../outside", SimpleFileOptions::default())
             .unwrap();
         zip.finish().unwrap();
-        assert!(extract_zip(&archive, &dir.join("out")).is_err());
+        assert!(extract_zip(&archive, &dir.join("out"), &Extraction::english()).is_err());
         assert!(link_stays_inside(Path::new("a/b/link"), Path::new("../c")));
         assert!(!link_stays_inside(Path::new("a/link"), Path::new("/etc")));
         fs::remove_dir_all(&dir).unwrap();
@@ -295,14 +304,15 @@ mod tests {
         lzma_rs::xz_compress(&mut &tar[..], &mut xz).unwrap();
         fs::write(&archive, xz).unwrap();
         let out = dir.join("out");
-        super::extract_tar_xz(&archive, &out).unwrap();
+        let text = Extraction::english();
+        super::extract_tar_xz(&archive, &out, &text).unwrap();
         assert_eq!(
             fs::read(out.join("merman-cli-x/merman-cli")).unwrap(),
             b"binary"
         );
         // Not xz at all: an error, nothing unpacked.
         fs::write(&archive, b"not xz").unwrap();
-        assert!(super::extract_tar_xz(&archive, &dir.join("bad")).is_err());
+        assert!(super::extract_tar_xz(&archive, &dir.join("bad"), &text).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -329,8 +339,8 @@ mod tests {
             tar.into_inner().unwrap().finish().unwrap();
         }
         let out = dir.join("out");
-        extract(&archive, &out).unwrap();
-        let payload = find_payload("linux", &out, "0.2.0").unwrap();
+        extract(&archive, &out, &Extraction::english()).unwrap();
+        let payload = find_payload("linux", &out, "0.2.0", &Words::english()).unwrap();
         assert_eq!(fs::read(&payload).unwrap(), b"binary");
         #[cfg(unix)]
         {
@@ -340,7 +350,7 @@ mod tests {
                 0o111
             );
         }
-        assert!(find_payload("linux", &out, "0.3.0").is_err());
+        assert!(find_payload("linux", &out, "0.3.0", &Words::english()).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

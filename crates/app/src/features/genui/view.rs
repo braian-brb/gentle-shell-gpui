@@ -22,7 +22,7 @@ use super::look;
 use super::motion::{self, MARCH_SPEED};
 use super::paint::{self, EdgeDraw, EdgeLook, Frame, MiniMap};
 use super::pointer::ZOOM_STEP;
-use crate::shared::{backdrop, ui};
+use crate::shared::{backdrop, language, ui};
 
 /// The card's height in the conversation (px at 100 %): a fixed size, so
 /// the surface can be a cached view that only redraws when it changes.
@@ -88,13 +88,16 @@ pub(super) fn status_color(status: Status) -> Hsla {
     }
 }
 
-pub(super) fn style_name(style: EdgeStyle) -> &'static str {
-    match style {
-        EdgeStyle::Sync => "sync call",
-        EdgeStyle::Async => "async",
-        EdgeStyle::Data => "data flow",
-        EdgeStyle::Dependency => "dependency",
-    }
+pub(super) fn style_name(cx: &App, style: EdgeStyle) -> String {
+    language::text(
+        cx,
+        match style {
+            EdgeStyle::Sync => "genui.details.style.sync_call",
+            EdgeStyle::Async => "genui.details.style.async",
+            EdgeStyle::Data => "genui.details.style.data_flow",
+            EdgeStyle::Dependency => "genui.details.style.dependency",
+        },
+    )
 }
 
 /// Where nodes and edges show this frame: the layout, or on their way to
@@ -200,7 +203,7 @@ impl DiagramView {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tool = |id: &'static str, icon: IconName, tip: &'static str| {
+        let tool = |id: &'static str, icon: IconName, tip: String| {
             Button::new(id)
                 .debug_selector(|| id.into())
                 .ghost()
@@ -218,13 +221,29 @@ impl DiagramView {
         let (direction_icon, direction_tip) = match self.working.direction {
             Direction::LeftRight => (
                 IconName::ArrowRight,
-                "Left to right (switch to top to bottom)",
+                language::text(cx, "genui.diagram.direction_left_right"),
             ),
             Direction::TopBottom => (
                 IconName::ArrowDown,
-                "Top to bottom (switch to left to right)",
+                language::text(cx, "genui.diagram.direction_top_bottom"),
             ),
         };
+        let node_unit = language::text(
+            cx,
+            if nodes == 1 {
+                "genui.diagram.nodes.one"
+            } else {
+                "genui.diagram.nodes.other"
+            },
+        );
+        let edge_unit = language::text(
+            cx,
+            if edges == 1 {
+                "genui.diagram.edges.one"
+            } else {
+                "genui.diagram.edges.other"
+            },
+        );
         h_flex()
             .px_3()
             .py_1p5()
@@ -240,7 +259,7 @@ impl DiagramView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui::champagne())
                     .child(if self.title.is_empty() {
-                        "Diagram".to_string()
+                        language::text(cx, "genui.diagram.title")
                     } else {
                         self.title.clone()
                     }),
@@ -254,27 +273,31 @@ impl DiagramView {
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(12.))
                     .text_color(ui::muted())
-                    .child(format!(
-                        "{nodes} node{} · {edges} edge{}",
-                        if nodes == 1 { "" } else { "s" },
-                        if edges == 1 { "" } else { "s" }
-                    )),
+                    .child(format!("{nodes} {node_unit} · {edges} {edge_unit}")),
             )
             .child(
                 h_flex()
                     .flex_shrink_0()
                     .gap_0p5()
                     .child(
-                        tool("genui-add", IconName::Plus, "Add node")
-                            .disabled(self.locked)
-                            .on_click(cx.listener(|this, _, window, cx| this.add_node(window, cx))),
+                        tool(
+                            "genui-add",
+                            IconName::Plus,
+                            language::text(cx, "genui.diagram.add_node"),
+                        )
+                        .disabled(self.locked)
+                        .on_click(cx.listener(|this, _, window, cx| this.add_node(window, cx))),
                     )
                     .child(
-                        tool("genui-group", IconName::Group, "Group the selected nodes")
-                            .disabled(self.locked || !has_nodes)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.group_selection(window, cx)),
-                            ),
+                        tool(
+                            "genui-group",
+                            IconName::Group,
+                            language::text(cx, "genui.diagram.group"),
+                        )
+                        .disabled(self.locked || !has_nodes)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.group_selection(window, cx)),
+                        ),
                     )
                     .child(
                         tool("genui-direction", direction_icon, direction_tip)
@@ -282,14 +305,22 @@ impl DiagramView {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_direction(cx))),
                     )
                     .child(
-                        tool("genui-undo", IconName::Undo2, "Undo")
-                            .disabled(!self.can_undo())
-                            .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
+                        tool(
+                            "genui-undo",
+                            IconName::Undo2,
+                            language::text(cx, "genui.diagram.undo"),
+                        )
+                        .disabled(!self.can_undo())
+                        .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
                     )
                     .child(
-                        tool("genui-redo", IconName::Redo2, "Redo")
-                            .disabled(!self.can_redo())
-                            .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
+                        tool(
+                            "genui-redo",
+                            IconName::Redo2,
+                            language::text(cx, "genui.diagram.redo"),
+                        )
+                        .disabled(!self.can_redo())
+                        .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
                     )
                     .child(super::share::tools(
                         &self.env,
@@ -306,9 +337,9 @@ impl DiagramView {
                                 IconName::Maximize2
                             },
                             if self.expanded {
-                                "Back to the conversation"
+                                language::text(cx, "genui.diagram.back_to_conversation")
                             } else {
-                                "Expand"
+                                language::text(cx, "genui.diagram.expand")
                             },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -538,7 +569,7 @@ impl DiagramView {
                 let (x, y) = at(p.x - width / 2., p.y - height / 2.);
                 let highlighted = selected_edge == Some(ix) || self.hover_edge == Some(ix);
                 let style =
-                    (edge.style != EdgeStyle::Sync && s >= 0.5).then(|| style_name(edge.style));
+                    (edge.style != EdgeStyle::Sync && s >= 0.5).then(|| style_name(cx, edge.style));
                 body = body.child(
                     v_flex()
                         .absolute()
@@ -672,7 +703,7 @@ impl DiagramView {
                         div()
                             .text_sm()
                             .text_color(ui::muted())
-                            .child("Nothing drawn yet. Add a node with +."),
+                            .child(language::text(cx, "genui.diagram.empty")),
                     ),
             );
         }
@@ -691,7 +722,7 @@ impl DiagramView {
                                 .text_size(rems(12. / 16.))
                                 .text_color(ui::danger())
                                 .child(Icon::new(IconName::CircleAlert).xsmall())
-                                .child("The agent's latest version can't be drawn"),
+                                .child(language::text(cx, "genui.diagram.undrawable")),
                         )
                         .child(
                             div()
@@ -839,7 +870,7 @@ impl DiagramView {
 
     /// React Flow's controls: zoom, fit and lock, floating bottom-left.
     fn render_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let control = |id: &'static str, icon: IconName, tip: &'static str| {
+        let control = |id: &'static str, icon: IconName, tip: String| {
             Button::new(id)
                 .debug_selector(|| id.into())
                 .ghost()
@@ -861,28 +892,37 @@ impl DiagramView {
             .shadow_sm()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                control("genui-zoom-in", IconName::ZoomIn, "Zoom in").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.zoom_center(ZOOM_STEP, window.rem_size(), cx);
-                        cx.notify();
-                    },
-                )),
+                control(
+                    "genui-zoom-in",
+                    IconName::ZoomIn,
+                    language::text(cx, "genui.diagram.zoom_in"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.zoom_center(ZOOM_STEP, window.rem_size(), cx);
+                    cx.notify();
+                })),
             )
             .child(
-                control("genui-zoom-out", IconName::ZoomOut, "Zoom out").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.zoom_center(1. / ZOOM_STEP, window.rem_size(), cx);
-                        cx.notify();
-                    },
-                )),
+                control(
+                    "genui-zoom-out",
+                    IconName::ZoomOut,
+                    language::text(cx, "genui.diagram.zoom_out"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.zoom_center(1. / ZOOM_STEP, window.rem_size(), cx);
+                    cx.notify();
+                })),
             )
             .child(
-                control("genui-fit", IconName::Scan, "Fit the whole diagram").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.fit_animated(window.rem_size(), cx);
-                        cx.notify();
-                    }),
-                ),
+                control(
+                    "genui-fit",
+                    IconName::Scan,
+                    language::text(cx, "genui.diagram.fit"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.fit_animated(window.rem_size(), cx);
+                    cx.notify();
+                })),
             )
             .child(
                 control(
@@ -893,9 +933,9 @@ impl DiagramView {
                         IconName::LockOpen
                     },
                     if self.locked {
-                        "Unlock editing"
+                        language::text(cx, "genui.diagram.unlock")
                     } else {
-                        "Lock: view only"
+                        language::text(cx, "genui.diagram.lock")
                     },
                 )
                 .when(self.locked, |b| b.text_color(ui::accent()))
@@ -981,13 +1021,17 @@ impl DiagramView {
                 _ => None,
             };
             let retry = failed.is_some();
+            let change_unit = language::text(
+                cx,
+                if self.pending == 1 {
+                    "genui.diagram.changes.one"
+                } else {
+                    "genui.diagram.changes.other"
+                },
+            );
             return footer
                 .child(ui::chip(
-                    format!(
-                        "{} change{}",
-                        self.pending,
-                        if self.pending == 1 { "" } else { "s" }
-                    ),
+                    format!("{} {change_unit}", self.pending),
                     ui::accent(),
                 ))
                 .child(match (&failed, &self.note) {
@@ -1022,7 +1066,7 @@ impl DiagramView {
                         .cursor_pointer()
                         .text_color(ui::faint())
                         .hover(|d| d.text_color(ui::muted()))
-                        .child("Add a note…")
+                        .child(language::text(cx, "genui.diagram.add_note"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.note_input(window, cx);
                             if let Some(note) = &this.note {
@@ -1037,7 +1081,7 @@ impl DiagramView {
                         .debug_selector(|| "genui-discard".into())
                         .ghost()
                         .xsmall()
-                        .label("Discard")
+                        .label(language::text(cx, "genui.diagram.discard"))
                         .disabled(sending)
                         .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
                 )
@@ -1051,7 +1095,11 @@ impl DiagramView {
                         } else {
                             IconName::Send
                         }))
-                        .label(if retry { "Retry" } else { "Send to agent" })
+                        .label(if retry {
+                            language::text(cx, "genui.diagram.retry")
+                        } else {
+                            language::text(cx, "genui.diagram.send")
+                        })
                         .loading(sending)
                         .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                 );
@@ -1060,14 +1108,14 @@ impl DiagramView {
             SendState::Sent => footer
                 .text_color(ui::success())
                 .child(Icon::new(IconName::CircleCheck).xsmall())
-                .child("Sent to the agent"),
-            _ => footer.text_color(ui::faint()).child(
-                div().flex_1().min_w_0().truncate().child(if self.locked {
-                    "View only · unlock to edit"
+                .child(language::text(cx, "genui.diagram.sent")),
+            _ => footer
+                .text_color(ui::faint())
+                .child(div().flex_1().min_w_0().truncate().child(if self.locked {
+                    language::text(cx, "genui.diagram.guide_locked")
                 } else {
-                    "Drag to move · double-click to rename · drag ● to connect · shift-drag to select · ⌘/Ctrl-scroll to zoom"
-                }),
-            ),
+                    language::text(cx, "genui.diagram.guide")
+                })),
         }
     }
 }
@@ -1204,12 +1252,12 @@ fn row(icon: IconName, color: Hsla, title: String, note: Option<String>) -> Div 
 }
 
 /// The agent is still sending the surface.
-pub(super) fn drawing_card(title: &str) -> AnyElement {
+pub(super) fn drawing_card(title: &str, cx: &App) -> AnyElement {
     row(
         IconName::Workflow,
         ui::info(),
         title.to_string(),
-        Some("Drawing…".into()),
+        Some(language::text(cx, "genui.surface.drawing")),
     )
     .child(ui::spinner(Size::XSmall, ui::info()))
     .into_any_element()
@@ -1239,15 +1287,18 @@ pub(super) fn failed_card(title: &str, error: &str) -> AnyElement {
 }
 
 /// An older version of a surface shown again further down.
-pub(super) fn superseded_row(title: &str, version: u64, closed: bool) -> AnyElement {
+pub(super) fn superseded_row(title: &str, version: u64, closed: bool, cx: &App) -> AnyElement {
     row(
         IconName::Workflow,
         ui::faint(),
         title.to_string(),
         Some(if closed {
-            "closed by the agent".into()
+            language::text(cx, "genui.surface.closed")
         } else {
-            format!("v{version} · updated below")
+            format!(
+                "v{version} · {}",
+                language::text(cx, "genui.surface.updated_below")
+            )
         }),
     )
     .opacity(0.7)
@@ -1255,31 +1306,31 @@ pub(super) fn superseded_row(title: &str, version: u64, closed: bool) -> AnyElem
 }
 
 /// The surface is open in place of the conversation.
-pub(super) fn expanded_row(surface: super::Surface, title: &str) -> AnyElement {
+pub(super) fn expanded_row(surface: super::Surface, title: &str, cx: &App) -> AnyElement {
     row(
         IconName::Workflow,
         ui::info(),
         title.to_string(),
-        Some("open in the expanded view".into()),
+        Some(language::text(cx, "genui.surface.expanded")),
     )
     .child(
         Button::new("genui-collapse")
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Minimize2))
-            .label("Back here")
+            .label(language::text(cx, "genui.surface.back_here"))
             .on_click(move |_, _, cx| surface.emit(DiagramEvent::Collapse, cx)),
     )
     .into_any_element()
 }
 
 /// The surface is pinned to the conversation's side panel.
-pub(super) fn pinned_row(surface: super::Surface, title: &str) -> AnyElement {
+pub(super) fn pinned_row(surface: super::Surface, title: &str, cx: &App) -> AnyElement {
     row(
         IconName::Pin,
         ui::info(),
         title.to_string(),
-        Some("pinned to the side panel".into()),
+        Some(language::text(cx, "genui.surface.pinned")),
     )
     .child(
         Button::new("genui-unpin-here")
@@ -1287,7 +1338,7 @@ pub(super) fn pinned_row(surface: super::Surface, title: &str) -> AnyElement {
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::PinOff))
-            .label("Back here")
+            .label(language::text(cx, "genui.surface.back_here"))
             .on_click(move |_, _, cx| surface.emit(DiagramEvent::Pin(false), cx)),
     )
     .into_any_element()
@@ -1296,17 +1347,20 @@ pub(super) fn pinned_row(surface: super::Surface, title: &str) -> AnyElement {
 /// The user's sent edits (the extension's `gentle-ui.event` message), a
 /// template they inserted (once its surface is gone) or their request to
 /// add a surface to the docs.
-pub(super) fn event_card(details: &serde_json::Value) -> AnyElement {
+pub(super) fn event_card(details: &serde_json::Value, cx: &App) -> AnyElement {
     let title = details["title"]
         .as_str()
         .filter(|t| !t.is_empty())
-        .unwrap_or("Diagram");
+        .map_or_else(|| language::text(cx, "genui.diagram.title"), str::to_string);
     if details["request"] == "docs" {
+        let asked = language::text(cx, "genui.event.docs_prefix");
+        let docs = language::text(cx, "genui.event.docs_suffix");
+        let as_word = language::text(cx, "genui.event.docs_as");
         return row(
             IconName::BookOpen,
             ui::accent(),
-            format!("You asked to add {title} to the docs"),
-            details["format"].as_str().map(|f| format!("as {f}")),
+            format!("{asked} {title} {docs}"),
+            details["format"].as_str().map(|f| format!("{as_word} {f}")),
         )
         .into_any_element();
     }
@@ -1333,11 +1387,22 @@ pub(super) fn event_card(details: &serde_json::Value) -> AnyElement {
                 ui::accent(),
                 match details["kind"].as_str() {
                     _ if details["inserted"] == true => {
-                        format!("You inserted {title} from a template")
+                        let prefix = language::text(cx, "genui.event.inserted_prefix");
+                        let suffix = language::text(cx, "genui.event.inserted_suffix");
+                        format!("{prefix} {title} {suffix}")
                     }
-                    Some("html") => format!("You, from {title}"),
-                    Some("review") => format!("You reviewed {title}"),
-                    _ => format!("You edited {title}"),
+                    Some("html") => {
+                        let prefix = language::text(cx, "genui.event.from_prefix");
+                        format!("{prefix} {title}")
+                    }
+                    Some("review") => {
+                        let prefix = language::text(cx, "genui.event.reviewed_prefix");
+                        format!("{prefix} {title}")
+                    }
+                    _ => {
+                        let prefix = language::text(cx, "genui.event.edited_prefix");
+                        format!("{prefix} {title}")
+                    }
                 },
                 None,
             )
@@ -1369,10 +1434,11 @@ pub(super) fn event_card(details: &serde_json::Value) -> AnyElement {
                                 .child(div().min_w_0().whitespace_normal().child(line.to_string()))
                         }))
                         .when(more > 0, |d| {
+                            let more_word = language::text(cx, "genui.event.more");
                             d.child(
                                 div()
                                     .text_color(ui::faint())
-                                    .child(format!("… {more} more")),
+                                    .child(format!("… {more} {more_word}")),
                             )
                         }),
                 })

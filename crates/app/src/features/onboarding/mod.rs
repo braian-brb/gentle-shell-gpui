@@ -10,6 +10,7 @@ use std::sync::Arc;
 use gpui_kit::*;
 
 use crate::features::setup::{self, Check, CheckId};
+use crate::shared::language;
 
 mod checks;
 mod install;
@@ -40,7 +41,7 @@ pub struct Probe {
 
 impl Probe {
     /// BLOCKING: runs every check; call it on the background executor.
-    pub fn run() -> Self {
+    pub fn run(words: &setup::Words) -> Self {
         // The checks run where agents do: the badge says so.
         let platform = match crate::features::backend::saved() {
             gentle_core::backend::Backend::Local => setup::platform_label(),
@@ -49,7 +50,7 @@ impl Probe {
         Self {
             platform,
             first_run: setup::first_run(),
-            checks: setup::run_checks(),
+            checks: setup::run_checks(words),
         }
     }
 
@@ -259,7 +260,9 @@ impl OnboardingView {
     /// credentials (by id): the provider check follows it from now on,
     /// instead of reading `auth.json`, `models.json` and the environment.
     pub fn adopt_signed_in(&mut self, configured: &[&str], cx: &mut Context<Self>) {
-        let answer = gentle_core::setup::registry_sign_in(configured.iter().copied());
+        let answer = gentle_core::setup::registry_sign_in(configured.iter().copied(), &|key| {
+            language::text(cx, key)
+        });
         if let Some(checks) = self.checks.as_mut() {
             with_registry(checks, &answer);
         }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use gentle_core::hydration::{INTERVALS, Reminder};
 use gpui_kit::*;
 
-use crate::shared::themes;
+use crate::shared::{language, themes};
 
 mod drops;
 
@@ -21,15 +21,26 @@ const KEY: &str = "hydration";
 /// so a timer that wakes a hair early can't count the same one twice.
 const SETTLE: Duration = Duration::from_secs(1);
 
-/// What Configuration and the card call each of [`INTERVALS`].
-pub const LABELS: [&str; INTERVALS.len()] =
-    ["20 min", "30 min", "45 min", "1 hour", "90 min", "2 hours"];
+/// The same intervals as catalog keys, for the card's text.
+const LABEL_KEYS: [&str; INTERVALS.len()] = [
+    "hydration.every.20",
+    "hydration.every.30",
+    "hydration.every.45",
+    "hydration.every.60",
+    "hydration.every.90",
+    "hydration.every.120",
+];
 
-pub fn label(minutes: u32) -> &'static str {
+/// What the reminder's card calls waiting `minutes`.
+pub fn label(cx: &App, minutes: u32) -> String {
+    language::text(cx, label_key(minutes))
+}
+
+fn label_key(minutes: u32) -> &'static str {
     INTERVALS
         .iter()
         .position(|m| *m == minutes)
-        .map_or("a while", |i| LABELS[i])
+        .map_or("hydration.every.other", |i| LABEL_KEYS[i])
 }
 
 pub struct Hydration {
@@ -126,5 +137,5 @@ fn schedule(cx: &mut App) {
 
 /// The reminder's paint for run `run`, over the whole window.
 pub fn overlay(run: u64, cx: &App) -> impl IntoElement {
-    drops::overlay(run, reminder(cx).every_minutes, cx.reduce_motion())
+    drops::overlay(run, reminder(cx).every_minutes, cx.reduce_motion(), cx)
 }

@@ -10,7 +10,9 @@ use gpui_kit::*;
 
 use super::{AFTER_INTRO, WelcomeView, finale};
 use crate::shared::banner::{Palette, WRITE, banner};
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// The client-drawn title bar (Windows, Linux) keeps its window controls
 /// visible above the screen; on macOS the screen fills the window under the
@@ -48,27 +50,18 @@ impl WelcomeView {
         let setup = self.setup.read(cx);
         let (title, line) = if setup.looking() {
             (
-                "Welcome to Gentle Shell.",
-                "Looking at what this machine already has…",
+                "welcome.heading.welcome_title",
+                "welcome.heading.welcome_line",
             )
         } else if setup.ready() && setup.needs_sign_in() {
             (
-                "You're ready.",
-                "Everything Gentle Shell needs is installed. Sign in to a model \
-                 provider now, or later from the chat.",
+                "welcome.heading.ready_title",
+                "welcome.heading.ready_sign_in_line",
             )
         } else if setup.ready() {
-            (
-                "You're ready.",
-                "Everything Gentle Shell needs is here. Open your first agent whenever \
-                 you like; the extras below make it better.",
-            )
+            ("welcome.heading.ready_title", "welcome.heading.ready_line")
         } else {
-            (
-                "Let's get you set up.",
-                "A few steps and you're in. Everything installs right here; anything \
-                 that needs your password opens in a terminal for you to run.",
-            )
+            ("welcome.heading.setup_title", "welcome.heading.setup_line")
         };
         let heading = v_flex()
             .items_center()
@@ -79,7 +72,7 @@ impl WelcomeView {
                     .line_height(rems(42. / 16.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(ui::fg())
-                    .child(title),
+                    .child(language::text(cx, title)),
             )
             .child(
                 div()
@@ -88,7 +81,7 @@ impl WelcomeView {
                     .text_center()
                     .line_height(rems(24. / 16.))
                     .text_color(ui::muted())
-                    .child(line),
+                    .child(language::text(cx, line)),
             );
         let delay = if self.intro_done {
             std::time::Duration::ZERO
@@ -105,15 +98,18 @@ impl WelcomeView {
         let checking = setup.checking();
         let can_install = setup.can_install();
         let (label, enabled) = if ready {
-            ("Continue", !busy)
+            (language::text(cx, "welcome.footer.continue"), !busy)
         } else if busy {
-            ("Installing…", false)
+            (language::text(cx, "welcome.footer.installing"), false)
         } else if can_install {
-            ("Install everything", !checking)
+            (
+                language::text(cx, "welcome.footer.install_everything"),
+                !checking,
+            )
         } else {
             // Only steps this screen can't run alone are left (sign in, a
             // terminal command): Continue waits for them.
-            ("Continue", false)
+            (language::text(cx, "welcome.footer.continue"), false)
         };
         let primary = Button::new("welcome-primary")
             .primary()
@@ -135,7 +131,7 @@ impl WelcomeView {
                 d.child(
                     Button::new("welcome-skip")
                         .ghost()
-                        .label("Skip for now")
+                        .label(language::text(cx, "welcome.footer.skip"))
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.enter(cx))),
                 )
@@ -144,7 +140,7 @@ impl WelcomeView {
                 Button::new("welcome-recheck")
                     .ghost()
                     .icon(Icon::new(IconName::RefreshCw))
-                    .label("Check again")
+                    .label(language::text(cx, "welcome.footer.check_again"))
                     .loading(checking)
                     .disabled(busy || checking)
                     .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
@@ -238,7 +234,7 @@ impl Render for WelcomeView {
                         .id("welcome-body")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .child(
                             v_flex()
                                 .w_full()

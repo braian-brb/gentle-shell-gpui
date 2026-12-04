@@ -12,36 +12,33 @@ use super::checks::{Tone, all_set, install_plan, is_ok, required_ok, status_text
 use super::{Mode, OnboardingEvent, OnboardingView};
 use crate::features::setup::{Check, Fix, Need, Status};
 use crate::shared::banner::pixel_rose;
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// Install output lines a running row shows.
 const LOG_LINES: usize = 8;
 
 impl OnboardingView {
-    fn render_hero(&self) -> Div {
+    fn render_hero(&self, cx: &App) -> Div {
         let checks = self.checks.as_deref();
         let done = checks.is_some_and(all_set);
         let (title, line) = match checks {
             None => (
-                "Welcome to Gentle Shell",
-                "Looking at what this machine already has…",
+                "onboarding.hero.welcome_title",
+                "onboarding.hero.welcome_line",
             ),
-            Some(checks) if !required_ok(checks) => (
-                "Let's get you set up",
-                "A few things Gentle Shell needs are missing. Install them here; anything \
-                 that needs your password opens in a terminal for you to run.",
-            ),
-            Some(_) if done => (
-                "You're all set",
-                "Everything Gentle Shell needs is here. Optional extras are below.",
-            ),
+            Some(checks) if !required_ok(checks) => {
+                ("onboarding.hero.setup_title", "onboarding.hero.setup_line")
+            }
+            Some(_) if done => ("onboarding.hero.set_title", "onboarding.hero.set_line"),
             Some(_) if self.first_run => (
-                "Welcome to Gentle Shell",
-                "Everything required is ready. The recommended extras below make it better.",
+                "onboarding.hero.welcome_title",
+                "onboarding.hero.ready_line",
             ),
             Some(_) => (
-                "Setup & requirements",
-                "Everything required is ready. The recommended extras below make it better.",
+                "onboarding.hero.embedded_title",
+                "onboarding.hero.ready_line",
             ),
         };
         let rose_size = if done { 88. } else { 56. };
@@ -67,7 +64,7 @@ impl OnboardingView {
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui::fg())
-                    .child(title),
+                    .child(language::text(cx, title)),
             )
             .child(
                 div()
@@ -75,7 +72,7 @@ impl OnboardingView {
                     .text_sm()
                     .text_center()
                     .text_color(ui::muted())
-                    .child(line),
+                    .child(language::text(cx, line)),
             )
             .child(
                 h_flex()
@@ -91,7 +88,7 @@ impl OnboardingView {
                                 .text_xs()
                                 .text_color(ui::faint())
                                 .child(Spinner::new().xsmall().color(ui::faint()))
-                                .child("Checking again…"),
+                                .child(language::text(cx, "onboarding.checking_again")),
                         )
                     }),
             )
@@ -117,10 +114,10 @@ impl OnboardingView {
             .text_color(color)
             .into_any_element()
         };
-        let label = self.chip_label(check);
+        let label = language::text(cx, self.chip_label(check));
         let action = self.render_action(check, index, cx);
         let log = self
-            .render_log(check, LOG_LINES)
+            .render_log(check, LOG_LINES, cx)
             .map(|log| log.ml(rems(32. / 16.)));
         let row = v_flex()
             .gap_2()
@@ -155,11 +152,16 @@ impl OnboardingView {
                                             .text_sm()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(ui::fg())
-                                            .child(check.title),
+                                            .child(language::text(cx, check.title)),
                                     )
                                     .child(ui::chip(label, if mine { ui::petal() } else { color })),
                             )
-                            .child(div().text_xs().text_color(ui::muted()).child(check.summary))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(ui::muted())
+                                    .child(language::text(cx, check.summary)),
+                            )
                             .child(
                                 div()
                                     .text_size(ui::code_rems(12.))
@@ -180,19 +182,19 @@ impl OnboardingView {
         .into_any_element()
     }
 
-    /// The chip `check` wears: Installing while its install runs, Checking
-    /// while the look after it does, else its status.
+    /// The key of the chip `check` wears: Installing while its install runs,
+    /// Checking while the look after it does, else its status.
     pub(super) fn chip_label(&self, check: &Check) -> &'static str {
         if self.installing == Some(check.id) {
-            "Installing"
+            "onboarding.chip.installing"
         } else if self.rechecking == Some(check.id) {
-            "Checking"
+            "onboarding.chip.checking"
         } else {
             match check.status {
-                Status::Ok(_) => "Ready",
-                Status::Missing(_) => "Missing",
-                Status::Outdated(_) => "Outdated",
-                Status::Failed(_) => "Failed",
+                Status::Ok(_) => "onboarding.chip.ready",
+                Status::Missing(_) => "onboarding.chip.missing",
+                Status::Outdated(_) => "onboarding.chip.outdated",
+                Status::Failed(_) => "onboarding.chip.failed",
             }
         }
     }
@@ -200,7 +202,7 @@ impl OnboardingView {
     /// The tail of `check`'s install output (`lines` at most) and its
     /// failure, while it installs (until the look after it lands) or after
     /// it failed; `None` otherwise.
-    pub(super) fn render_log(&self, check: &Check, lines: usize) -> Option<Div> {
+    pub(super) fn render_log(&self, check: &Check, lines: usize, cx: &App) -> Option<Div> {
         let mine = self.in_progress(check.id);
         let failure = self
             .failure
@@ -219,7 +221,11 @@ impl OnboardingView {
                 .font_family(ui::mono())
                 .text_size(ui::code_rems(12.))
                 .when(self.log.is_empty() && mine, |d| {
-                    d.child(div().text_color(ui::faint()).child("Starting…"))
+                    d.child(
+                        div()
+                            .text_color(ui::faint())
+                            .child(language::text(cx, "onboarding.log.starting")),
+                    )
                 })
                 .children(
                     self.log[start..]
@@ -252,11 +258,14 @@ impl OnboardingView {
                             Status::Failed(_) => IconName::RefreshCw,
                             _ => IconName::ArrowDown,
                         }))
-                        .label(match check.status {
-                            Status::Failed(_) => "Retry",
-                            Status::Outdated(_) => "Update",
-                            _ => "Install",
-                        })
+                        .label(language::text(
+                            cx,
+                            match check.status {
+                                Status::Failed(_) => "onboarding.action.retry",
+                                Status::Outdated(_) => "onboarding.action.update",
+                                _ => "onboarding.action.install",
+                            },
+                        ))
                         .loading(mine)
                         .disabled(busy)
                         .on_click(cx.listener(move |this, _, _, cx| this.install(id, cx)));
@@ -273,7 +282,7 @@ impl OnboardingView {
                             .small()
                             .ghost()
                             .icon(Icon::new(IconName::SquareTerminal))
-                            .label("Open terminal")
+                            .label(language::text(cx, "onboarding.action.terminal"))
                             .tooltip(command.clone())
                             .disabled(busy)
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -286,7 +295,7 @@ impl OnboardingView {
                         .small()
                         .primary()
                         .icon(Icon::new(IconName::KeyRound))
-                        .label("Sign in")
+                        .label(language::text(cx, "onboarding.action.sign_in"))
                         .disabled(busy)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(OnboardingEvent::SignIn))),
                 ),
@@ -301,9 +310,9 @@ impl OnboardingView {
             .when(self.mode == Mode::Screen, |column| column.px_6().pb_2());
         let mut index = 0;
         for (need, label) in [
-            (Need::Required, "Required"),
-            (Need::Recommended, "Recommended"),
-            (Need::Optional, "Optional"),
+            (Need::Required, "onboarding.group.required"),
+            (Need::Recommended, "onboarding.group.recommended"),
+            (Need::Optional, "onboarding.group.optional"),
         ] {
             let group: Vec<&Check> = checks.iter().filter(|c| c.need == need).collect();
             if group.is_empty() {
@@ -319,7 +328,11 @@ impl OnboardingView {
             column = column.child(
                 v_flex()
                     .gap_2()
-                    .child(div().px_1().child(ui::section_label(label)))
+                    .child(
+                        div()
+                            .px_1()
+                            .child(ui::section_label(language::text(cx, label))),
+                    )
                     .child(
                         ui::island(cx)
                             .p(rems(6. / 16.))
@@ -344,7 +357,7 @@ impl OnboardingView {
                     .small()
                     .ghost()
                     .icon(Icon::new(IconName::RefreshCw))
-                    .label("Check again")
+                    .label(language::text(cx, "onboarding.footer.check_again"))
                     .loading(self.checking)
                     .disabled(busy || self.checking)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -355,7 +368,7 @@ impl OnboardingView {
                     Button::new("onboarding-skip")
                         .small()
                         .ghost()
-                        .label("Skip for now")
+                        .label(language::text(cx, "onboarding.footer.skip"))
                         .disabled(busy)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(OnboardingEvent::Close))),
                 )
@@ -366,11 +379,14 @@ impl OnboardingView {
                         .small()
                         .primary()
                         .icon(Icon::new(IconName::ArrowDown))
-                        .label(if busy {
-                            "Installing…"
-                        } else {
-                            "Install everything"
-                        })
+                        .label(language::text(
+                            cx,
+                            if busy {
+                                "onboarding.footer.installing"
+                            } else {
+                                "onboarding.footer.install_everything"
+                            },
+                        ))
                         .loading(busy)
                         .disabled(busy || self.checking)
                         .on_click(cx.listener(|this, _, _, cx| this.install_all(cx))),
@@ -380,7 +396,7 @@ impl OnboardingView {
                 let button = Button::new("onboarding-continue")
                     .small()
                     .icon(Icon::new(IconName::ArrowRight))
-                    .label("Continue")
+                    .label(language::text(cx, "onboarding.footer.continue"))
                     .disabled(busy || !ready)
                     .on_click(cx.listener(|this, _, _, cx| this.finish(cx)));
                 if plan.is_empty() && !busy {
@@ -409,7 +425,7 @@ impl OnboardingView {
                     .small()
                     .ghost()
                     .icon(Icon::new(IconName::RefreshCw))
-                    .label("Check again")
+                    .label(language::text(cx, "onboarding.footer.check_again"))
                     .loading(self.checking)
                     .disabled(busy || self.checking)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -420,11 +436,14 @@ impl OnboardingView {
                         .small()
                         .primary()
                         .icon(Icon::new(IconName::ArrowDown))
-                        .label(if busy {
-                            "Installing…"
-                        } else {
-                            "Install everything"
-                        })
+                        .label(language::text(
+                            cx,
+                            if busy {
+                                "onboarding.footer.installing"
+                            } else {
+                                "onboarding.footer.install_everything"
+                            },
+                        ))
                         .loading(busy)
                         .disabled(busy || self.checking)
                         .on_click(cx.listener(|this, _, _, cx| this.install_all(cx))),
@@ -446,7 +465,7 @@ impl Render for OnboardingView {
                 .text_sm()
                 .text_color(ui::muted())
                 .child(Spinner::new().small().color(ui::petal()))
-                .child("Checking Node, Gentle Shell and the rest…")
+                .child(language::text(cx, "onboarding.looking"))
                 .into_any_element(),
             Some(checks) => self.render_checks(checks, cx).into_any_element(),
         };
@@ -472,8 +491,8 @@ impl Render for OnboardingView {
                             .id("onboarding-body")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .child(self.render_hero())
+                            .scroll_y()
+                            .child(self.render_hero(cx))
                             .child(body),
                     )
                     .child(self.render_footer(cx))

@@ -16,7 +16,9 @@ use gpui_kit::*;
 use super::{Hub, HubStatus, hub};
 use crate::features::browser::WebSurface;
 use crate::shared::floating::{self, CardState, DragKind, Mode};
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// The docked column's width; a phone fits with its controls.
 pub const DOCK_WIDTH: f32 = 400.;
@@ -509,9 +511,10 @@ impl DevicePanel {
                             .group_hover("device-tab", |s| s.visible())
                             .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
                             .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Close tab · the device keeps running",
-                                )
+                                gpui_kit::component::tooltip::Tooltip::new(language::text(
+                                    cx,
+                                    "devices.tab.close_tip",
+                                ))
                                 .build(window, cx)
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -526,7 +529,7 @@ impl DevicePanel {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Plus))
-                    .tooltip("Open a simulator or emulator")
+                    .tooltip(language::text(cx, "devices.add_tip"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.picking = !this.picking || this.tabs.is_empty();
                         this.hub.update(cx, |hub, cx| hub.refresh(cx));
@@ -566,7 +569,11 @@ impl DevicePanel {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Power))
-                                .tooltip(format!("Shut down {}", tab.device.name))
+                                .tooltip(format!(
+                                    "{} {}",
+                                    language::text(cx, "devices.shutdown.prefix"),
+                                    tab.device.name
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| this.shut_down_active(cx)))
                         })
                     }))
@@ -580,9 +587,13 @@ impl DevicePanel {
                                 IconName::PanelRight
                             }))
                             .tooltip(if preferred_docked {
-                                if docked { "Float" } else { "Keep floating" }
+                                if docked {
+                                    language::text(cx, "devices.mode.float")
+                                } else {
+                                    language::text(cx, "devices.mode.keep_floating")
+                                }
                             } else {
-                                "Dock to the right"
+                                language::text(cx, "devices.mode.dock")
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_mode(
@@ -600,7 +611,7 @@ impl DevicePanel {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Minus))
-                            .tooltip("Hide · devices keep running")
+                            .tooltip(language::text(cx, "devices.hide_tip"))
                             .on_click(cx.listener(|this, _, _, cx| this.hide(cx))),
                     ),
             )
@@ -620,7 +631,7 @@ impl DevicePanel {
                     .p_3()
                     .text_xs()
                     .text_color(ui::muted())
-                    .child("No simulators or emulators yet: install Xcode (iOS) or Android Studio and create a virtual device."),
+                    .child(language::text(cx, "devices.picker.empty")),
             );
         }
         for (i, device) in devices.into_iter().enumerate() {
@@ -657,11 +668,11 @@ impl DevicePanel {
                             ),
                     )
                     .child(if booting {
-                        ui::chip("Booting", ui::champagne())
+                        ui::chip(language::text(cx, "devices.state.booting"), ui::champagne())
                     } else if running {
-                        ui::chip("Running", ui::success())
+                        ui::chip(language::text(cx, "devices.state.running"), ui::success())
                     } else {
-                        ui::chip("Off", ui::faint())
+                        ui::chip(language::text(cx, "devices.state.off"), ui::faint())
                     }),
             );
         }
@@ -689,7 +700,7 @@ impl DevicePanel {
                 .id("device-picker")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scroll_y()
                 .child(self.render_picker(cx))
                 .into_any_element();
         }
@@ -728,18 +739,17 @@ impl DevicePanel {
                     .items_center()
                     .justify_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(ui::muted())
-                            .child(format!("{} is off.", tab.device.name)),
-                    )
+                    .child(div().text_sm().text_color(ui::muted()).child(format!(
+                        "{} {}",
+                        tab.device.name,
+                        language::text(cx, "devices.body.off.suffix")
+                    )))
                     .child(
                         Button::new("device-boot")
                             .small()
                             .primary()
                             .icon(Icon::new(IconName::Play))
-                            .label("Start")
+                            .label(language::text(cx, "devices.body.start"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let device = device.clone();
                                 this.hub.update(cx, |hub, cx| hub.boot(device, cx));
@@ -747,7 +757,11 @@ impl DevicePanel {
                     )
                     .into_any_element()
             }
-            None => waiting(format!("Starting {}…", tab.device.name)),
+            None => waiting(format!(
+                "{} {}…",
+                language::text(cx, "devices.body.starting.prefix"),
+                tab.device.name
+            )),
         }
     }
 
@@ -883,20 +897,17 @@ impl HubNote {
                 .p_3()
                 .gap_2()
                 .child(Spinner::new().xsmall().color(ui::accent()))
-                .child(text("Starting the device hub…".into()))
+                .child(text(language::text(cx, "devices.hub.starting")))
                 .into_any_element(),
             Self::Off => v_flex()
                 .p_3()
                 .gap_2()
-                .child(text(
-                    "Turn on Use devices to see simulators and emulators here, live and touchable."
-                        .into(),
-                ))
+                .child(text(language::text(cx, "devices.hub.off")))
                 .child(
                     Button::new("device-settings")
                         .small()
                         .primary()
-                        .label("Configuration → Devices")
+                        .label(language::text(cx, "devices.hub.settings"))
                         .on_click(
                             cx.listener(|_, _, _, cx| cx.emit(DevicePanelEvent::OpenSettings)),
                         ),
@@ -911,7 +922,7 @@ impl HubNote {
                         .small()
                         .ghost()
                         .icon(Icon::new(IconName::RefreshCw))
-                        .label("Try again")
+                        .label(language::text(cx, "devices.hub.retry"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.hub.update(cx, |hub, cx| hub.ensure(cx));
                         })),

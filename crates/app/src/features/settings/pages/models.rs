@@ -13,7 +13,7 @@ pub(super) fn render(
 ) -> Div {
     v_flex()
         .gap_3()
-        .child(models::models_section(snapshot))
+        .child(models::models_section(snapshot, cx))
         .child(models::providers_section(snapshot, cx))
         .children(view.bridge_section(snapshot, cx))
 }

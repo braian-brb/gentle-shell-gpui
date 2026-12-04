@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::profiles::{Leave, ProfilesView, Tone};
+use crate::shared::language;
 use crate::shared::ui;
 
 impl ProfilesView {
@@ -59,18 +60,28 @@ impl ProfilesView {
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::GitBranch))
-                                    .label(if pinned_here { "Stop using in this repo" } else { "Use in this repo" })
-                                    .tooltip("Clone-local pin in the Git common dir; subagent launches here resolve it")
+                                    .label(if pinned_here {
+                                        language::text(cx, "profiles.footer.unpin_repo")
+                                    } else {
+                                        language::text(cx, "profiles.footer.pin_repo")
+                                    })
+                                    .tooltip(language::text(cx, "profiles.footer.pin_tip"))
                                     .disabled(disabled || self.pin.is_none())
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_repo_pin(cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_repo_pin(cx)),
+                                    ),
                             )
                             .child(
                                 Button::new("publish")
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::Upload))
-                                    .label(if declared_here { "Unpublish from repo" } else { "Publish to repo" })
-                                    .tooltip("Toggle the committed .pi/gentle-ai/profile.json declaration")
+                                    .label(if declared_here {
+                                        language::text(cx, "profiles.footer.unpublish")
+                                    } else {
+                                        language::text(cx, "profiles.footer.publish")
+                                    })
+                                    .tooltip(language::text(cx, "profiles.footer.publish_tip"))
                                     .disabled(disabled)
                                     .on_click(cx.listener(|this, _, _, cx| this.publish(cx))),
                             )
@@ -79,7 +90,7 @@ impl ProfilesView {
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::Unlink))
-                                    .label("Clear session binding")
+                                    .label(language::text(cx, "profiles.footer.clear_session"))
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|this, _, _, cx| this.clear_session(cx))),
                             ),
@@ -90,14 +101,20 @@ impl ProfilesView {
                             .gap_2()
                             .flex_wrap()
                             .when(unsaved > 0, |d| {
-                                d.child(ui::chip(format!("{unsaved} unsaved"), ui::warning()))
+                                d.child(ui::chip(
+                                    format!(
+                                        "{unsaved} {}",
+                                        language::text(cx, "profiles.footer.unsaved_suffix")
+                                    ),
+                                    ui::warning(),
+                                ))
                             })
                             .child(
                                 Button::new("save")
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::Check))
-                                    .label("Save")
+                                    .label(language::text(cx, "profiles.footer.save"))
                                     .disabled(disabled || unsaved == 0)
                                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                             )
@@ -106,28 +123,34 @@ impl ProfilesView {
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::Star))
-                                    .label("Make default")
-                                    .tooltip("Default for new sessions: writes models.json, agent routing and settings.json")
+                                    .label(language::text(cx, "profiles.footer.make_default"))
+                                    .tooltip(language::text(cx, "profiles.footer.make_default_tip"))
                                     .disabled(disabled)
-                                    .on_click(cx.listener(|this, _, _, cx| this.request_make_default(cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.request_make_default(cx)),
+                                    ),
                             )
                             .child(
                                 Button::new("footer-close")
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::X))
-                                    .label("Close")
-                                    .on_click(cx.listener(|this, _, window, cx| this.leave(Leave::Close, window, cx))),
+                                    .label(language::text(cx, "profiles.footer.close"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.leave(Leave::Close, window, cx)
+                                    })),
                             )
                             .child(
                                 Button::new("use-session")
                                     .small()
                                     .primary()
                                     .icon(Icon::new(IconName::CircleCheck))
-                                    .label("Use in this session")
-                                    .tooltip("Switch this session's orchestrator to the profile (saves edits first)")
+                                    .label(language::text(cx, "profiles.footer.use_session"))
+                                    .tooltip(language::text(cx, "profiles.footer.use_session_tip"))
                                     .disabled(disabled)
-                                    .on_click(cx.listener(|this, _, _, cx| this.use_in_session(cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.use_in_session(cx)),
+                                    ),
                             ),
                     ),
             )

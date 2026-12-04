@@ -11,15 +11,16 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::popover::PopoverState;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationElement, AnimationExt as _, App, BoxShadow, Div, ElementId, EntityId,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, canvas, div,
-    ease_out_quint, point, px, rems, rgb,
+    Animation, AnimationElement, AnimationExt as _, App, AsKeystroke as _, BoxShadow, Div,
+    ElementId, EntityId, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyContext,
+    ParentElement as _, Pixels, Rems, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled, Window, canvas, div, ease_out_quint, point, px, rems, rgb,
 };
 
 use crate::shared::themes::{self, Glass, Theme, mix};
@@ -602,15 +603,86 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
         .child(text.into())
 }
 
-/// "Press ⌃C again to close" (`Ctrl+C` off macOS) for a double Ctrl+C's
-/// window: [`press_again_hint`].
-pub fn close_hint(id: u64, font: SharedString) -> impl IntoElement {
-    let chord = if cfg!(target_os = "macos") {
-        "⌃C"
-    } else {
-        "Ctrl+C"
+/// The scroll thumb's width: the conversation's rail and [`scrollbar`].
+pub const SCROLL_THUMB_WIDTH: f32 = 10.;
+
+/// The scroll thumb's `fg` opacity at rest, under the mouse and held.
+pub const SCROLL_THUMB_REST: f32 = 0.08;
+pub const SCROLL_THUMB_HOVER: f32 = 0.16;
+pub const SCROLL_THUMB_HELD: f32 = 0.2;
+
+/// A vertical scrollbar in the look of the conversation's thumb, shown
+/// while the mouse is over the area it scrolls. Lay it over that area
+/// (`absolute().inset_0()` in a `relative()` parent).
+pub fn scrollbar(handle: &gpui_kit::ScrollHandle) -> gpui_kit::component::scroll::Scrollbar {
+    use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
+    let thumb = |opacity: f32| {
+        move |style: ScrollbarThumbStyle| {
+            style
+                .bg(fg().opacity(opacity))
+                .width(px(SCROLL_THUMB_WIDTH))
+                .inset(px(2.))
+                .radius(px(SCROLL_THUMB_WIDTH / 2.))
+        }
     };
-    press_again_hint(id, format!("Press {chord} again to close").into(), font)
+    Scrollbar::vertical(handle)
+        .mode(ScrollbarMode::Hover)
+        .styles(|styles| {
+            styles
+                .thumb(thumb(SCROLL_THUMB_REST))
+                .thumb_hover(thumb(SCROLL_THUMB_HOVER))
+                .thumb_active(thumb(SCROLL_THUMB_HELD))
+        })
+}
+
+/// A scroll area under the window's scrollbar, for an area that keeps no
+/// scroll handle of its own: in place of `overflow_y_scroll()` /
+/// `overflow_scroll()`. An area that keeps one (a picker that scrolls to its
+/// cursor) tracks it and gets `.vertical_scrollbar(&handle)` on a
+/// `relative()` parent instead, as Engram does.
+///
+/// The bar follows the theme's [`ScrollbarMode`](gpui_kit::component::scroll::ScrollbarMode)
+/// like every other one. The edge bounce stays off: it would hold the wheel
+/// at an inner area's edge (a form in the conversation) instead of letting
+/// it scroll the area around it.
+///
+/// The area's size, flex and maximum height move to the wrapper the kit lays
+/// around it; its padding, gap and background stay on the scrolled content.
+/// One call site drawn several times under the same parent needs `.id(..)`.
+pub trait ScrollArea: gpui_kit::component::scroll::ScrollableElement + Sized {
+    #[track_caller]
+    fn scroll_y(self) -> gpui_kit::component::scroll::Scrollable<Self> {
+        self.overflow_y_scrollbar().scroll_bounce(false)
+    }
+
+    #[track_caller]
+    fn scroll_xy(self) -> gpui_kit::component::scroll::Scrollable<Self> {
+        self.overflow_scrollbar().scroll_bounce(false)
+    }
+}
+
+impl<E: gpui_kit::component::scroll::ScrollableElement> ScrollArea for E {}
+
+/// A double Ctrl+C's window ("Press ⌃C again to close"): [`press_again_hint`].
+///
+/// Its sentence is the interface's, not this helper's: [`close_hint_text`]
+/// spells it for this platform and its two callers (`session`, `terminal`)
+/// pass it in, the way they already do for [`press_again_hint`].
+pub fn close_hint(id: u64, text: SharedString, font: SharedString) -> impl IntoElement {
+    press_again_hint(id, text, font)
+}
+
+/// The close hint's sentence, spelled for this platform: `⌃C` on macOS,
+/// `Ctrl+C` where the keyboard prints Ctrl.
+pub fn close_hint_text(cx: &App) -> String {
+    crate::shared::language::text(
+        cx,
+        if cfg!(target_os = "macos") {
+            "ui.close_hint.mac"
+        } else {
+            "ui.close_hint.other"
+        },
+    )
 }
 
 /// A double press's `text` ("Press ⌃C again to close", "Press Esc again to
@@ -686,15 +758,6 @@ pub fn shortcut(key: &str) -> String {
     format!("{}{key}", shortcut_prefix())
 }
 
-/// Display a Cmd/Ctrl+Shift shortcut, such as `⌘⇧T` or `Ctrl+Shift+T`.
-pub fn shortcut_shift(key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("⌘⇧{key}")
-    } else {
-        format!("Ctrl+Shift+{key}")
-    }
-}
-
 /// A shortcut with genuinely different bindings on each platform.
 ///
 /// For example, tiled panes use `⌘D` but `Ctrl+Shift+D` off macOS.
@@ -704,6 +767,64 @@ pub const fn platform_shortcut(mac: &'static str, other: &'static str) -> &'stat
         mac
     } else {
         other
+    }
+}
+
+/// How the keys that run `action` read in a hint (`⌘K`, `Ctrl+Alt+K`, or a
+/// sequence such as `⌃Space ⇧B`), read from the live keymap, so a binding
+/// from the user's `keymap.json` shows as soon as it is bound. `context` is
+/// the key context the action is bound in (`None`: only bindings that work
+/// wherever focus is). A single chord shows before a sequence (the leader
+/// keys), and the binding that wins over the others; `None` when nothing
+/// runs it. Hand-written keys ([`shortcut`]) are only for keys no action
+/// is bound to.
+pub fn action_keys(
+    action: &dyn gpui_kit::Action,
+    context: Option<&str>,
+    cx: &App,
+) -> Option<SharedString> {
+    let stack: Vec<KeyContext> = context
+        .and_then(|c| KeyContext::parse(c).ok())
+        .into_iter()
+        .collect();
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    // Only bindings that still run the action: not unbound, not taken by
+    // a later binding of the same keys.
+    let live: Vec<_> = keymap
+        .bindings_for_action(action)
+        .filter(|binding| {
+            keymap
+                .bindings_for_input(binding.keystrokes(), &stack)
+                .0
+                .first()
+                .is_some_and(|winner| winner.action().partial_eq(action))
+        })
+        .collect();
+    let shown = live
+        .iter()
+        .rev()
+        .find(|binding| binding.keystrokes().len() == 1)
+        .or(live.last())?;
+    let keys: Vec<String> = shown
+        .keystrokes()
+        .iter()
+        .map(|key| Kbd::format(key.as_keystroke()))
+        .collect();
+    Some(keys.join(" ").into())
+}
+
+/// `text (keys)` with the keys from [`action_keys`], or `text` alone when
+/// nothing runs the action.
+pub fn with_action_keys(
+    text: &str,
+    action: &dyn gpui_kit::Action,
+    context: Option<&str>,
+    cx: &App,
+) -> SharedString {
+    match action_keys(action, context, cx) {
+        Some(keys) => format!("{text} ({keys})").into(),
+        None => SharedString::from(text.to_string()),
     }
 }
 
@@ -738,8 +859,14 @@ pub fn key_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> St
 }
 
 /// A footer legend entry: its key caps ([`kbd`] or [`key_button`]) and what
-/// they do, in `text_xs` `muted`.
-pub fn hint(keys: impl IntoIterator<Item = impl IntoElement>, label: &'static str) -> Div {
+/// they do, in `text_xs` `muted`. `label` is drawn as given, so a translated
+/// text fits: a static one passes as it is (`"close"`), a `String` from the
+/// catalog as itself.
+pub fn hint(
+    keys: impl IntoIterator<Item = impl IntoElement>,
+    label: impl Into<SharedString>,
+) -> Div {
+    let label: SharedString = label.into();
     h_flex()
         .flex_none()
         .gap_1()
@@ -921,6 +1048,40 @@ pub fn picker_row(
         })
 }
 
+/// The selected-row marker of lists and pickers.
+pub fn accent_bar() -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top(rems(6. / 16.))
+        .bottom(rems(6. / 16.))
+        .w(rems(3. / 16.))
+        .rounded_full()
+        .bg(accent())
+}
+
+/// A full-width choice row of a dialog list (an extension's select, a
+/// sign-in method): a hover surface, and the [`accent_bar`] on the keyboard
+/// cursor. The caller adds the content and the click handler.
+pub fn option_row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
+    use gpui_kit::InteractiveElement as _;
+    h_flex()
+        .id(id)
+        .relative()
+        .w_full()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .rounded_lg()
+        .cursor_pointer()
+        .text_size(rems(13. / 16.))
+        .text_color(fg())
+        .hover(|s| s.bg(surface_hover()))
+        .when(selected, |this| {
+            this.bg(surface_hover()).child(accent_bar())
+        })
+}
+
 /// What a key means inside a hand-made popover ([`PopoverKeys`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PopoverKey {
@@ -1061,10 +1222,13 @@ impl PopoverKeys {
 }
 
 /// Segmented toggle (tabs inside a well): one shared look for every
-/// "This project / All", "Agents / Activity", "Pro / Max" switch.
+/// "This project / All", "Agents / Activity", "Pro / Max" switch. `labels`
+/// are drawn as given, so a translated text fits: static ones pass as they
+/// are (`&["Off", "On"]`), owned ones as a slice of the texts (`&[String]`,
+/// `&Vec<String>`).
 pub fn segmented(
     id: &'static str,
-    labels: &[&'static str],
+    labels: &[impl Into<SharedString> + Clone],
     selected: Option<usize>,
     on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
 ) -> Div {
@@ -1081,6 +1245,7 @@ pub fn segmented(
         .border_1()
         .border_color(border())
         .children(labels.iter().enumerate().map(|(i, label)| {
+            let label: SharedString = label.clone().into();
             let active = Some(i) == selected;
             let on_select = on_select.clone();
             div()
@@ -1096,7 +1261,7 @@ pub fn segmented(
                     d.text_color(muted()).hover(|d| d.text_color(fg()))
                 })
                 .on_click(move |_, window, cx| on_select(&i, window, cx))
-                .child(*label)
+                .child(label)
         }))
 }
 
@@ -1160,7 +1325,13 @@ pub fn spring(t: f32) -> f32 {
 
 /// Fade and rise into place once, when first rendered. It slides with
 /// `relative().top()`, like [`pop_in`], so the rows around it don't move.
-pub fn appear(id: impl Into<ElementId>, element: Div) -> AnimationElement<Div> {
+/// Takes a row with an id too: a row with a `hover` style needs one, since
+/// GPUI redraws on the pointer entering or leaving only an element that keeps
+/// state (an id); without it the highlight waits for an unrelated redraw.
+pub fn appear<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+) -> AnimationElement<E> {
     element.with_animation(
         id,
         Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
@@ -1619,12 +1790,13 @@ fn orbit_every(color: Hsla, radius: Rems, delay: Duration) -> Div {
 /// A sidebar section tab: inactive sections are icons, the active one has a label.
 pub(crate) fn sidebar_section_tab(
     icon: IconName,
-    label: &'static str,
+    label: impl Into<SharedString>,
     count: usize,
     active: bool,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     h_flex()
-        .id(label)
+        .id(label.clone())
         .h(rems(26. / 16.))
         .min_w(rems(32. / 16.))
         .px_2()
@@ -1646,7 +1818,7 @@ pub(crate) fn sidebar_section_tab(
                     .text_size(rems(12.5 / 16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg())
-                    .child(label),
+                    .child(label.clone()),
             )
         })
         .when(count > 0, |d| {
@@ -1658,7 +1830,7 @@ pub(crate) fn sidebar_section_tab(
                     .child(count.to_string()),
             )
         })
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
 }
 
 /// The running tab's loading streak. Its absolute overlay never changes row
@@ -1834,6 +2006,65 @@ pub fn format_duration(ms: u64) -> String {
     } else {
         format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60)
     }
+}
+
+/// A thin progress ring (a `size` box, its track in `border_strong`) filled
+/// clockwise from the top to `fraction` (0 to 1) in `color`, on a soft
+/// disc while `hovered`: the context meter and task progress.
+pub fn progress_ring(fraction: f32, color: Hsla, hovered: bool, size: Rems) -> impl IntoElement {
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0., 1.)
+    } else {
+        0.
+    };
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let radius = bounds.size.width.min(bounds.size.height) * (17. / 25.) / 2. - px(1.5);
+            if hovered {
+                window.paint_quad(
+                    gpui_kit::fill(bounds, surface_hover().opacity(0.6))
+                        .corner_radii(bounds.size.width.min(bounds.size.height) / 2.),
+                );
+            }
+            let outer_radius = radius + px(1.);
+            let track_bounds = gpui_kit::Bounds::new(
+                point(center.x - outer_radius, center.y - outer_radius),
+                gpui_kit::size(outer_radius * 2., outer_radius * 2.),
+            );
+            window.paint_quad(
+                gpui_kit::outline(track_bounds, border_strong(), gpui_kit::BorderStyle::Solid)
+                    .border_widths(px(2.))
+                    .corner_radii(outer_radius),
+            );
+            let draw = |window: &mut Window, fraction: f32, color: Hsla| {
+                if fraction <= 0. {
+                    return;
+                }
+                let segments = (64. * fraction).ceil() as usize;
+                let mut path = gpui_kit::PathBuilder::stroke(px(2.));
+                for i in 0..=segments {
+                    let angle = -std::f32::consts::FRAC_PI_2
+                        + std::f32::consts::TAU * fraction * i as f32 / segments as f32;
+                    let point = point(
+                        center.x + radius * angle.cos(),
+                        center.y + radius * angle.sin(),
+                    );
+                    if i == 0 {
+                        path.move_to(point);
+                    } else {
+                        path.line_to(point);
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            };
+            draw(window, fraction, color);
+        },
+    )
+    .size(size)
 }
 
 #[cfg(test)]
@@ -2034,15 +2265,90 @@ mod tests {
 
     #[test]
     fn shortcuts_follow_the_platform_key_bindings() {
-        let (simple, shifted, special, prefix) = if cfg!(target_os = "macos") {
-            ("⌘K", "⌘⇧T", "⌘D", "⌘")
+        let (simple, special, prefix) = if cfg!(target_os = "macos") {
+            ("⌘K", "⌘D", "⌘")
         } else {
-            ("Ctrl+K", "Ctrl+Shift+T", "Ctrl+Shift+D", "Ctrl+")
+            ("Ctrl+K", "Ctrl+Shift+D", "Ctrl+")
         };
         assert_eq!(shortcut("K"), simple);
-        assert_eq!(shortcut_shift("T"), shifted);
         assert_eq!(platform_shortcut("⌘D", "Ctrl+Shift+D"), special);
         assert_eq!(shortcut_prefix(), prefix);
+    }
+
+    mod action_keys {
+        use gpui_kit::{KeyBinding, NoAction, TestAppContext};
+
+        use super::super::{action_keys, with_action_keys};
+
+        gpui_kit::actions!(ui_keys_test, [Chord, Sequence, InSession, Unbound]);
+
+        fn keys(
+            cx: &mut TestAppContext,
+            action: &dyn gpui_kit::Action,
+            context: Option<&str>,
+        ) -> Option<String> {
+            cx.update(|cx| action_keys(action, context, cx).map(|k| k.to_string()))
+        }
+
+        /// The chord shows rather than a later leader sequence for the same
+        /// action; a sequence shows whole when it is the only binding; a
+        /// binding in a context only for that context; nothing for an
+        /// unbound action.
+        #[gpui::test]
+        fn hints_read_the_bound_keys(cx: &mut TestAppContext) {
+            cx.update(|cx| {
+                cx.bind_keys([
+                    KeyBinding::new("ctrl-alt-k", Chord, None),
+                    KeyBinding::new("ctrl-space k", Chord, None),
+                    KeyBinding::new("ctrl-space shift-b", Sequence, None),
+                    KeyBinding::new("ctrl-alt-.", InSession, Some("GentleSession")),
+                ])
+            });
+            let (chord, sequence, session) = if cfg!(target_os = "macos") {
+                ("⌃⌥K", "⌃Space ⇧B", "⌃⌥.")
+            } else {
+                ("Ctrl+Alt+K", "Ctrl+Space Shift+B", "Ctrl+Alt+.")
+            };
+            assert_eq!(keys(cx, &Chord, None).as_deref(), Some(chord));
+            assert_eq!(keys(cx, &Sequence, None).as_deref(), Some(sequence));
+            assert_eq!(
+                keys(cx, &InSession, Some("GentleSession")).as_deref(),
+                Some(session)
+            );
+            assert_eq!(keys(cx, &InSession, None), None);
+            assert_eq!(keys(cx, &Unbound, None), None);
+            let labeled = cx.update(|cx| {
+                (
+                    with_action_keys("Commands", &Chord, None, cx).to_string(),
+                    with_action_keys("Nothing", &Unbound, None, cx).to_string(),
+                )
+            });
+            assert_eq!(labeled, (format!("Commands ({chord})"), "Nothing".into()));
+        }
+
+        /// A later binding (the user's keymap) shows instead of the
+        /// default; unbinding it brings the default back, and a chord taken
+        /// by another action no longer counts for this one.
+        #[gpui::test]
+        fn hints_follow_rebinding(cx: &mut TestAppContext) {
+            cx.update(|cx| {
+                cx.bind_keys([
+                    KeyBinding::new("ctrl-alt-k", Chord, None),
+                    KeyBinding::new("ctrl-alt-p", Chord, None),
+                ])
+            });
+            let (k, p) = if cfg!(target_os = "macos") {
+                ("⌃⌥K", "⌃⌥P")
+            } else {
+                ("Ctrl+Alt+K", "Ctrl+Alt+P")
+            };
+            assert_eq!(keys(cx, &Chord, None).as_deref(), Some(p));
+            cx.update(|cx| cx.bind_keys([KeyBinding::new("ctrl-alt-p", NoAction, None)]));
+            assert_eq!(keys(cx, &Chord, None).as_deref(), Some(k));
+            cx.update(|cx| cx.bind_keys([KeyBinding::new("ctrl-alt-k", Unbound, None)]));
+            assert_eq!(keys(cx, &Chord, None), None);
+            assert_eq!(keys(cx, &Unbound, None).as_deref(), Some(k));
+        }
     }
 
     #[test]

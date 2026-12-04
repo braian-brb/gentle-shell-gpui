@@ -5,7 +5,7 @@ use std::path::Path;
 
 use gentle_core::transcript::format_tokens;
 use gentle_core::usage::stats::{DayStats, ProviderStats, StatsRange, StatsSummary, format_cost};
-use gentle_core::usage::time::day_label;
+use gentle_core::usage::time::short_date;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
@@ -16,7 +16,7 @@ use gpui_kit::*;
 
 use super::{segmented, status_line};
 use crate::features::usage::{Metric, StatsSource, StatsState, UsageView};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 impl UsageView {
     pub(super) fn render_stats(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -27,12 +27,56 @@ impl UsageView {
                     .text_sm()
                     .text_color(ui::muted())
                     .child(Spinner::new().small().color(ui::muted()))
-                    .child("Reading session history…")
+                    .child(language::text(cx, "usage.loading.stats"))
                     .into_any_element();
             }
             StatsState::Loaded { source, summary } => (source, summary),
         };
-        let range_button = |id: &'static str, label: &'static str, range: StatsRange| {
+        // Every word the screen draws is resolved before the closures below,
+        // which hold `cx` themselves.
+        let range_label = language::text(cx, "usage.stats.range");
+        let range_all = language::text(cx, "usage.stats.range.all");
+        let range_month = language::text(cx, "usage.stats.range.30d");
+        let range_week = language::text(cx, "usage.stats.range.7d");
+        let mut notes = Vec::new();
+        match source {
+            StatsSource::Files { data, .. } => {
+                let skipped = data.skipped_large.len();
+                if skipped > 0 {
+                    let (prefix, suffix) = if skipped == 1 {
+                        (
+                            "usage.stats.notes.skipped.one_prefix",
+                            "usage.stats.notes.skipped.one_suffix",
+                        )
+                    } else {
+                        (
+                            "usage.stats.notes.skipped.other_prefix",
+                            "usage.stats.notes.skipped.other_suffix",
+                        )
+                    };
+                    notes.push(format!(
+                        "{} {skipped} {}",
+                        language::text(cx, prefix),
+                        language::text(cx, suffix)
+                    ));
+                }
+                if data.unreadable > 0 {
+                    notes.push(format!(
+                        "{} {}",
+                        data.unreadable,
+                        language::text(cx, "usage.stats.notes.unreadable")
+                    ));
+                }
+            }
+            StatsSource::Shell { notes: shell, .. } => {
+                notes.extend(shell.iter().map(|key| language::text(cx, key)));
+            }
+        }
+        let day_cost = match source {
+            StatsSource::Files { .. } => true,
+            StatsSource::Shell { day_cost, .. } => *day_cost,
+        };
+        let range_button = |id: &'static str, label: String, range: StatsRange| {
             Button::new(id)
                 .xsmall()
                 .ghost()
@@ -40,56 +84,33 @@ impl UsageView {
                 .label(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_range(range, cx)))
         };
-        let mut notes = Vec::new();
-        match source {
-            StatsSource::Files { data, .. } => {
-                if !data.skipped_large.is_empty() {
-                    notes.push(format!(
-                        "Skipped {} session file{} larger than 64 MiB.",
-                        data.skipped_large.len(),
-                        if data.skipped_large.len() == 1 {
-                            ""
-                        } else {
-                            "s"
-                        }
-                    ));
-                }
-                if data.unreadable > 0 {
-                    notes.push(format!(
-                        "{} session file(s) could not be read.",
-                        data.unreadable
-                    ));
-                }
-            }
-            StatsSource::Shell { notes: shell, .. } => notes.extend(shell.iter().cloned()),
-        }
-        let day_cost = match source {
-            StatsSource::Files { .. } => true,
-            StatsSource::Shell { day_cost, .. } => *day_cost,
-        };
+        let ranges = segmented()
+            .child(range_button("usage-range-all", range_all, StatsRange::All))
+            .child(range_button(
+                "usage-range-30d",
+                range_month,
+                StatsRange::Month,
+            ))
+            .child(range_button("usage-range-7d", range_week, StatsRange::Week));
+        let totals = Self::render_totals(summary, cx);
+        let chart = self.render_chart(summary, day_cost, cx);
+        let models = Self::render_models(summary);
+        let providers = summary.providers.as_deref().map(Self::render_providers);
+        let projects = Self::render_projects(summary);
         v_flex()
             .gap_4()
             .child(
                 h_flex()
                     .gap_2()
-                    .child(ui::section_label("Range"))
+                    .child(ui::section_label(range_label))
                     .child(div().flex_1())
-                    .child(
-                        segmented()
-                            .child(range_button("usage-range-all", "All time", StatsRange::All))
-                            .child(range_button(
-                                "usage-range-30d",
-                                "30 days",
-                                StatsRange::Month,
-                            ))
-                            .child(range_button("usage-range-7d", "7 days", StatsRange::Week)),
-                    ),
+                    .child(ranges),
             )
-            .child(Self::render_totals(summary))
-            .child(self.render_chart(summary, day_cost, cx))
-            .child(Self::render_models(summary))
-            .children(summary.providers.as_deref().map(Self::render_providers))
-            .child(Self::render_projects(summary))
+            .child(totals)
+            .child(chart)
+            .child(models)
+            .children(providers)
+            .child(projects)
             .children(
                 notes
                     .into_iter()
@@ -98,8 +119,8 @@ impl UsageView {
             .into_any_element()
     }
 
-    fn render_totals(summary: &StatsSummary) -> AnyElement {
-        let tile = |i: usize, label: &'static str, value: String, color: Hsla| {
+    fn render_totals(summary: &StatsSummary, cx: &App) -> AnyElement {
+        let tile = |i: usize, label: String, value: String, color: Hsla| {
             ui::appear(
                 ("usage-tile", i),
                 ui::card()
@@ -121,7 +142,7 @@ impl UsageView {
             )
         };
         let totals = &summary.totals;
-        let detail = |label: &'static str, value: u64| {
+        let detail = |label: String, value: u64| {
             h_flex()
                 .gap_1p5()
                 .text_xs()
@@ -140,13 +161,33 @@ impl UsageView {
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(tile(0, "Tokens", format_tokens(totals.total), ui::fg()))
-                    .child(tile(1, "Cost", format_cost(totals.cost), ui::champagne()))
-                    .child(tile(2, "Sessions", summary.sessions.to_string(), ui::fg()))
-                    .child(tile(3, "Messages", summary.messages.to_string(), ui::fg()))
+                    .child(tile(
+                        0,
+                        language::text(cx, "usage.stats.tile.tokens"),
+                        format_tokens(totals.total),
+                        ui::fg(),
+                    ))
+                    .child(tile(
+                        1,
+                        language::text(cx, "usage.stats.tile.cost"),
+                        format_cost(totals.cost),
+                        ui::champagne(),
+                    ))
+                    .child(tile(
+                        2,
+                        language::text(cx, "usage.stats.tile.sessions"),
+                        summary.sessions.to_string(),
+                        ui::fg(),
+                    ))
+                    .child(tile(
+                        3,
+                        language::text(cx, "usage.stats.tile.messages"),
+                        summary.messages.to_string(),
+                        ui::fg(),
+                    ))
                     .child(tile(
                         4,
-                        "Active days",
+                        language::text(cx, "usage.stats.tile.active_days"),
                         summary.active_days.to_string(),
                         ui::fg(),
                     )),
@@ -156,10 +197,22 @@ impl UsageView {
                     .gap_4()
                     .flex_wrap()
                     .px_1()
-                    .child(detail("input", totals.input))
-                    .child(detail("output", totals.output))
-                    .child(detail("cache read", totals.cache_read))
-                    .child(detail("cache write", totals.cache_write)),
+                    .child(detail(
+                        language::text(cx, "usage.stats.detail.input"),
+                        totals.input,
+                    ))
+                    .child(detail(
+                        language::text(cx, "usage.stats.detail.output"),
+                        totals.output,
+                    ))
+                    .child(detail(
+                        language::text(cx, "usage.stats.detail.cache_read"),
+                        totals.cache_read,
+                    ))
+                    .child(detail(
+                        language::text(cx, "usage.stats.detail.cache_write"),
+                        totals.cache_write,
+                    )),
             )
             .into_any_element()
     }
@@ -192,12 +245,12 @@ impl UsageView {
         let first = summary
             .daily
             .first()
-            .map(|d| day_label(d.day))
+            .map(|d| short_date(d.day, &|key| language::text(cx, key)))
             .unwrap_or_default();
         let last = summary
             .daily
             .last()
-            .map(|d| day_label(d.day))
+            .map(|d| short_date(d.day, &|key| language::text(cx, key)))
             .unwrap_or_default();
         let bar_color = match metric {
             Metric::Tokens => ui::accent(),
@@ -241,7 +294,7 @@ impl UsageView {
                         let fraction = if max > 0.0 { (v / max) as f32 } else { 0.0 };
                         let mut tip = format!(
                             "{} · {} tokens",
-                            day_label(day.day),
+                            short_date(day.day, &|key| language::text(cx, key)),
                             format_tokens(day.tokens)
                         );
                         if day_cost {
@@ -341,8 +394,10 @@ impl UsageView {
             })
     }
 
-    fn table_row() -> Div {
+    /// A table row; `id` lets it light up as the pointer enters it.
+    fn table_row(id: impl Into<ElementId>) -> Stateful<Div> {
         h_flex()
+            .id(id)
             .px_2()
             .py_1p5()
             .gap_2()
@@ -370,7 +425,7 @@ impl UsageView {
                 .children(summary.models.iter().enumerate().map(|(i, model)| {
                     ui::appear(
                         ("usage-model", i),
-                        Self::table_row()
+                        Self::table_row(("usage-model-row", i))
                             .child(
                                 h_flex()
                                     .flex_1()
@@ -424,7 +479,7 @@ impl UsageView {
                 .children(providers.iter().enumerate().map(|(i, provider)| {
                     ui::appear(
                         ("usage-provider", i),
-                        Self::table_row()
+                        Self::table_row(("usage-provider-row", i))
                             .child(
                                 div()
                                     .flex_1()
@@ -470,7 +525,7 @@ impl UsageView {
                     };
                     ui::appear(
                         ("usage-project", i),
-                        Self::table_row()
+                        Self::table_row(("usage-project-row", i))
                             .child(
                                 h_flex()
                                     .flex_1()

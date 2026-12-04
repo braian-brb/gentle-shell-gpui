@@ -10,6 +10,8 @@ members = [
     "crates/claude-direct",
     "crates/rpc-check",
 ]
+# Patched copies of crates.io crates (see [patch.crates-io]), not our code.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.30"
@@ -24,6 +26,16 @@ async-channel = "2.5"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+
+# Each entry is the exact crates.io source plus a minimal fix, kept until a
+# semver-compatible release upstream makes it unnecessary.
+[patch.crates-io]
+# 0.3.0 decodes unescaped compound text as UTF-8 instead of Latin-1, and
+# zed-xim (GPUI's X11 input method client) panics on the error: a dead key
+# (´) through ibus over XIM closed the app (#413). Upstream fixed it in 0.4.0,
+# which zed-xim 0.4.0-zed (`^0.3`) can't use; no 0.3.x fix is published:
+# https://github.com/Riey/xim-rs/issues/57
+xim-ctext = { path = "vendor/xim-ctext" }
 
 [profile.dev]
 debug = "line-tables-only"

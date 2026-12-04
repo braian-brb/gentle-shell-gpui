@@ -16,6 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use super::paint::{self, Affine, Chrome, Item};
 use super::pointer::{ERASER, Gesture};
 use super::*;
+use crate::shared::language;
 use crate::shared::ui;
 
 const MINIMAP_W: f32 = 180.;
@@ -528,24 +529,72 @@ impl CanvasView {
             IconName::Square
         };
         let geo_tip = if self.geo_tool == Tool::Ellipse {
-            "Ellipse (O) · click again for rectangle"
+            language::text(cx, "canvas.tip.ellipse")
         } else {
-            "Rectangle (R) · click again for ellipse"
+            language::text(cx, "canvas.tip.rectangle")
         };
-        let tools: [(Tool, IconName, &'static str); 13] = [
-            (Tool::Select, IconName::MousePointer2, "Select (V)"),
-            (Tool::Lasso, IconName::Lasso, "Lasso (S)"),
-            (Tool::Hand, IconName::Hand, "Hand (H, or hold Space)"),
-            (Tool::Pen, IconName::Pen, "Pen (P)"),
-            (Tool::Highlighter, IconName::Highlighter, "Highlighter (M)"),
-            (Tool::Eraser, IconName::Eraser, "Eraser (E)"),
-            (Tool::Laser, IconName::WandSparkles, "Laser pointer (K)"),
+        let tools: [(Tool, IconName, String); 13] = [
+            (
+                Tool::Select,
+                IconName::MousePointer2,
+                language::text(cx, "canvas.tip.select"),
+            ),
+            (
+                Tool::Lasso,
+                IconName::Lasso,
+                language::text(cx, "canvas.tip.lasso"),
+            ),
+            (
+                Tool::Hand,
+                IconName::Hand,
+                language::text(cx, "canvas.tip.hand"),
+            ),
+            (
+                Tool::Pen,
+                IconName::Pen,
+                language::text(cx, "canvas.tip.pen"),
+            ),
+            (
+                Tool::Highlighter,
+                IconName::Highlighter,
+                language::text(cx, "canvas.tip.highlighter"),
+            ),
+            (
+                Tool::Eraser,
+                IconName::Eraser,
+                language::text(cx, "canvas.tip.eraser"),
+            ),
+            (
+                Tool::Laser,
+                IconName::WandSparkles,
+                language::text(cx, "canvas.tip.laser"),
+            ),
             (self.geo_tool, geo_icon, geo_tip),
-            (Tool::Arrow, IconName::MoveUpRight, "Arrow (A)"),
-            (Tool::Line, IconName::Slash, "Line (L)"),
-            (Tool::Text, IconName::Type, "Text (T)"),
-            (Tool::Note, IconName::StickyNote, "Sticky note (N)"),
-            (Tool::Image, IconName::Image, "Image"),
+            (
+                Tool::Arrow,
+                IconName::MoveUpRight,
+                language::text(cx, "canvas.tip.arrow"),
+            ),
+            (
+                Tool::Line,
+                IconName::Slash,
+                language::text(cx, "canvas.tip.line"),
+            ),
+            (
+                Tool::Text,
+                IconName::Type,
+                language::text(cx, "canvas.tip.text"),
+            ),
+            (
+                Tool::Note,
+                IconName::StickyNote,
+                language::text(cx, "canvas.tip.note"),
+            ),
+            (
+                Tool::Image,
+                IconName::Image,
+                language::text(cx, "canvas.tip.image"),
+            ),
         ];
         let current = self.tool;
         h_flex()
@@ -576,7 +625,7 @@ impl CanvasView {
                             "canvas-agent",
                             IconName::Bot,
                             self.agent_shown(),
-                            "Agent: reads, sees and draws on this canvas",
+                            language::text(cx, "canvas.agent.tip"),
                         )
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_agent(window, cx))),
                     )
@@ -589,7 +638,7 @@ impl CanvasView {
                                 IconName::LockOpen
                             },
                             self.tool_lock,
-                            "Keep the tool after drawing",
+                            language::text(cx, "canvas.tool_lock.tip"),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.tool_lock = !this.tool_lock;
@@ -619,19 +668,34 @@ impl CanvasView {
             .left_4()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                tool_button("canvas-undo", IconName::Undo2, false, "Undo")
-                    .when(!self.history.can_undo(), |d| d.opacity(0.4))
-                    .on_click(cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx))),
+                tool_button(
+                    "canvas-undo",
+                    IconName::Undo2,
+                    false,
+                    language::text(cx, "canvas.undo"),
+                )
+                .when(!self.history.can_undo(), |d| d.opacity(0.4))
+                .on_click(cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx))),
             )
             .child(
-                tool_button("canvas-redo", IconName::Redo2, false, "Redo")
-                    .when(!self.history.can_redo(), |d| d.opacity(0.4))
-                    .on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx))),
+                tool_button(
+                    "canvas-redo",
+                    IconName::Redo2,
+                    false,
+                    language::text(cx, "canvas.redo"),
+                )
+                .when(!self.history.can_redo(), |d| d.opacity(0.4))
+                .on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx))),
             )
             .child(div().w(px(1.)).h(px(18.)).mx_1().bg(ui::border()))
             .child(
-                tool_button("canvas-zoom-out", IconName::Minus, false, "Zoom out (−)")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_center(0.8, cx))),
+                tool_button(
+                    "canvas-zoom-out",
+                    IconName::Minus,
+                    false,
+                    language::text(cx, "canvas.zoom_out"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.zoom_center(0.8, cx))),
             )
             .child(
                 div()
@@ -647,27 +711,44 @@ impl CanvasView {
                     .text_color(ui::muted())
                     .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Zoom to 100% (⇧0)")
-                            .build(window, cx)
+                        gpui_kit::component::tooltip::Tooltip::new(language::text(
+                            cx,
+                            "canvas.zoom_reset_tip",
+                        ))
+                        .build(window, cx)
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_to(1., cx)))
                     .child(format!("{zoom}%")),
             )
             .child(
-                tool_button("canvas-zoom-in", IconName::Plus, false, "Zoom in (=)")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_center(1.25, cx))),
+                tool_button(
+                    "canvas-zoom-in",
+                    IconName::Plus,
+                    false,
+                    language::text(cx, "canvas.zoom_in"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.zoom_center(1.25, cx))),
             )
             .child(
-                tool_button("canvas-fit", IconName::Scan, false, "Zoom to fit (⇧1)")
-                    .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
+                tool_button(
+                    "canvas-fit",
+                    IconName::Scan,
+                    false,
+                    language::text(cx, "canvas.fit_tip"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
             )
             .child(
-                tool_button("canvas-minimap", IconName::Map, self.minimap, "Minimap").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.minimap = !this.minimap;
-                        cx.notify();
-                    }),
-                ),
+                tool_button(
+                    "canvas-minimap",
+                    IconName::Map,
+                    self.minimap,
+                    language::text(cx, "canvas.minimap"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.minimap = !this.minimap;
+                    cx.notify();
+                })),
             )
             .child(div().w(px(1.)).h(px(18.)).mx_1().bg(ui::border()))
             .child(
@@ -676,8 +757,8 @@ impl CanvasView {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::Ellipsis))
-                        .dropdown_menu(move |menu, _, _| {
-                            let entry = |label: &'static str,
+                        .dropdown_menu(move |menu, _, cx| {
+                            let entry = |label: String,
                                          run: fn(
                                 &mut CanvasView,
                                 &mut Window,
@@ -688,16 +769,27 @@ impl CanvasView {
                                     let _ = weak.update(cx, |this, cx| run(this, window, cx));
                                 })
                             };
-                            menu.item(entry("Select all", |this, window, cx| {
-                                this.select_all(&SelectAll, window, cx)
-                            }))
-                            .item(entry("Bring to front", |this, _, cx| {
-                                this.reorder(true, cx)
-                            }))
-                            .item(entry("Send to back", |this, _, cx| this.reorder(false, cx)))
-                            .item(entry("Zoom to fit", |this, _, cx| this.fit(cx)))
+                            menu.item(entry(
+                                language::text(cx, "canvas.menu.select_all"),
+                                |this, window, cx| this.select_all(&SelectAll, window, cx),
+                            ))
+                            .item(entry(
+                                language::text(cx, "canvas.menu.bring_front"),
+                                |this, _, cx| this.reorder(true, cx),
+                            ))
+                            .item(entry(
+                                language::text(cx, "canvas.menu.send_back"),
+                                |this, _, cx| this.reorder(false, cx),
+                            ))
+                            .item(entry(
+                                language::text(cx, "canvas.menu.fit"),
+                                |this, _, cx| this.fit(cx),
+                            ))
                             .separator()
-                            .item(entry("Clear canvas", |this, _, cx| this.clear(cx)))
+                            .item(entry(
+                                language::text(cx, "canvas.menu.clear"),
+                                |this, _, cx| this.clear(cx),
+                            ))
                         }),
                 ),
             )
@@ -743,7 +835,7 @@ impl CanvasView {
         } else {
             style.color
         };
-        let row = |label: &'static str| {
+        let row = |label: String| {
             h_flex().gap_1().child(
                 div()
                     .w(px(56.))
@@ -768,7 +860,11 @@ impl CanvasView {
                         .when(active, |d| d.border_2().border_color(ui::accent()))
                         .hover(|d| d.bg(ui::surface_hover()))
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(c.name()).build(window, cx)
+                            gpui_kit::component::tooltip::Tooltip::new(language::text(
+                                cx,
+                                c.label_key(),
+                            ))
+                            .build(window, cx)
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let fill = this.picks_fill_color();
@@ -840,8 +936,12 @@ impl CanvasView {
                 .h(px(18.)),
             )
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(format!("{}: {}", p.name(), p.hint()))
-                    .build(window, cx)
+                gpui_kit::component::tooltip::Tooltip::new(format!(
+                    "{}: {}",
+                    language::text(cx, p.name_key()),
+                    language::text(cx, p.hint_key())
+                ))
+                .build(window, cx)
             })
             .on_click(cx.listener(move |this, _, _, cx| this.restyle(move |s| s.pen = p, cx)))
         });
@@ -889,21 +989,20 @@ impl CanvasView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // Only shapes with an inside have a fill to pick a color for.
             .when(controls.fill, |d| {
+                let tabs = vec![
+                    language::text(cx, "canvas.style.tab_stroke"),
+                    language::text(cx, "canvas.style.tab_fill"),
+                ];
                 d.child(
-                    ui::segmented(
-                        "canvas-style-tab",
-                        &["Stroke", "Fill"],
-                        Some(usize::from(fill_tab)),
-                        {
-                            let weak = cx.entity().downgrade();
-                            move |i, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.fill_tab = *i == 1;
-                                    cx.notify();
-                                });
-                            }
-                        },
-                    )
+                    ui::segmented("canvas-style-tab", &tabs, Some(usize::from(fill_tab)), {
+                        let weak = cx.entity().downgrade();
+                        move |i, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.fill_tab = *i == 1;
+                                cx.notify();
+                            });
+                        }
+                    })
                     .w_full()
                     .justify_center(),
                 )
@@ -911,12 +1010,18 @@ impl CanvasView {
             .when(controls.color || controls.fill, |d| {
                 d.child(v_flex().gap(px(2.)).px_1().children(colors))
             })
-            .when(controls.fill, |d| d.child(row("Fill").children(fills)))
-            .when(controls.opacity, |d| {
-                d.child(row("Opacity").children(opacities))
+            .when(controls.fill, |d| {
+                d.child(row(language::text(cx, "canvas.style.fill")).children(fills))
             })
-            .when(controls.pen, |d| d.child(row("Pen").children(pens)))
-            .when(controls.size, |d| d.child(row("Size").children(sizes)))
+            .when(controls.opacity, |d| {
+                d.child(row(language::text(cx, "canvas.style.opacity")).children(opacities))
+            })
+            .when(controls.pen, |d| {
+                d.child(row(language::text(cx, "canvas.style.pen")).children(pens))
+            })
+            .when(controls.size, |d| {
+                d.child(row(language::text(cx, "canvas.style.size")).children(sizes))
+            })
     }
 
     // ── Minimap ────────────────────────────────────────────────────────────
@@ -1033,8 +1138,9 @@ fn tool_button(
     id: impl Into<ElementId>,
     icon: IconName,
     active: bool,
-    tip: &'static str,
+    tip: impl Into<SharedString>,
 ) -> Stateful<Div> {
+    let tip: SharedString = tip.into();
     div()
         .id(id)
         .size(px(32.))
@@ -1051,7 +1157,7 @@ fn tool_button(
             ui::fg().opacity(0.85)
         }))
         .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
 }
 

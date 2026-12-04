@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BINARY, Problem};
+use super::{BINARY, Problem, Words};
 use gentle_core::version::{is_newer, stable_parts};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,17 +134,24 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 }
 
 /// Refuse anything but an exact match with the published digest.
-pub(super) fn verify_digest(name: &str, actual: &str, sums: &str) -> Result<(), Problem> {
+pub(super) fn verify_digest(
+    name: &str,
+    actual: &str,
+    sums: &str,
+    words: &Words,
+) -> Result<(), Problem> {
     let expected = expected_digest(sums, name).ok_or_else(|| {
         Problem::new(format!(
-            "SHA256SUMS has no entry for {name}; refusing to install an unverified download."
+            "{} {name}; refusing to install an unverified download.",
+            words.sums_no_entry
         ))
     })?;
     if actual.eq_ignore_ascii_case(&expected) {
         Ok(())
     } else {
         Err(Problem::new(format!(
-            "{name} failed verification (sha256 {actual}, expected {expected}); nothing was installed."
+            "{name} {} {actual}, {} {expected}{}",
+            words.verification_failed, words.expected, words.nothing_installed
         )))
     }
 }
@@ -278,9 +285,10 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         let sums = format!("{}  app.zip\n", digest.to_uppercase());
-        assert!(verify_digest("app.zip", &digest, &sums).is_ok());
+        let words = Words::english();
+        assert!(verify_digest("app.zip", &digest, &sums, &words).is_ok());
         let wrong = hex(&Sha256::digest(b"abd"));
-        assert!(verify_digest("app.zip", &wrong, &sums).is_err());
-        assert!(verify_digest("other.zip", &digest, &sums).is_err());
+        assert!(verify_digest("app.zip", &wrong, &sums, &words).is_err());
+        assert!(verify_digest("other.zip", &digest, &sums, &words).is_err());
     }
 }

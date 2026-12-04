@@ -34,14 +34,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gentle_core::profiles::{
-    ORCHESTRATOR, OrchestratorMode, PinStatus, ProfilesFile, RouteEntry, Routing, assignment_names,
-    evaluate_pin,
+    ClaudeAccounts, ORCHESTRATOR, OrchestratorMode, PinStatus, ProfilesFile, RouteEntry, Routing,
+    assignment_names, evaluate_pin,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use pi_rpc::desktop_rpc::{ConfigStore, ConfigWrite, DesktopMethod, SetConfigResult};
 
 use crate::features::session::{ReadOutcome, ReadRequest, ReadSupport, ReadTicket, SessionView};
+use crate::shared::language;
 
 mod actions;
 mod apply;
@@ -60,6 +61,7 @@ pub use gentle_core::profiles::ModelChoice;
 
 use apply::DefaultPlan;
 use env::{ConfigPort, Env, Landed, Remote, SCREEN_STORES, discover_agents};
+pub(crate) use files::read_claude_accounts;
 use files::{
     Loaded, RpcLoad, load_screen, orchestrator_route, profiles_write, read_orchestrator_settings,
     reported_names, rpc_load,
@@ -214,6 +216,11 @@ pub struct ProfilesView {
     /// The profile the tab's session is bound to (see
     /// [`SessionView::session_profile`]).
     in_session: Option<String>,
+    /// Gentle Shell's Claude account per profile (names only), when its
+    /// `claude-profile-accounts.json` exists and reads.
+    claude_accounts: Option<ClaudeAccounts>,
+    /// The read of that file in flight.
+    _accounts_read: Task<()>,
     selected: Option<String>,
     stored: Routing,
     draft: Routing,
@@ -255,8 +262,9 @@ impl ProfilesView {
     ) -> Self {
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("profile-name"));
         let custom_input = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model"));
-        let model_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search models or providers…"));
+        let model_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "profiles.search_models"))
+        });
         let weak = cx.entity().downgrade();
         let mut subscriptions = vec![
             cx.subscribe(&model_search, |this, _, event: &InputEvent, cx| {
@@ -323,6 +331,8 @@ impl ProfilesView {
             notices: Vec::new(),
             pi_default: None,
             in_session,
+            claude_accounts: None,
+            _accounts_read: Task::ready(()),
             selected: None,
             stored: Routing::default(),
             draft: Routing::default(),
@@ -387,6 +397,7 @@ impl ProfilesView {
     /// profile survive when that profile still exists. Which path reads them
     /// is decided here, once, from what the tab's Shell reports.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.read_claude_accounts(cx);
         match self.backend {
             Backend::Legacy => return self.reload_files(cx),
             Backend::Rpc(_) => return self.reload_rpc(cx),
@@ -413,10 +424,7 @@ impl ProfilesView {
                     let _ = this.update(cx, |this, cx| {
                         if matches!(this.backend, Backend::Undecided) {
                             this.loading = false;
-                            this.error = Some(
-                                "Gentle Shell has not reported yet whether it serves its configuration to Desktop. Retry once the tab has finished starting."
-                                    .into(),
-                            );
+                            this.error = Some(language::text(cx, "profiles.error.not_reported"));
                             cx.notify();
                         }
                     });
@@ -424,13 +432,28 @@ impl ProfilesView {
             }
             ConfigSupport::Unavailable => {
                 self.loading = false;
-                self.error = Some(
-                    "Gentle Desktop's channel failed in this tab, so Profiles cannot tell whether Gentle Shell owns the configuration. Restart the tab's Gentle Shell, then open Profiles again."
-                        .into(),
-                );
+                self.error = Some(language::text(cx, "profiles.error.channel_failed"));
             }
         }
         cx.notify();
+    }
+
+    /// Re-read which Claude account each profile uses. The file is Gentle
+    /// Shell's and never written here; a missing or unusable one shows
+    /// nothing.
+    fn read_claude_accounts(&mut self, cx: &mut Context<Self>) {
+        let agent = self.env.as_ref().map(|env| env.agent_home.clone());
+        let job = cx.background_executor().spawn(async move {
+            let agent = agent.unwrap_or_else(|| pi_rpc::resolve_homes().agent);
+            read_claude_accounts(&agent).and_then(Result::ok)
+        });
+        self._accounts_read = cx.spawn(async move |this, cx| {
+            let accounts = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.claude_accounts = accounts;
+                cx.notify();
+            });
+        });
     }
 
     /// The tab's session changed: follow its profile binding, decide the
@@ -462,7 +485,7 @@ impl ProfilesView {
                 for (ticket, outcome) in outcomes {
                     if self.clearing == Some(ticket) {
                         self.clearing = None;
-                        self.binding_cleared(outcome);
+                        self.binding_cleared(outcome, cx);
                     } else {
                         self.land(ticket, outcome, cx);
                     }
@@ -619,7 +642,11 @@ impl ProfilesView {
             Some(Err(failure)) => {
                 if self.loading {
                     self.loading = false;
-                    self.error = Some(format!("Cannot open agent profiles: {}", failure.message()));
+                    self.error = Some(format!(
+                        "{} {}",
+                        language::text(cx, "profiles.error.cannot_open_prefix"),
+                        failure.message()
+                    ));
                 } else {
                     self.say(failure.message(), Tone::Bad);
                 }
@@ -642,7 +669,14 @@ impl ProfilesView {
         let sent = self.with_remote(cx, |remote, port| remote.write(port, write, then));
         match &sent {
             Some(Err(failure)) if failure.is_legacy() => self.fall_back_to_files(failure, cx),
-            Some(Err(failure)) => self.say(format!("Not saved: {}", failure.message()), Tone::Bad),
+            Some(Err(failure)) => self.say(
+                format!(
+                    "{} {}",
+                    language::text(cx, "profiles.error.not_saved_prefix"),
+                    failure.message()
+                ),
+                Tone::Bad,
+            ),
             _ => {}
         }
         self.sync_busy();
@@ -667,7 +701,9 @@ impl ProfilesView {
                 if !self.loading {
                     self.say(
                         format!(
-                            "The {store} store could not be re-read: {}",
+                            "{}{store}{} {}",
+                            language::text(cx, "profiles.error.reread_prefix"),
+                            language::text(cx, "profiles.error.reread_mid"),
                             failure.message()
                         ),
                         Tone::Bad,
@@ -684,7 +720,9 @@ impl ProfilesView {
                 self.seeding = false;
                 self.say(
                     format!(
-                        "Not saved: the {store} store changed in Gentle Shell since Profiles read it. Nothing was overwritten; the latest is being read now, and your unsaved edits stay so you can review them and save again."
+                        "{}{store}{}",
+                        language::text(cx, "profiles.error.conflict_prefix"),
+                        language::text(cx, "profiles.error.conflict_suffix")
                     ),
                     Tone::Bad,
                 );
@@ -692,14 +730,13 @@ impl ProfilesView {
             Landed::Busy(_, store) => {
                 if std::mem::take(&mut self.seeding) {
                     self.loading = false;
-                    self.error = Some(
-                        "Could not create the profiles store: Gentle Shell is applying a profile right now. Open Profiles again once it finishes."
-                            .into(),
-                    );
+                    self.error = Some(language::text(cx, "profiles.error.busy_create"));
                 } else {
                     self.say(
                         format!(
-                            "Not saved: Gentle Shell is applying a profile right now, so the {store} store was not written. Your unsaved edits stay; save again once the apply finishes."
+                            "{}{store}{}",
+                            language::text(cx, "profiles.error.busy_save_prefix"),
+                            language::text(cx, "profiles.error.busy_save_suffix")
                         ),
                         Tone::Bad,
                     );
@@ -709,11 +746,19 @@ impl ProfilesView {
                 if std::mem::take(&mut self.seeding) {
                     self.loading = false;
                     self.error = Some(format!(
-                        "Could not create the profiles store: {}",
+                        "{} {}",
+                        language::text(cx, "profiles.error.could_not_create_prefix"),
                         failure.message()
                     ));
                 } else {
-                    self.say(format!("Not saved: {}", failure.message()), Tone::Bad);
+                    self.say(
+                        format!(
+                            "{} {}",
+                            language::text(cx, "profiles.error.not_saved_prefix"),
+                            failure.message()
+                        ),
+                        Tone::Bad,
+                    );
                 }
             }
             Landed::Legacy(failure) => self.fall_back_to_files(&failure, cx),
@@ -723,9 +768,9 @@ impl ProfilesView {
             Landed::ApplyFailed(request, failure) => {
                 let verdict = if matches!(failure, ConfigFailure::Timeout | ConfigFailure::Dropped)
                 {
-                    "is not confirmed"
+                    language::text(cx, "profiles.error.not_confirmed")
                 } else {
-                    "was not applied"
+                    language::text(cx, "profiles.error.not_applied")
                 };
                 self.say(
                     format!("\"{}\" {verdict}: {}", request.profile, failure.message()),
@@ -746,8 +791,9 @@ impl ProfilesView {
         self.seeding = false;
         self.say(
             format!(
-                "{} Profiles edits the files directly from here on; a change Gentle Shell had not confirmed was not saved, so check it and save again.",
-                failure.message()
+                "{} {}",
+                failure.message(),
+                language::text(cx, "profiles.error.fallback_suffix")
             ),
             Tone::Info,
         );
@@ -783,24 +829,26 @@ impl ProfilesView {
                 match profiles_write(&file) {
                     Err(error) => {
                         self.loading = false;
-                        self.error = Some(format!("Could not create the profiles store: {error}"));
+                        self.error = Some(format!(
+                            "{} {error}",
+                            language::text(cx, "profiles.error.could_not_create_prefix")
+                        ));
                     }
                     Ok(write) => {
                         self.seeding = true;
-                        let sent = self.rpc_write(write, cx, |this, _, _| {
+                        let seeded = language::text(cx, "profiles.notice.seeded");
+                        let sent = self.rpc_write(write, cx, move |this, _, _| {
                             this.seeding = false;
-                            this.say(
-                                "Seeded the \"current\" profile in the profiles store from the routing currently in effect.",
-                                Tone::Info,
-                            );
+                            this.say(seeded, Tone::Info);
                         });
                         if !sent && self.is_rpc() {
                             self.seeding = false;
                             self.loading = false;
-                            self.error = Some(
-                                "Could not create the profiles store; Gentle Shell did not take the request."
-                                    .into(),
-                            );
+                            self.error = Some(format!(
+                                "{} {}",
+                                language::text(cx, "profiles.error.could_not_create_prefix"),
+                                language::text(cx, "profiles.error.seed_not_taken")
+                            ));
                         }
                     }
                 }
@@ -960,11 +1008,11 @@ impl ProfilesView {
         }
     }
 
-    fn row_label(key: &str) -> &str {
+    fn row_label(key: &str, cx: &App) -> String {
         match key {
-            ORCHESTRATOR => "the orchestrator",
-            ALL_ROW => "every agent",
-            other => other,
+            ORCHESTRATOR => language::text(cx, "profiles.say.row_orchestrator"),
+            ALL_ROW => language::text(cx, "profiles.say.row_every_agent"),
+            other => other.to_string(),
         }
     }
 }

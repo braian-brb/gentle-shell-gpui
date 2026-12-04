@@ -13,10 +13,12 @@ use gpui_kit::*;
 
 use super::{Ask, Doc, DocsEvent, DocsView, SkillState};
 use crate::features::files::{DiagramRenderer, diagram_renderer, install_diagram_renderer};
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// A section label over `body`.
-fn labelled(label: &'static str, body: impl IntoElement) -> Div {
+fn labelled(label: impl Into<SharedString>, body: impl IntoElement) -> Div {
     v_flex()
         .gap_2()
         .child(div().px_1().child(ui::section_label(label)))
@@ -24,12 +26,14 @@ fn labelled(label: &'static str, body: impl IntoElement) -> Div {
 }
 
 /// A section label over an island of rows.
-fn group(label: &'static str, rows: impl IntoElement, cx: &App) -> Div {
+fn group(label: impl Into<SharedString>, rows: impl IntoElement, cx: &App) -> Div {
     labelled(label, ui::island(cx).p(rems(6. / 16.)).child(rows))
 }
 
 /// One row: a 20 px icon slot, title and line, and what goes on the right.
-fn row(icon: AnyElement, title: &'static str, line: impl Into<SharedString>) -> Div {
+fn row(icon: AnyElement, title: impl Into<SharedString>, line: impl Into<SharedString>) -> Div {
+    let title: SharedString = title.into();
+    let line: SharedString = line.into();
     h_flex()
         .gap_3()
         .px_3()
@@ -56,7 +60,7 @@ fn row(icon: AnyElement, title: &'static str, line: impl Into<SharedString>) -> 
                         .text_color(ui::fg())
                         .child(title),
                 )
-                .child(div().text_xs().text_color(ui::muted()).child(line.into())),
+                .child(div().text_xs().text_color(ui::muted()).child(line)),
         )
 }
 
@@ -64,14 +68,14 @@ fn tone_icon(name: IconName, color: Hsla) -> AnyElement {
     Icon::new(name).small().text_color(color).into_any_element()
 }
 
-fn standing_chip(standing: Standing) -> Div {
+fn standing_chip(standing: Standing, cx: &App) -> Div {
     let color = match standing {
         Standing::Current => ui::success(),
         Standing::Stale => ui::warning(),
         Standing::Unverified => ui::muted(),
         Standing::Issues => ui::danger(),
     };
-    ui::chip(standing.label(), color)
+    ui::chip(language::text(cx, standing.label_key()), color)
 }
 
 impl Ask {
@@ -86,23 +90,19 @@ impl Ask {
 
     fn title(self) -> &'static str {
         match self {
-            Ask::Project => "Document this project",
-            Ask::Feature => "Document a feature",
-            Ask::Decision => "Record a decision",
-            Ask::Update => "Update after changes",
+            Ask::Project => "docs.ask.project_title",
+            Ask::Feature => "docs.ask.feature_title",
+            Ask::Decision => "docs.ask.decision_title",
+            Ask::Update => "docs.ask.update_title",
         }
     }
 
     fn line(self) -> &'static str {
         match self {
-            Ask::Project => {
-                "Maps the code and writes the structure, the index and every document it can ground in it. Shows the plan first."
-            }
-            Ask::Feature => "Its components, data model, states and flows.",
-            Ask::Decision => {
-                "An ADR from what was decided: why, the alternatives and what it costs."
-            }
-            Ask::Update => "Brings the documents whose code changed up to date.",
+            Ask::Project => "docs.ask.project_line",
+            Ask::Feature => "docs.ask.feature_line",
+            Ask::Decision => "docs.ask.decision_line",
+            Ask::Update => "docs.ask.update_line",
         }
     }
 
@@ -123,16 +123,19 @@ impl DocsView {
         let skill_repo = super::SKILL_SOURCE.trim_start_matches("git:");
         let skill_line = match &self.skill {
             SkillState::Missing => format!(
-                "Teaches the agent to write and keep these docs. Installs from {skill_repo} into Gentle Shell."
+                "{} {skill_repo} {}",
+                language::text(cx, "docs.skill.line_missing_prefix"),
+                language::text(cx, "docs.skill.line_missing_suffix"),
             ),
-            SkillState::Installing => "Installing into Gentle Shell…".to_string(),
-            SkillState::JustInstalled => {
-                "Installed. Agent tabs started from now on have it.".to_string()
+            SkillState::Installing => language::text(cx, "docs.skill.installing"),
+            SkillState::JustInstalled => language::text(cx, "docs.skill.installed"),
+            SkillState::Ready(_) => format!(
+                "{} {skill_repo}.",
+                language::text(cx, "docs.skill.ready_prefix")
+            ),
+            SkillState::Failed(error) => {
+                format!("{} {error}", language::text(cx, "docs.failed_prefix"))
             }
-            SkillState::Ready(_) => {
-                format!("Agents can write, update and check the docs. From {skill_repo}.")
-            }
-            SkillState::Failed(error) => format!("Couldn't install it: {error}"),
         };
         let skill_icon = match &self.skill {
             SkillState::Failed(_) => tone_icon(IconName::CircleX, ui::danger()),
@@ -140,30 +143,37 @@ impl DocsView {
             _ => tone_icon(IconName::BookOpen, ui::muted()),
         };
         let installing_skill = matches!(self.skill, SkillState::Installing);
-        let skill = row(skill_icon, "Docs skill", skill_line)
-            .when(skill_ok, |d| d.bg(ui::success().opacity(0.08)))
-            .when(!skill_ok, |d| {
-                d.child(
-                    Button::new("docs-install-skill")
-                        .small()
-                        .primary()
-                        .icon(Icon::new(if matches!(self.skill, SkillState::Failed(_)) {
-                            IconName::RefreshCw
-                        } else {
-                            IconName::ArrowDown
-                        }))
-                        .label(if installing_skill {
-                            "Installing…"
+        let skill = row(
+            skill_icon,
+            language::text(cx, "docs.skill.title"),
+            skill_line,
+        )
+        .when(skill_ok, |d| d.bg(ui::success().opacity(0.08)))
+        .when(!skill_ok, |d| {
+            d.child(
+                Button::new("docs-install-skill")
+                    .small()
+                    .primary()
+                    .icon(Icon::new(if matches!(self.skill, SkillState::Failed(_)) {
+                        IconName::RefreshCw
+                    } else {
+                        IconName::ArrowDown
+                    }))
+                    .label(language::text(
+                        cx,
+                        if installing_skill {
+                            "docs.action.installing"
                         } else if matches!(self.skill, SkillState::Failed(_)) {
-                            "Retry"
+                            "docs.action.retry"
                         } else {
-                            "Install"
-                        })
-                        .loading(installing_skill)
-                        .disabled(installing_skill)
-                        .on_click(cx.listener(|this, _, _, cx| this.install_skill(cx))),
-                )
-            });
+                            "docs.action.install"
+                        },
+                    ))
+                    .loading(installing_skill)
+                    .disabled(installing_skill)
+                    .on_click(cx.listener(|this, _, _, cx| this.install_skill(cx))),
+            )
+        });
         // The diagram renderer, in the app.
         let renderer = diagram_renderer(cx).clone();
         let renderer_ok = matches!(renderer, DiagramRenderer::Ready(_));
@@ -171,53 +181,74 @@ impl DocsView {
         let renderer_source = crate::features::setup::diagram_renderer_source();
         let renderer_line = match &renderer {
             DiagramRenderer::Missing => format!(
-                "Draws the docs' diagrams in the preview. Optional: a one-time download of about 20 MB ({renderer_source}), not part of the app."
+                "{} ({renderer_source}), {}",
+                language::text(cx, "docs.renderer.line_missing_prefix"),
+                language::text(cx, "docs.renderer.line_missing_suffix"),
             ),
             DiagramRenderer::Installing(progress) => progress.clone(),
-            DiagramRenderer::Ready(_) => {
-                format!("Mermaid diagrams are drawn in the Markdown preview by {renderer_source}.")
+            DiagramRenderer::Ready(_) => format!(
+                "{} {renderer_source}.",
+                language::text(cx, "docs.renderer.ready_prefix")
+            ),
+            DiagramRenderer::Failed(error) => {
+                format!("{} {error}", language::text(cx, "docs.failed_prefix"))
             }
-            DiagramRenderer::Failed(error) => format!("Couldn't install it: {error}"),
         };
         let renderer_icon = match &renderer {
             DiagramRenderer::Ready(_) => tone_icon(IconName::CircleCheck, ui::success()),
             DiagramRenderer::Failed(_) => tone_icon(IconName::CircleX, ui::danger()),
             _ => tone_icon(IconName::Workflow, ui::muted()),
         };
-        let diagrams = row(renderer_icon, "Diagram renderer", renderer_line)
-            .when(renderer_ok, |d| d.bg(ui::success().opacity(0.08)))
-            .when(!renderer_ok, |d| {
-                d.child(
-                    Button::new("docs-install-renderer")
-                        .small()
-                        .ghost()
-                        .icon(Icon::new(
-                            if matches!(renderer, DiagramRenderer::Failed(_)) {
-                                IconName::RefreshCw
-                            } else {
-                                IconName::ArrowDown
-                            },
-                        ))
-                        .label(if installing {
-                            "Installing…"
-                        } else if matches!(renderer, DiagramRenderer::Failed(_)) {
-                            "Retry"
+        let diagrams = row(
+            renderer_icon,
+            language::text(cx, "docs.renderer.title"),
+            renderer_line,
+        )
+        .when(renderer_ok, |d| d.bg(ui::success().opacity(0.08)))
+        .when(!renderer_ok, |d| {
+            d.child(
+                Button::new("docs-install-renderer")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(
+                        if matches!(renderer, DiagramRenderer::Failed(_)) {
+                            IconName::RefreshCw
                         } else {
-                            "Install"
-                        })
-                        .loading(installing)
-                        .disabled(installing)
-                        .on_click(|_, _, cx| install_diagram_renderer(cx)),
-                )
-            });
-        group("Set up", v_flex().gap_1().child(skill).child(diagrams), cx)
+                            IconName::ArrowDown
+                        },
+                    ))
+                    .label(language::text(
+                        cx,
+                        if installing {
+                            "docs.action.installing"
+                        } else if matches!(renderer, DiagramRenderer::Failed(_)) {
+                            "docs.action.retry"
+                        } else {
+                            "docs.action.install"
+                        },
+                    ))
+                    .loading(installing)
+                    .disabled(installing)
+                    .on_click(|_, _, cx| install_diagram_renderer(cx)),
+            )
+        });
+        group(
+            language::text(cx, "docs.setup.section"),
+            v_flex().gap_1().child(skill).child(diagrams),
+            cx,
+        )
     }
 
     fn render_ask(&self, ask: Ask, cx: &mut Context<Self>) -> AnyElement {
         let ready = self.skill_ready();
         let open = self.asking == Some(ask);
         let icon = tone_icon(ask.icon(), if ready { ui::accent() } else { ui::faint() });
-        let line = row(icon, ask.title(), ask.line()).when(!open, |d| {
+        let line = row(
+            icon,
+            language::text(cx, ask.title()),
+            language::text(cx, ask.line()),
+        )
+        .when(!open, |d| {
             d.child(
                 Icon::new(IconName::ChevronRight)
                     .xsmall()
@@ -256,7 +287,7 @@ impl DocsView {
                         Button::new("docs-ask-cancel")
                             .small()
                             .ghost()
-                            .label("Cancel")
+                            .label(language::text(cx, "docs.ask.cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_ask(cx))),
                     )
                     .child(
@@ -264,7 +295,7 @@ impl DocsView {
                             .small()
                             .outline()
                             .icon(Icon::new(IconName::ArrowRight))
-                            .label("Ask")
+                            .label(language::text(cx, "docs.ask.run"))
                             .disabled(!typed)
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),
@@ -277,53 +308,59 @@ impl DocsView {
             .into_iter()
             .map(|ask| self.render_ask(ask, cx))
             .collect();
-        group("Ask the agent", v_flex().gap_1().children(rows), cx)
-            .when(!self.skill_ready(), |d| {
-                d.child(
-                    div()
-                        .px_1()
-                        .text_xs()
-                        .text_color(ui::faint())
-                        .child("Install the docs skill to ask for these."),
-                )
-            })
-            .when(self.skill_ready(), |d| {
-                d.child(
-                    div()
-                        .px_1()
-                        .text_xs()
-                        .text_color(ui::faint())
-                        .child("Each opens an agent tab in this folder, so you can follow along and answer its questions."),
-                )
-            })
+        group(
+            language::text(cx, "docs.ask.section"),
+            v_flex().gap_1().children(rows),
+            cx,
+        )
+        .when(!self.skill_ready(), |d| {
+            d.child(
+                div()
+                    .px_1()
+                    .text_xs()
+                    .text_color(ui::faint())
+                    .child(language::text(cx, "docs.ask.install_hint")),
+            )
+        })
+        .when(self.skill_ready(), |d| {
+            d.child(
+                div()
+                    .px_1()
+                    .text_xs()
+                    .text_color(ui::faint())
+                    .child(language::text(cx, "docs.ask.each_hint")),
+            )
+        })
     }
 
     fn render_docs(&self, cx: &mut Context<Self>) -> Div {
+        let section = language::text(cx, "docs.documents.section");
         let Some(docs) = &self.docs else {
             return labelled(
-                "Documents",
+                section,
                 h_flex()
                     .px_1()
                     .gap_2()
                     .text_sm()
                     .text_color(ui::muted())
                     .child(Spinner::new().small().color(ui::accent()))
-                    .child("Reading docs/…"),
+                    .child(language::text(cx, "docs.documents.reading")),
             );
         };
         if docs.is_empty() {
             return labelled(
-                "Documents",
+                section,
                 v_flex()
                     .items_center()
                     .py_8()
                     .gap_2()
                     .child(Icon::new(IconName::BookOpen).text_color(ui::faint()))
-                    .child(
-                        div().text_sm().text_color(ui::muted()).child(
-                            "No docs yet. \u{201c}Document this project\u{201d} starts them.",
-                        ),
-                    ),
+                    .child(div().text_sm().text_color(ui::muted()).child(format!(
+                        "{} “{}” {}",
+                        language::text(cx, "docs.documents.empty_prefix"),
+                        language::text(cx, Ask::Project.title()),
+                        language::text(cx, "docs.documents.empty_suffix"),
+                    ))),
             );
         }
         let attention = docs
@@ -333,16 +370,21 @@ impl DocsView {
         let summary = match (&self.check_note, attention) {
             (Some(note), _) => note.clone(),
             (None, 0) => format!(
-                "{} documents, all current{}.",
+                "{} {}{}.",
                 docs.len(),
+                language::text(cx, "docs.documents.all_current"),
                 self.head
                     .as_ref()
-                    .map(|h| format!(" at {h}"))
+                    .map(|h| format!(" {} {h}", language::text(cx, "docs.documents.at")))
                     .unwrap_or_default()
             ),
             (None, n) => format!(
-                "{} documents, {n} need attention: \u{201c}Update after changes\u{201d} catches them up.",
-                docs.len()
+                "{} {} {n} {} “{}” {}",
+                docs.len(),
+                language::text(cx, "docs.documents.attention_prefix"),
+                language::text(cx, "docs.documents.need_attention"),
+                language::text(cx, Ask::Update.title()),
+                language::text(cx, "docs.documents.attention_suffix"),
             ),
         };
         let rows: Vec<AnyElement> = docs
@@ -350,7 +392,7 @@ impl DocsView {
             .enumerate()
             .map(|(ix, doc)| self.render_doc(ix, doc, cx).into_any_element())
             .collect();
-        group("Documents", v_flex().gap_1().children(rows), cx).child(
+        group(section, v_flex().gap_1().children(rows), cx).child(
             div()
                 .px_1()
                 .text_xs()
@@ -409,7 +451,7 @@ impl DocsView {
                             .child(line),
                     ),
             )
-            .children(doc.standing.map(standing_chip))
+            .children(doc.standing.map(|standing| standing_chip(standing, cx)))
     }
 }
 
@@ -440,7 +482,7 @@ impl Render for DocsView {
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::fg())
-                                .child("Architecture docs"),
+                                .child(language::text(cx, "docs.header.title")),
                         )
                         .child(
                             div()
@@ -450,7 +492,8 @@ impl Render for DocsView {
                                 .text_xs()
                                 .text_color(ui::muted())
                                 .child(format!(
-                                    "{folder}/docs, written and kept current by the agent"
+                                    "{folder}/docs{}",
+                                    language::text(cx, "docs.header.subtitle_suffix")
                                 )),
                         )
                         .child(
@@ -458,7 +501,7 @@ impl Render for DocsView {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::RefreshCw))
-                                .tooltip("Check the documents again")
+                                .tooltip(language::text(cx, "docs.header.refresh_tooltip"))
                                 .loading(loading)
                                 .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                         )
@@ -471,20 +514,15 @@ impl Render for DocsView {
                         ),
                 )
                 .child(
-                    div()
-                        .id("docs-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(
-                            v_flex()
-                                .gap_5()
-                                .px_6()
-                                .py_5()
-                                .child(self.render_setup(cx))
-                                .child(self.render_asks(cx))
-                                .child(self.render_docs(cx)),
-                        ),
+                    div().id("docs-body").flex_1().min_h_0().scroll_y().child(
+                        v_flex()
+                            .gap_5()
+                            .px_6()
+                            .py_5()
+                            .child(self.render_setup(cx))
+                            .child(self.render_asks(cx))
+                            .child(self.render_docs(cx)),
+                    ),
                 ),
         ))
     }

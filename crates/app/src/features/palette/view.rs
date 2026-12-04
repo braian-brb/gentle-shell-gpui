@@ -3,11 +3,13 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::shared::language;
 use crate::shared::ui;
 
 use super::{Activity, CATEGORIES, Category, Line, PaletteAction, PaletteEvent, PaletteView, Row};
@@ -18,13 +20,19 @@ impl PaletteView {
             .px_4()
             .py_2()
             .gap_1()
+            // At 150% or in a narrow window the last chips take a second line.
+            .flex_wrap()
+            .flex_none()
             .border_b_1()
             .border_color(ui::border())
-            .children(CATEGORIES.iter().map(|(category, label)| {
+            .children(CATEGORIES.iter().map(|category| {
                 let category = *category;
+                let label = category.label(cx);
                 let active = category == self.category;
                 div()
-                    .id(SharedString::from(format!("palette-cat-{label}")))
+                    .id(SharedString::from(format!("palette-cat-{category:?}")))
+                    .debug_selector(move || format!("palette-cat-{category:?}"))
+                    .flex_none()
                     .h(rems(28. / 16.))
                     .px_3()
                     .flex()
@@ -46,12 +54,12 @@ impl PaletteView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_category(category, window, cx)
                     }))
-                    .child(*label)
+                    .child(label)
             }))
     }
 
     fn render_row(&self, i: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
-        let pending = row.meta == "SOON";
+        let pending = row.pending;
         let selected = i == self.selected && !pending;
         let action = row.action.clone();
         let renaming = self
@@ -62,7 +70,7 @@ impl PaletteView {
         let activity = row
             .workspace
             .and_then(|index| self.workspaces.iter().find(|w| w.index == index))
-            .and_then(|w| activity_badge(w.activity));
+            .and_then(|w| activity_badge(w.activity, cx));
         h_flex()
             .id(("palette-row", i))
             .group("palette-row")
@@ -147,12 +155,23 @@ impl PaletteView {
                                 .child(row.title.clone()),
                         )
                         .when(!row.meta.is_empty(), |d| {
+                            // Supplementary (a skill's source can be a long
+                            // package spec): truncated, whole in the tooltip.
+                            let meta = SharedString::from(row.meta.clone());
                             d.child(
                                 div()
-                                    .flex_none()
+                                    .id(("palette-row-meta", i))
+                                    .min_w_0()
+                                    .max_w(rems(240. / 16.))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
                                     .text_xs()
                                     .text_color(ui::faint())
-                                    .child(row.meta.clone()),
+                                    .child(meta.clone())
+                                    .tooltip(move |window, cx| {
+                                        ui::tooltip(meta.clone()).build(window, cx)
+                                    }),
                             )
                         })
                         .children(activity)
@@ -183,7 +202,7 @@ impl PaletteView {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Pencil))
-                                .tooltip("Rename")
+                                .tooltip(language::text(cx, "palette.row.rename"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.start_rename(index, window, cx);
@@ -195,7 +214,7 @@ impl PaletteView {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
-                                    .tooltip("Delete workspace")
+                                    .tooltip(language::text(cx, "palette.row.delete_workspace"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.stop_propagation();
                                         cx.emit(PaletteEvent::Run(PaletteAction::DeleteWorkspace(
@@ -208,7 +227,7 @@ impl PaletteView {
             })
     }
 
-    fn render_empty(&self) -> AnyElement {
+    fn render_empty(&self, cx: &App) -> AnyElement {
         let loading = match self.category {
             Category::Files => self.files.is_none(),
             Category::Branches => self.branches.is_none(),
@@ -216,14 +235,14 @@ impl PaletteView {
         };
         let text = if loading {
             if self.category == Category::Files {
-                "Indexing files…"
+                language::text(cx, "palette.empty.indexing_files")
             } else {
-                "Reading branches…"
+                language::text(cx, "palette.empty.reading_branches")
             }
         } else if self.category == Category::Branches && self.needle.text.is_empty() {
-            "No local branches here"
+            language::text(cx, "palette.empty.no_branches")
         } else {
-            "No matches"
+            language::text(cx, "palette.empty.no_matches")
         };
         h_flex()
             .justify_center()
@@ -239,18 +258,28 @@ impl PaletteView {
 
 /// "needs you" or "working", with a dot in the tab bar's colors; nothing
 /// while every agent of the workspace is idle.
-fn activity_badge(activity: Activity) -> Option<Div> {
+fn activity_badge(activity: Activity, cx: &App) -> Option<Div> {
     let (count, one, many, color) = if activity.needs_you > 0 {
-        (activity.needs_you, "needs you", "need you", ui::warning())
+        (
+            activity.needs_you,
+            "palette.activity.needs_you",
+            "palette.activity.needs_you_other",
+            ui::warning(),
+        )
     } else if activity.working > 0 {
-        (activity.working, "working", "working", ui::accent())
+        (
+            activity.working,
+            "palette.activity.working",
+            "palette.activity.working",
+            ui::accent(),
+        )
     } else {
         return None;
     };
     let label = if count == 1 {
-        one.to_string()
+        language::text(cx, one)
     } else {
-        format!("{count} {many}")
+        format!("{count} {}", language::text(cx, many))
     };
     Some(
         h_flex()
@@ -285,13 +314,13 @@ impl Render for PaletteView {
                         .text_size(rems(12. / 16.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ui::muted())
-                        .child(*group),
+                        .child(group.clone()),
                 ),
                 Line::Row(i) => list.child(self.render_row(*i, &self.rows[*i], cx)),
             };
         }
         if empty {
-            list = list.child(self.render_empty());
+            list = list.child(self.render_empty(cx));
         }
         let switch_keys: &[&'static str] = if cfg!(target_os = "macos") {
             &["⌃", "⌘", "K"]
@@ -338,7 +367,16 @@ impl Render for PaletteView {
                     ),
             )
             .child(self.render_categories(cx))
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .vertical_scrollbar(&self.scroll),
+            )
             .child(
                 h_flex()
                     .h(rems(44. / 16.))
@@ -349,17 +387,26 @@ impl Render for PaletteView {
                     .border_color(ui::border())
                     .child(
                         ui::hint_row([
-                            ui::hint(["↑", "↓"].map(ui::kbd), "navigate"),
+                            ui::hint(
+                                ["↑", "↓"].map(ui::kbd),
+                                language::text(cx, "palette.footer.navigate"),
+                            ),
                             ui::hint(
                                 [ui::key_button("palette-run", "↵")
                                     .debug_selector(|| "palette-run".into())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.press_enter(window, cx)
                                     }))],
-                                "run",
+                                language::text(cx, "palette.footer.run"),
                             ),
-                            ui::hint(["←", "→"].map(ui::kbd), "category"),
-                            ui::hint(switch_keys.iter().map(|k| ui::kbd(*k)), "switch workspaces"),
+                            ui::hint(
+                                ["←", "→"].map(ui::kbd),
+                                language::text(cx, "palette.footer.category"),
+                            ),
+                            ui::hint(
+                                switch_keys.iter().map(|k| ui::kbd(*k)),
+                                language::text(cx, "palette.footer.switch_workspaces"),
+                            ),
                         ])
                         .debug_selector(|| "palette-hints".into()),
                     )
@@ -369,7 +416,7 @@ impl Render for PaletteView {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.press_escape(window, cx)),
                             )],
-                        "close",
+                        language::text(cx, "palette.footer.close"),
                     )),
             );
 

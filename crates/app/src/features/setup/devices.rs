@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::probe::{capture, parse_version, run_logged};
-use super::{Log, refresh_paths, toolchain_dir};
+use super::{Log, Words, refresh_paths, toolchain_dir};
 
 /// An npm package the app installs at a pinned version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,11 +116,30 @@ pub struct DevicesStatus {
     pub hub: Option<PathBuf>,
     pub agent: Option<PathBuf>,
     /// iOS simulators can stream: Apple silicon with Xcode's simctl.
-    pub ios: Result<(), String>,
+    pub ios: Result<(), IosBlocker>,
     /// The Android SDK's folder, when one is installed.
     pub android_sdk: Option<PathBuf>,
     /// Emulator video is encoded with ffmpeg (libx264).
     pub ffmpeg: Option<PathBuf>,
+}
+
+/// What keeps iOS simulators from streaming here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IosBlocker {
+    WrongSystem,
+    WrongChip,
+    NoXcode,
+}
+
+impl IosBlocker {
+    /// Its text key, in the interface language (`language::text`).
+    pub fn text_key(self) -> &'static str {
+        match self {
+            Self::WrongSystem => "settings.devices.ios_needs_mac",
+            Self::WrongChip => "settings.devices.ios_needs_apple_silicon",
+            Self::NoXcode => "settings.devices.ios_needs_xcode",
+        }
+    }
 }
 
 impl DevicesStatus {
@@ -132,11 +151,11 @@ impl DevicesStatus {
 /// Blocking: looks at the machine.
 pub fn status() -> DevicesStatus {
     let ios = if !cfg!(target_os = "macos") {
-        Err("iOS simulators need a Mac.".to_string())
+        Err(IosBlocker::WrongSystem)
     } else if std::env::consts::ARCH != "aarch64" {
-        Err("Streaming iOS simulators needs Apple silicon.".to_string())
+        Err(IosBlocker::WrongChip)
     } else if crate::features::devices::simctl_path().is_none() {
-        Err("Install Xcode for iOS simulators.".to_string())
+        Err(IosBlocker::NoXcode)
     } else {
         Ok(())
     };
@@ -161,24 +180,33 @@ pub fn ffmpeg_command() -> &'static str {
     }
 }
 
-fn install_package(package: Package, log: &Log) -> Result<(), String> {
+fn install_package(package: Package, log: &Log, words: &Words) -> Result<(), String> {
     if package.entry().is_some() {
         return Ok(());
     }
-    let (_, version) = node_version().ok_or("Node.js isn't installed (Setup & requirements).")?;
+    let (_, version) = node_version().ok_or_else(|| words.devices_no_node.clone())?;
     if version < MIN_NODE {
         return Err(format!(
-            "{} needs Node.js {}.{} or newer; this one is {}.{}.{}.",
-            package.name, MIN_NODE.0, MIN_NODE.1, version.0, version.1, version.2
+            "{} {} Node.js {}.{} {}; {} {}.{}.{}.",
+            package.name,
+            words.needs,
+            MIN_NODE.0,
+            MIN_NODE.1,
+            words.or_newer,
+            words.devices_this_one_is,
+            version.0,
+            version.1,
+            version.2
         ));
     }
-    let npm = pi_rpc::find_program("npm").ok_or("npm isn't installed (Setup & requirements).")?;
-    let prefix = package
-        .prefix()
-        .ok_or("This system has no app data folder.")?;
+    let npm = pi_rpc::find_program("npm").ok_or_else(|| words.devices_no_npm.clone())?;
+    let prefix = package.prefix().ok_or_else(|| words.no_data_dir.clone())?;
     std::fs::create_dir_all(&prefix)
-        .map_err(|e| format!("Couldn't create {}: {e}", prefix.display()))?;
-    log(format!("Installing {} {}…", package.name, package.version));
+        .map_err(|e| format!("{} {}: {e}", words.error_create, prefix.display()))?;
+    log(format!(
+        "{} {} {}…",
+        words.installing, package.name, package.version
+    ));
     let mut command = pi_rpc::command(&npm);
     command
         .arg("install")
@@ -186,23 +214,28 @@ fn install_package(package: Package, log: &Log) -> Result<(), String> {
         .arg(&prefix)
         .arg(format!("{}@{}", package.name, package.version))
         .args(["--no-audit", "--no-fund", "--omit=dev"]);
-    run_logged(command, &format!("npm install {}", package.name), log)?;
+    run_logged(
+        command,
+        &format!("npm install {}", package.name),
+        log,
+        words,
+    )?;
     package.entry().map(|_| ()).ok_or_else(|| {
         format!(
-            "npm finished, but {} isn't where it should be.",
-            package.name
+            "npm {} {} {}",
+            words.devices_npm_finished, package.name, words.devices_not_in_place
         )
     })
 }
 
 /// The device hub, for "Use devices".
-pub fn install_hub(log: &Log) -> Result<(), String> {
-    install_package(HUB, log)
+pub fn install_hub(log: &Log, words: &Words) -> Result<(), String> {
+    install_package(HUB, log, words)
 }
 
 /// agent-device, for "Agents can use devices"; on the agents' PATH after.
-pub fn install_agent(log: &Log) -> Result<(), String> {
-    install_package(AGENT, log)?;
+pub fn install_agent(log: &Log, words: &Words) -> Result<(), String> {
+    install_package(AGENT, log, words)?;
     refresh_paths();
     Ok(())
 }
@@ -225,4 +258,31 @@ pub fn agent_command() -> Option<(PathBuf, PathBuf)> {
 /// The node binary and script that run the hub.
 pub fn hub_command() -> Option<(PathBuf, PathBuf)> {
     Some((node()?, HUB.entry()?))
+}
+
+#[cfg(test)]
+mod ios_tests {
+    use super::IosBlocker;
+
+    /// What blocks iOS simulators is told in the interface language, and
+    /// English keeps the sentences it always showed.
+    #[test]
+    fn each_ios_blocker_has_its_text_in_both_languages() {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        for (blocker, english) in [
+            (IosBlocker::WrongSystem, "iOS simulators need a Mac."),
+            (
+                IosBlocker::WrongChip,
+                "Streaming iOS simulators needs Apple silicon.",
+            ),
+            (IosBlocker::NoXcode, "Install Xcode for iOS simulators."),
+        ] {
+            assert_eq!(catalog.lookup("en", blocker.text_key()), Some(english));
+            assert_ne!(catalog.lookup("es", blocker.text_key()), Some(english));
+        }
+        assert_eq!(
+            catalog.lookup("es", IosBlocker::WrongSystem.text_key()),
+            Some("Los simuladores de iOS necesitan una Mac.")
+        );
+    }
 }

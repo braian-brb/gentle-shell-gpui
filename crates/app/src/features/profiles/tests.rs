@@ -5,8 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use gentle_core::profiles::{
-    AgentSource, PinRead, PinStatus, RouteEntry, Routing, assignment_names, assignment_names_of,
-    bootstrap_profiles, create_profile, evaluate_pin, serialize_profiles,
+    AccountsProblem, AgentSource, PinRead, PinStatus, RouteEntry, Routing, assignment_names,
+    assignment_names_of, bootstrap_profiles, create_profile, evaluate_pin, serialize_profiles,
     update_frontmatter_routing,
 };
 use pi_rpc::desktop_rpc::{
@@ -27,8 +27,8 @@ use super::env::{
 };
 use super::files::{
     RpcLoad, StoreRead, fallbacks_write, files_job_start, follow_fallbacks, followed_fallbacks,
-    orchestrator_route, profiles_write, read_store, reported_names, rpc_load, seed_profiles,
-    unique_token, write_atomic,
+    orchestrator_route, profiles_write, read_claude_accounts, read_store, reported_names, rpc_load,
+    seed_profiles, unique_token, write_atomic,
 };
 use super::pins::{
     local_pin_write, pin_status_at, renamed_pin_write, repo_pin_write, rpc_pin_status, write_pin,
@@ -73,6 +73,28 @@ fn entry(model: Option<&str>, thinking: Option<&str>, tier: Option<&str>) -> Rou
         thinking: thinking.map(str::to_string),
         tier: tier.map(str::to_string),
     }
+}
+
+#[test]
+fn claude_accounts_read_names_only_and_nothing_without_the_file() {
+    let scratch = Scratch::new("claude-accounts");
+    let agent = scratch.0.join("agent");
+    assert_eq!(read_claude_accounts(&agent), None, "no file, nothing shown");
+
+    let text = r#"{"version":1,"accounts":{"work":"sk-ant-SECRET"},"bindings":{"p-work":"work"}}"#;
+    scratch.write("agent/claude-profile-accounts.json", text);
+    let accounts = read_claude_accounts(&agent).unwrap().unwrap();
+    assert_eq!(accounts.account_for("p-work"), Some("work"));
+    assert_eq!(accounts.names(), ["default", "work"]);
+
+    scratch.write(
+        "agent/claude-profile-accounts.json",
+        r#"{"version":1,"accounts":{"work":"sk-ant-SECRET"}"#,
+    );
+    assert_eq!(
+        read_claude_accounts(&agent),
+        Some(Err(AccountsProblem::Malformed))
+    );
 }
 
 #[test]

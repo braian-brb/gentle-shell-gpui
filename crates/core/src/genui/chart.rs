@@ -206,8 +206,8 @@ impl Chart {
                     errors.push(format!(
                         "series “{}” has {} but there are {}",
                         s.name,
-                        plural(s.values.len(), "value"),
-                        plural(labels.len(), "label")
+                        plural(s.values.len(), "value", "values"),
+                        plural(labels.len(), "label", "labels")
                     ));
                 }
             }

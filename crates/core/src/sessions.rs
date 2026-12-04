@@ -1,12 +1,14 @@
 //! Session browser model: the summary shown for one Pi session file (title,
 //! search match, ordering), Pi's per-cwd session directory name, and the
 //! timestamp parsing/formatting the summaries use. [`branch`] rebuilds the
-//! conversation a session file resumes to.
+//! conversation a session file resumes to; [`manage`] renames and guards
+//! deleting one the way Pi's `/resume` does.
 
 use std::path::{Path, PathBuf};
 
 pub mod branch;
 pub mod fork;
+pub mod manage;
 
 /// What the browser shows for one session file.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,16 +154,53 @@ pub fn parse_iso_ms(s: &str) -> Option<i64> {
     Some(((days * 86_400 + h * 3600 + mi * 60 + sec - offset_min * 60) * 1000) + ms)
 }
 
-pub fn relative_time(now_ms: i64, then_ms: i64) -> String {
+/// "2d ago", "just now": how long ago `then_ms` was, for the lists' rows.
+/// The units and the word for the past are the catalog's
+/// (`date.relative.*`), which also says where that word goes: English after
+/// the count ("5m ago"), Spanish before it ("hace 5 min").
+pub fn relative_time(now_ms: i64, then_ms: i64, text: &dyn Fn(&'static str) -> String) -> String {
+    let ago = |n: i64, unit: String| {
+        let count = format!("{n}{unit}");
+        let word = text("date.relative.ago");
+        if text("date.relative.order") == "ago-count" {
+            format!("{word}{count}")
+        } else {
+            format!("{count}{word}")
+        }
+    };
+    // The long units are named in full in a language that writes them out, so
+    // they are spelled for one and for the rest.
+    let unit =
+        |n: i64, one: &'static str, other: &'static str| text(if n == 1 { one } else { other });
     let secs = (now_ms - then_ms).max(0) / 1000;
     match secs {
-        0..60 => "just now".to_string(),
-        60..3600 => format!("{}m ago", secs / 60),
-        3600..86_400 => format!("{}h ago", secs / 3600),
-        86_400..604_800 => format!("{}d ago", secs / 86_400),
-        604_800..2_592_000 => format!("{}w ago", secs / 604_800),
-        2_592_000..31_536_000 => format!("{}mo ago", secs / 2_592_000),
-        _ => format!("{}y ago", secs / 31_536_000),
+        0..60 => text("date.relative.just_now"),
+        60..3600 => ago(secs / 60, text("date.relative.minutes")),
+        3600..86_400 => ago(secs / 3600, text("date.relative.hours")),
+        86_400..604_800 => ago(secs / 86_400, text("date.relative.days")),
+        604_800..2_592_000 => ago(secs / 604_800, text("date.relative.weeks")),
+        2_592_000..31_536_000 => {
+            let months = secs / 2_592_000;
+            ago(
+                months,
+                unit(
+                    months,
+                    "date.relative.months.one",
+                    "date.relative.months.other",
+                ),
+            )
+        }
+        _ => {
+            let years = secs / 31_536_000;
+            ago(
+                years,
+                unit(
+                    years,
+                    "date.relative.years.one",
+                    "date.relative.years.other",
+                ),
+            )
+        }
     }
 }
 
@@ -323,13 +362,49 @@ mod tests {
 
     #[test]
     fn formats_relative_time() {
+        /// The words each key is drawn with in one language.
+        fn read(language: &'static str) -> impl Fn(&'static str) -> String {
+            let catalog = crate::locale::Catalog::builtin();
+            move |key| catalog.text(language, key).to_string()
+        }
+
         let now = 1_000_000_000_000;
-        assert_eq!(relative_time(now, now + 5_000), "just now");
-        assert_eq!(relative_time(now, now - 30_000), "just now");
-        assert_eq!(relative_time(now, now - 5 * 60_000), "5m ago");
-        assert_eq!(relative_time(now, now - 3 * 3_600_000), "3h ago");
-        assert_eq!(relative_time(now, now - 2 * 86_400_000), "2d ago");
-        assert_eq!(relative_time(now, now - 14 * 86_400_000), "2w ago");
-        assert_eq!(relative_time(now, now - 400 * 86_400_000), "1y ago");
+        let english = read("en");
+        assert_eq!(relative_time(now, now + 5_000, &english), "just now");
+        assert_eq!(relative_time(now, now - 30_000, &english), "just now");
+        assert_eq!(relative_time(now, now - 5 * 60_000, &english), "5m ago");
+        assert_eq!(relative_time(now, now - 3 * 3_600_000, &english), "3h ago");
+        assert_eq!(relative_time(now, now - 2 * 86_400_000, &english), "2d ago");
+        assert_eq!(
+            relative_time(now, now - 14 * 86_400_000, &english),
+            "2w ago"
+        );
+        assert_eq!(
+            relative_time(now, now - 40 * 86_400_000, &english),
+            "1mo ago"
+        );
+        assert_eq!(
+            relative_time(now, now - 400 * 86_400_000, &english),
+            "1y ago"
+        );
+        let spanish = read("es");
+        assert_eq!(relative_time(now, now - 30_000, &spanish), "ahora mismo");
+        assert_eq!(relative_time(now, now - 5 * 60_000, &spanish), "hace 5 min");
+        assert_eq!(
+            relative_time(now, now - 2 * 86_400_000, &spanish),
+            "hace 2 d"
+        );
+        assert_eq!(
+            relative_time(now, now - 35 * 86_400_000, &spanish),
+            "hace 1 mes"
+        );
+        assert_eq!(
+            relative_time(now, now - 400 * 86_400_000, &spanish),
+            "hace 1 año"
+        );
+        assert_eq!(
+            relative_time(now, now - 800 * 86_400_000, &spanish),
+            "hace 2 años"
+        );
     }
 }

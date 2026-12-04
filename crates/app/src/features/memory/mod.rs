@@ -15,6 +15,8 @@ use gentle_core::engram::{MemoryTarget, Observation, RECENT_PAGE};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
+use crate::shared::language;
+
 pub enum MemoryEvent {
     Close,
 }
@@ -44,6 +46,9 @@ pub struct MemoryView {
     loading: bool,
     _load: Task<()>,
     _subscription: Subscription,
+    /// Re-set the search's prompt when the interface language changes: the
+    /// docked copy of this view is made once and kept.
+    _language: Subscription,
 }
 
 impl EventEmitter<MemoryEvent> for MemoryView {}
@@ -56,12 +61,18 @@ impl MemoryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search memory (Enter)"));
+        let query = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "memory.search.placeholder"))
+        });
         let subscription = cx.subscribe_in(&query, window, |this, _, event: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.reload(cx);
             }
         });
+        let language_subscription = cx
+            .observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholder(window, cx)
+            });
         let mut this = Self {
             cwd,
             docked: false,
@@ -81,6 +92,7 @@ impl MemoryView {
             loading: false,
             _load: Task::ready(()),
             _subscription: subscription,
+            _language: language_subscription,
         };
         this.reload(cx);
         this
@@ -91,6 +103,16 @@ impl MemoryView {
         let mut view = Self::new(cwd, MemoryTarget::default(), window, cx);
         view.docked = true;
         view
+    }
+
+    /// A language chosen later: the search keeps the prompt it was made with
+    /// until it is given the new one.
+    fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = language::text(cx, "memory.search.placeholder");
+        self.query.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        cx.notify();
     }
 
     /// The scope and search from the start: the newest page, or the matches.
@@ -120,15 +142,23 @@ impl MemoryView {
         let query = self.listed.clone();
         let shown = self.shown;
         let focus = self.focus.take();
+        // The request runs off the UI thread: its errors carry these words.
+        let words = client::Words {
+            not_running: language::text(cx, "memory.error.not_running"),
+            answered: language::text(cx, "memory.error.answered_prefix"),
+            without_json: language::text(cx, "memory.error.without_json"),
+        };
         self.loading = true;
         self._load = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let project = known.or_else(|| client::current_project(&cwd));
+                    let project = known.or_else(|| client::current_project(&cwd, &words));
                     let page = match (all, project.as_deref()) {
-                        (true, _) => client::load(None, &query, shown),
-                        (false, Some(project)) => client::load(Some(project), &query, shown),
+                        (true, _) => client::load(None, &query, shown, &words),
+                        (false, Some(project)) => {
+                            client::load(Some(project), &query, shown, &words)
+                        }
                         // Engram has no project for this folder, so it has
                         // no memories of its own: "This project" stays empty
                         // rather than falling back to every project's.
@@ -142,7 +172,7 @@ impl MemoryView {
                             Some(observation) => missing(observation.id).then_some(observation),
                             None => focus
                                 .filter(|id| missing(*id))
-                                .and_then(client::observation),
+                                .and_then(|id| client::observation(id, &words)),
                         };
                         let extra_id = extra.as_ref().map(|o| o.id);
                         if let Some(observation) = extra {

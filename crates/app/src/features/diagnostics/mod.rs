@@ -9,6 +9,8 @@
 //! (its [`StartupClock`], and the login PATH read). Nothing leaves the
 //! machine; `--diagnostics-report [FILE]` ranks a recording.
 
+pub mod crash;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -23,6 +25,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::features::session::SessionView;
 use crate::shared::diagnostics::{enabled, set_enabled};
+use crate::shared::language;
 
 /// Prints the ranking of a recording (the newest without a path) and exits.
 pub const REPORT_FLAG: &str = "--diagnostics-report";
@@ -173,9 +176,14 @@ pub fn start(cx: &mut App) {
 /// Start a new recording (ending any running one); its file's path.
 pub fn start_recording(cx: &mut App) -> Result<PathBuf, String> {
     stop_recording(cx);
-    let dir = folder().ok_or("no data folder to record into")?;
-    let recorder = Recorder::open(&dir)
-        .map_err(|error| format!("could not start a recording in {}: {error}", dir.display()))?;
+    let dir = folder().ok_or_else(|| language::text(cx, "diagnostics.error.no_folder"))?;
+    let recorder = Recorder::open(&dir).map_err(|error| {
+        format!(
+            "{} {}: {error}",
+            language::text(cx, "diagnostics.error.couldnt_start_prefix"),
+            dir.display()
+        )
+    })?;
     let path = recorder.path.clone();
     eprintln!("Diagnostics: recording to {}", path.display());
     set_enabled(true);
@@ -246,7 +254,13 @@ fn snapshot(seconds: f64, cx: &mut App) -> (AppSample, Vec<(u64, TabResources)>)
     let app = AppSample {
         windows: cx.windows().len(),
         theme,
-        motion: crate::shared::backdrop::motion_now(cx).label().to_string(),
+        // A hidden backdrop runs no scene, whatever its motion choice.
+        motion: if crate::shared::backdrop::decorations(cx).shown() {
+            crate::shared::backdrop::motion_now(cx).label()
+        } else {
+            "Hidden"
+        }
+        .to_string(),
         frames,
         renders,
         ticks,

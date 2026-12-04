@@ -178,12 +178,92 @@ pub fn status_target(status: &str) -> Option<MemoryTarget> {
     })
 }
 
+/// The interface-text key for the state words gentle-engram writes in its
+/// status (`ready`, `✓ saved #42`, `✓ 3 results`) and the part the text
+/// takes at its `{}` (`42`, `3`; empty for `ready`), for showing the state in
+/// the interface language. `None` for a state this does not know: the status
+/// is shown as sent.
+pub fn state_text(state: &str) -> Option<(&'static str, &str)> {
+    let state = state.trim();
+    if state == "ready" {
+        return Some(("session.activity.memory_state.ready", ""));
+    }
+    let done = state.strip_prefix("✓ ")?;
+    for (verb, key) in [
+        ("saved #", "session.activity.memory_state.saved"),
+        ("updated #", "session.activity.memory_state.updated"),
+        ("observation #", "session.activity.memory_state.observation"),
+        ("reviewed #", "session.activity.memory_state.reviewed"),
+        ("deleted #", "session.activity.memory_state.deleted"),
+        ("prompt #", "session.activity.memory_state.prompt"),
+    ] {
+        if let Some(id) = done.strip_prefix(verb) {
+            return Some((key, id));
+        }
+    }
+    let count = done.strip_suffix(" results")?;
+    count
+        .parse::<u32>()
+        .ok()
+        .map(|_| ("session.activity.memory_state.results", count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         ContentSection, MemoryTarget, SectionKind, encode, parse_observations, parse_sections,
-        recent_page, status_target,
+        recent_page, state_text, status_target,
     };
+
+    #[test]
+    fn known_states_map_to_text_keys_with_what_follows_the_word() {
+        assert_eq!(
+            state_text("ready"),
+            Some(("session.activity.memory_state.ready", ""))
+        );
+        assert_eq!(
+            state_text("✓ saved #42"),
+            Some(("session.activity.memory_state.saved", "42"))
+        );
+        assert_eq!(
+            state_text("✓ 3 results"),
+            Some(("session.activity.memory_state.results", "3"))
+        );
+        assert_eq!(
+            state_text("✓ saved #"),
+            Some(("session.activity.memory_state.saved", ""))
+        );
+        assert_eq!(state_text("starting"), None);
+    }
+
+    /// Each state word has its text in both languages, and English text
+    /// rebuilds the state exactly as gentle-engram sent it.
+    #[test]
+    fn state_texts_exist_in_both_languages_and_english_is_the_original() {
+        let catalog = crate::locale::Catalog::builtin();
+        for state in [
+            "ready",
+            "✓ saved #42",
+            "✓ updated #7",
+            "✓ observation #3",
+            "✓ reviewed #9",
+            "✓ deleted #4",
+            "✓ prompt #5",
+            "✓ 3 results",
+        ] {
+            let (key, part) = state_text(state).expect(state);
+            assert_eq!(
+                catalog.lookup("en", key).unwrap().replace("{}", part),
+                state
+            );
+            assert_ne!(catalog.lookup("es", key), None, "{key}");
+        }
+        assert_eq!(
+            catalog.lookup("es", state_text("ready").unwrap().0),
+            Some("listo")
+        );
+        assert_eq!(state_text("✓ many results"), None);
+    }
 
     #[test]
     fn observations_and_search_results_parse() {

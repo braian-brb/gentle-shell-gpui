@@ -3,9 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui_kit::App;
 use serde_json::Value;
 
 use super::background::{BackgroundPolicy, resolve_background_policy};
+use crate::shared::language;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -28,9 +30,15 @@ pub struct Snapshot {
     pub active_profile: Option<String>,
     pub profiles: Vec<String>,
     pub background_subagents: BackgroundPolicy,
-    pub banner: Option<String>,
+    /// The user's `banner.json`, in words where the screen draws it.
+    pub banner: Option<Value>,
     pub bridge_plan: Option<String>,
-    pub claude_code: Option<String>,
+    /// Gentle Shell's Claude accounts and the profiles bound to each, from
+    /// `claude-profile-accounts.json` (names only); `None` without the file.
+    pub claude_accounts: Option<
+        Result<gentle_core::profiles::ClaudeAccounts, gentle_core::profiles::AccountsProblem>,
+    >,
+    pub claude_code: Option<super::claude::ClaudeAuth>,
     /// A newer Gentle Shell release, checked as the launcher's startup does
     /// (only when the active tab's Shell does not report its update status).
     pub update: Option<crate::features::updates::UpdateOffer>,
@@ -76,9 +84,18 @@ pub fn npm_name(source: &str) -> Option<&str> {
 }
 
 /// `pink · rose on · text on`: a `banner.json` (or Gentle Shell's `banner`
-/// store) in words, defaults where a setting is missing.
-pub(super) fn describe_banner(banner: &Value) -> String {
-    let on_off = |value: &Value| if *value == false { "off" } else { "on" };
+/// store) in words, defaults where a setting is missing. The color and the two
+/// flags keep the names their own file gives them.
+pub(super) fn describe_banner(banner: &Value, cx: &App) -> String {
+    let on = language::text(cx, "settings.appearance.terminal.banner_on");
+    let off = language::text(cx, "settings.appearance.terminal.banner_off");
+    let on_off = |value: &Value| {
+        if *value == false {
+            off.as_str()
+        } else {
+            on.as_str()
+        }
+    };
     format!(
         "{} · rose {} · text {}",
         banner["color"].as_str().unwrap_or("pink"),
@@ -133,21 +150,15 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
             .ok()
             .as_deref(),
     );
-    let banner = read_json(&config.join("banner.json")).map(|b| describe_banner(&b));
+    let banner = read_json(&config.join("banner.json"));
     Snapshot {
         home_mode: String::new(),
         agent: agent.to_path_buf(),
         config: config.to_path_buf(),
         launcher: None,
         versions: Vec::new(),
-        default_model: match (
-            str_of(&settings["defaultProvider"]),
-            str_of(&settings["defaultModel"]),
-        ) {
-            (Some(p), Some(m)) => Some(format!("{p}/{m}")),
-            (None, Some(m)) => Some(m),
-            _ => None,
-        },
+        default_model: gentle_core::agent_settings::default_model(&settings)
+            .map(|model| model.to_string()),
         default_thinking: str_of(&settings["defaultThinkingLevel"]),
         enabled_models: settings["enabledModels"]
             .as_array()
@@ -175,6 +186,7 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
         banner,
         bridge_plan: read_json(&agent.join("claude-bridge.json"))
             .and_then(|v| str_of(&v["provider"]["plan"])),
+        claude_accounts: crate::features::profiles::read_claude_accounts(agent),
         claude_code: None,
         update: None,
         managed: false,
@@ -183,28 +195,101 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
     }
 }
 
-/// Runs the launcher's own read-only probes: `--version` and the home mode,
-/// and Claude Code's sign-in only for an installed Claude bridge.
-pub(super) fn probe(spec: &pi_rpc::LaunchSpec, snapshot: &mut Snapshot) {
-    snapshot.launcher = Some(spec.launcher.clone());
+/// What the launcher's own read-only probes say, filled into a [`Snapshot`]
+/// after its files are read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Probed {
+    pub home_mode: String,
+    pub launcher: Option<PathBuf>,
+    pub versions: Vec<String>,
+    /// gentle-ai manages this install, and updates it itself.
+    pub managed: bool,
+}
+
+impl Snapshot {
+    pub(super) fn adopt_probe(&mut self, probed: Probed) {
+        self.home_mode = probed.home_mode;
+        self.launcher = probed.launcher;
+        self.versions = probed.versions;
+        self.managed = probed.managed;
+    }
+
+    /// Keep what `previous`'s slower checks found while this read's own run
+    /// (a reload shows the last answers, not loading states, meanwhile).
+    pub(super) fn keep_checks_of(&mut self, previous: &Snapshot, npm_updates: bool) {
+        self.home_mode = previous.home_mode.clone();
+        self.launcher = previous.launcher.clone();
+        self.versions = previous.versions.clone();
+        self.managed = previous.managed;
+        self.claude_code = previous.claude_code.clone();
+        if npm_updates {
+            self.update = previous.update.clone();
+        }
+        self.engram_update = previous.engram_update.clone();
+    }
+}
+
+/// Runs the launcher's own read-only probes: `--version` and the home mode.
+pub(super) fn probe(spec: &pi_rpc::LaunchSpec, probed: &mut Probed) {
+    probed.launcher = Some(spec.launcher.clone());
     if let Some(text) = pi_rpc::version_output(spec) {
         for line in text.lines() {
             if let Some(mode) = line.strip_prefix("home ") {
-                snapshot.home_mode = mode.to_string();
+                probed.home_mode = mode.to_string();
             } else if !line.trim().is_empty() {
-                snapshot.versions.push(line.trim().to_string());
+                probed.versions.push(line.trim().to_string());
             }
         }
-    }
-    if snapshot.has_package("npm:pi-claude-bridge") {
-        snapshot.claude_code = super::claude::claude_auth_status();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::claude::save_bridge_plan;
-    use super::{npm_name, read_snapshot};
+    use super::{Probed, Snapshot, npm_name, read_snapshot};
+    use crate::features::updates::UpdateOffer;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_reload_keeps_the_last_checks_until_its_own_arrive() {
+        let offer = UpdateOffer {
+            current: "1.0.0".into(),
+            latest: "1.1.0".into(),
+            notes_url: String::new(),
+        };
+        let previous = Snapshot {
+            home_mode: "isolated".into(),
+            launcher: Some(PathBuf::from("/bin/gentle-shell")),
+            versions: vec!["gentle-shell 1.0.0".into()],
+            managed: true,
+            claude_code: Some(super::super::claude::ClaudeAuth::SignedIn(
+                "claude.ai".into(),
+            )),
+            update: Some(offer.clone()),
+            engram_update: Some(offer.clone()),
+            ..Snapshot::default()
+        };
+
+        let mut reread = Snapshot::default();
+        reread.keep_checks_of(&previous, false);
+        assert_eq!(reread.home_mode, "isolated");
+        assert_eq!(reread.launcher, previous.launcher);
+        assert_eq!(reread.versions, previous.versions);
+        assert!(reread.managed);
+        assert_eq!(reread.claude_code, previous.claude_code);
+        assert_eq!(reread.update, None, "the npm path is not in use");
+        assert_eq!(reread.engram_update, Some(offer.clone()));
+
+        let mut npm = Snapshot::default();
+        npm.keep_checks_of(&previous, true);
+        assert_eq!(npm.update, Some(offer));
+
+        reread.adopt_probe(Probed::default());
+        assert_eq!(reread.launcher, None);
+        assert!(!reread.managed);
+        assert!(reread.versions.is_empty());
+        assert_eq!(reread.claude_code, previous.claude_code);
+    }
 
     #[test]
     fn npm_names_drop_versions() {

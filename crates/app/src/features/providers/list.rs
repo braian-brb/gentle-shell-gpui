@@ -9,6 +9,7 @@ use pi_rpc::ProviderInfo;
 
 use super::render::badge;
 use super::{Mode, ProvidersView};
+use crate::shared::language;
 use crate::shared::ui;
 
 impl ProvidersView {
@@ -22,10 +23,10 @@ impl ProvidersView {
         });
         // Signed in first, then subscriptions (what most people sign in
         // with), then everything that only takes an API key.
-        let mut groups: [(&str, Vec<&ProviderInfo>); 3] = [
-            ("Signed in", Vec::new()),
-            ("Subscriptions", Vec::new()),
-            ("API keys", Vec::new()),
+        let mut groups: [(&'static str, Vec<&ProviderInfo>); 3] = [
+            ("providers.group.signed_in", Vec::new()),
+            ("providers.group.subscriptions", Vec::new()),
+            ("providers.group.api_keys", Vec::new()),
         ];
         for provider in matching {
             let group = if provider.configured {
@@ -47,16 +48,16 @@ impl ProvidersView {
                 .gap_1()
                 .child(div().text_sm().text_color(ui::muted()).child(
                     if self.mode == Mode::Logout && query.is_empty() {
-                        "No stored credentials to sign out of"
+                        language::text(cx, "providers.empty.nothing_stored")
                     } else {
-                        "No providers match"
+                        language::text(cx, "providers.empty.no_match")
                     },
                 ))
                 .child(div().text_xs().text_color(ui::faint()).child(
                     if self.mode == Mode::Logout && query.is_empty() {
-                        "Environment credentials are managed outside Gentle Shell."
+                        language::text(cx, "providers.empty.environment_note")
                     } else {
-                        "Try another name or id."
+                        language::text(cx, "providers.empty.try_other")
                     },
                 ));
         }
@@ -78,7 +79,7 @@ impl ProvidersView {
                             .px_1()
                             .pb_1()
                             .gap_2()
-                            .child(ui::section_label(title))
+                            .child(ui::section_label(language::text(cx, title)))
                             .child(
                                 div()
                                     .text_size(rems(10. / 16.))
@@ -106,8 +107,8 @@ impl ProvidersView {
         let status = provider
             .configured
             .then(|| match provider.source.as_deref() {
-                Some("environment") => ("env", ui::info()),
-                _ => ("signed in", ui::success()),
+                Some("environment") => (language::text(cx, "providers.row.env"), ui::info()),
+                _ => (language::text(cx, "providers.row.signed_in"), ui::success()),
             });
         let detail = provider
             .oauth
@@ -118,9 +119,11 @@ impl ProvidersView {
                     .source
                     .as_deref()
                     .filter(|s| provider.configured && *s != "stored" && *s != "environment")
-                    .map(|s| format!("via {s}"))
+                    .map(|s| format!("{} {s}", language::text(cx, "providers.row.via_prefix")))
             });
         let row = h_flex()
+            // An id, so the row lights up as the pointer enters it.
+            .id(SharedString::from(format!("provider-row-{}", provider.id)))
             .px_2()
             .py_1p5()
             .gap_3()
@@ -169,7 +172,7 @@ impl ProvidersView {
                                 .when(recommended, |b| b.primary())
                                 .when(!recommended, |b| b.ghost())
                                 .icon(Icon::new(IconName::LogIn))
-                                .label("Sign in")
+                                .label(language::text(cx, "providers.sign_in"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.begin(&p, true, window, cx)
                                 })),
@@ -184,7 +187,7 @@ impl ProvidersView {
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::KeyRound))
-                                    .label("API key")
+                                    .label(language::text(cx, "providers.row.api_key"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.begin(&p2, false, window, cx)
                                     })),
@@ -201,7 +204,7 @@ impl ProvidersView {
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::LogOut))
-                                    .tooltip("Sign out")
+                                    .tooltip(language::text(cx, "providers.sign_out"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.pending_logout = Some(p3.clone());
                                         cx.notify();

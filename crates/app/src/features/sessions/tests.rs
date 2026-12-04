@@ -1,12 +1,14 @@
 //! Session file fixtures: summarizing, caching and listing real JSONL files
-//! in a temp directory; who lists and opens sessions; and the screen drawn
-//! from Gentle Shell's listing in a headless window.
+//! in a temp directory; who lists and opens sessions; renaming and the guard
+//! on deleting them; and the screen drawn from Gentle Shell's listing in a
+//! headless window.
 
 // Not `super::*`: that re-exports `gpui_kit::*`, whose `test` attribute
 // shadows the built-in one and recurses.
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gentle_core::sessions::manage::DeleteBlocker;
 use gentle_core::sessions::{SessionSummary, session_dir_name};
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render,
@@ -16,6 +18,7 @@ use pi_rpc::desktop_rpc::{DesktopErrorCode, SessionEntry, SessionsScope};
 use pi_rpc::file_cache::FileCache;
 
 use super::discovery::{find_session, list_sessions};
+use super::manage::{DeleteError, RenameError, append_name, delete_blocker, trash_session};
 use super::render::first_message_line;
 use super::summary::{cached_summary_in, summarize};
 use super::view::{Row, choose_source, current_rows, opens_elsewhere, switch_scope};
@@ -547,4 +550,208 @@ fn a_resumed_session_file_reads_as_its_conversation() {
         .set_len(gentle_core::sessions::MAX_SCAN_BYTES + 1)
         .unwrap();
     assert_eq!(super::resumed_messages(&huge), None);
+}
+
+fn reply(id: &str, parent: &str) -> String {
+    format!(
+        r#"{{"type":"message","id":"{id}","parentId":"{parent}","timestamp":"2024-12-03T14:00:02.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":"done"}}],"timestamp":1733234402000}}}}"#
+    )
+}
+
+fn last_entry(path: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(path).unwrap();
+    serde_json::from_str(text.lines().last().unwrap()).unwrap()
+}
+
+/// A rename appends Pi's own `session_info` entry: the listing (here and in
+/// the terminal's `/resume`) shows the name, and the conversation the file
+/// resumes to is the same one.
+#[test]
+fn a_rename_names_the_file_and_keeps_its_conversation() {
+    let tmp = TempDir::new("rename");
+    let path = write_session(
+        &tmp.0,
+        "a.jsonl",
+        &[
+            header("abc", "/w", "2024-12-03T14:00:00.000Z"),
+            user("u1", "fix the login", 1_733_234_401_000),
+            reply("a1", "u1"),
+        ],
+    );
+    let before = super::resumed_messages(&path).unwrap();
+
+    append_name(&path, "Login fixes").unwrap();
+    let first = last_entry(&path);
+    assert_eq!(first["type"], "session_info");
+    assert_eq!(first["parentId"], "a1");
+    assert_eq!(first["name"], "Login fixes");
+    let id = first["id"].as_str().unwrap();
+    assert!(id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()));
+    assert!(gentle_core::usage::time::parse_iso_ms(first["timestamp"].as_str().unwrap()).is_some());
+    let summary = read_summary(&path).unwrap();
+    assert_eq!(summary.name.as_deref(), Some("Login fixes"));
+    assert_eq!(summary.message_count, 2);
+    assert_eq!(super::resumed_messages(&path).unwrap(), before);
+
+    // A second name goes under the first, and wins.
+    append_name(&path, "Auth").unwrap();
+    assert_eq!(last_entry(&path)["parentId"], first["id"]);
+    assert_eq!(read_summary(&path).unwrap().name.as_deref(), Some("Auth"));
+    assert_eq!(super::resumed_messages(&path).unwrap(), before);
+}
+
+/// A rename never makes a file up: not for one that is gone, not over one
+/// that is not a session, and never glued onto an unterminated last line.
+#[test]
+fn a_rename_never_creates_or_corrupts_a_file() {
+    let tmp = TempDir::new("rename-safe");
+    let gone = tmp.0.join("gone.jsonl");
+    assert!(matches!(append_name(&gone, "x"), Err(RenameError::Io(_))));
+    assert!(!gone.exists());
+
+    let notes = write_session(&tmp.0, "notes.jsonl", &[user("u1", "hi", 1)]);
+    let text = std::fs::read_to_string(&notes).unwrap();
+    assert!(matches!(
+        append_name(&notes, "x"),
+        Err(RenameError::NotASession)
+    ));
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), text);
+
+    let open = tmp.0.join("open.jsonl");
+    std::fs::write(
+        &open,
+        [
+            header("o", "/w", "2024-12-03T14:00:00.000Z"),
+            user("u1", "hi", 1),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    append_name(&open, "Named").unwrap();
+    let text = std::fs::read_to_string(&open).unwrap();
+    assert!(text.ends_with('\n'));
+    for line in text.lines() {
+        serde_json::from_str::<serde_json::Value>(line).expect("every line is one entry");
+    }
+    assert_eq!(read_summary(&open).unwrap().name.as_deref(), Some("Named"));
+}
+
+/// A process that has exited, for a pid nothing runs.
+fn exited_pid() -> u32 {
+    let mut child = if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "exit"])
+            .spawn()
+    } else {
+        std::process::Command::new("true").spawn()
+    }
+    .unwrap();
+    child.wait().unwrap();
+    child.id()
+}
+
+/// A session is deleted only once no tab of the window shows it and no
+/// Gentle Shell publishes a live desktop snapshot for it.
+#[test]
+fn a_delete_waits_for_every_tab_and_gentle_shell_running_the_session() {
+    let tmp = TempDir::new("delete-guard");
+    let agent = tmp.0.join("agent");
+    let dir = agent.join("sessions").join("--w--");
+    let path = write_session(
+        &dir,
+        "2024-12-03T14-00-00-000Z_abc.jsonl",
+        &[header("abc", "/w", "2024-12-03T14:00:00.000Z")],
+    );
+    let session = read_summary(&path).unwrap();
+    assert_eq!(delete_blocker(&session, &[], &agent, true), None);
+
+    // A tab that shows it, under another spelling of the same file.
+    let spelled = dir.join(".").join(path.file_name().unwrap());
+    assert_eq!(
+        delete_blocker(
+            &session,
+            &[tmp.0.join("other.jsonl"), spelled],
+            &agent,
+            true
+        ),
+        Some(DeleteBlocker::OpenInTab)
+    );
+
+    let feeds = agent.join("desktop").join("sessions");
+    std::fs::create_dir_all(&feeds).unwrap();
+    let snapshot = |id: &str, pid: u32| {
+        format!(
+            r#"{{"schema":"gentle-shell.desktop-feed/v1","identity":{{"sessionId":"{id}","pid":{pid},"mode":"interactive"}}}}"#
+        )
+    };
+    std::fs::write(
+        feeds.join("other.json"),
+        snapshot("other", std::process::id()),
+    )
+    .unwrap();
+    assert_eq!(delete_blocker(&session, &[], &agent, true), None);
+
+    // A crashed Gentle Shell's snapshot: gone, provably, only on this computer.
+    std::fs::write(feeds.join("abc.json"), snapshot("abc", exited_pid())).unwrap();
+    assert_eq!(delete_blocker(&session, &[], &agent, true), None);
+    assert_eq!(
+        delete_blocker(&session, &[], &agent, false),
+        Some(DeleteBlocker::Running)
+    );
+
+    // A live one (this test process stands for it) keeps the file.
+    std::fs::write(feeds.join("abc.json"), snapshot("abc", std::process::id())).unwrap();
+    assert_eq!(
+        delete_blocker(&session, &[], &agent, true),
+        Some(DeleteBlocker::Running)
+    );
+    assert!(matches!(
+        trash_session(&session, &[], &agent, true),
+        Err(DeleteError::Blocked(DeleteBlocker::Running))
+    ));
+    assert!(path.exists());
+}
+
+/// Renaming from the row: the name typed in its field (trimmed, as Pi does)
+/// lands in the file and in the row; cancelling saves nothing.
+#[gpui::test]
+fn a_row_renames_its_session_file(cx: &mut TestAppContext) {
+    let tmp = TempDir::new("rename-row");
+    let path = write_session(
+        &tmp.0,
+        "a.jsonl",
+        &[
+            header("abc", "/w", "2024-12-03T14:00:00.000Z"),
+            user("u1", "first prompt", 1),
+        ],
+    );
+    let listed = vec![read_summary(&path).unwrap()];
+    let (view, cx) = listed_view(&tmp.0.join("none.jsonl"), listed, cx);
+    let type_name =
+        |view: &Entity<SessionsView>, text: &str, cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    let target = Row::File(&view.sessions[0]).target();
+                    view.start_rename(&target, "first prompt".into(), window, cx);
+                    let input = view.renaming.as_ref().unwrap().input.clone();
+                    input.update(cx, |state, cx| state.set_value(text, window, cx));
+                })
+            });
+        };
+
+    type_name(&view, "ignored", cx);
+    cx.update(|window, cx| view.update(cx, |view, cx| view.finish_rename(false, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(read_summary(&path).unwrap().name, None);
+
+    type_name(&view, "  Login fixes ", cx);
+    cx.update(|window, cx| view.update(cx, |view, cx| view.finish_rename(true, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        read_summary(&path).unwrap().name.as_deref(),
+        Some("Login fixes")
+    );
+    let shown = cx.update(|_, cx| view.read(cx).sessions[0].name.clone());
+    assert_eq!(shown.as_deref(), Some("Login fixes"));
+    assert!(cx.update(|_, cx| view.read(cx).renaming.is_none()));
 }

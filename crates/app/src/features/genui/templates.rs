@@ -15,6 +15,7 @@ use gpui_kit::*;
 
 use super::store;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 pub enum TemplatesEvent {
     /// Show this template in the conversation.
@@ -245,7 +246,7 @@ impl Render for TemplatesView {
                 v_flex()
                     .id("genui-templates-list")
                     .max_h(rems(320. / 16.))
-                    .overflow_y_scroll()
+                    .scroll_y()
                     .gap_0p5()
                     .children(rows)
                     .when(empty, |d| {

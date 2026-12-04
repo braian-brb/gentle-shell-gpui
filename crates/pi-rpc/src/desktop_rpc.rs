@@ -112,6 +112,7 @@ mod session_state;
 mod sessions;
 mod stats;
 mod status;
+mod telemetry;
 mod updates;
 
 pub use auth::{AuthSource, AuthStatus, AuthType, ProviderAuth, ReloadCredentials};
@@ -156,6 +157,7 @@ pub use status::{
     AssetStatus, DevBinary, DevBinaryState, ModelConfigPresence, ModelConfigStatus, RoutingState,
     ShellStatus, StatusAssets, StatusSeverity,
 };
+pub use telemetry::{Telemetry, TelemetryToggle};
 pub use updates::{
     PackageKind, PackageScope, PackageUpdate, PackageUpdateState, PackagesUpdate, PiUpdate,
     ShellChannel, ShellUpdate, UpdateState, UpdateStatus,
@@ -209,13 +211,16 @@ pub enum DesktopMethod {
     ClearProfileBinding,
     GetAuthStatus,
     ReloadCredentials,
+    GetTelemetry,
+    SetTelemetry,
 }
 
 impl DesktopMethod {
     /// Every method this client knows, in the order `capabilities` lists
-    /// them on Gentle Shell 5.0.0. Which ones a peer offers is only what its
+    /// them on Gentle Shell 5.0.0 (the telemetry pair is last, as upstream
+    /// main lists it). Which ones a peer offers is only what its
     /// `capabilities` say: Gentle Shell 4.8.0 offers fourteen of them.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 34] = [
         Self::Capabilities,
         Self::GetSnapshot,
         Self::GetConfig,
@@ -248,6 +253,8 @@ impl DesktopMethod {
         Self::ClearProfileBinding,
         Self::GetAuthStatus,
         Self::ReloadCredentials,
+        Self::GetTelemetry,
+        Self::SetTelemetry,
     ];
 
     /// The wire name of the method.
@@ -285,6 +292,8 @@ impl DesktopMethod {
             Self::ClearProfileBinding => "clear_profile_binding",
             Self::GetAuthStatus => "get_auth_status",
             Self::ReloadCredentials => "reload_credentials",
+            Self::GetTelemetry => "get_telemetry",
+            Self::SetTelemetry => "set_telemetry",
         }
     }
 
@@ -292,7 +301,7 @@ impl DesktopMethod {
     /// constructor: the config methods name a store, never a path,
     /// `apply_profile` takes exactly its documented keys, and the methods with
     /// a required param (an id, a root and path, a review or
-    /// background-subagents change) would only be refused by the server with
+    /// background-subagents change, a telemetry write) would only be refused by the server with
     /// `{}`, so the generic `params` path is closed to them.
     fn requires_typed_params(self) -> bool {
         matches!(
@@ -306,6 +315,7 @@ impl DesktopMethod {
                 | Self::GetChangeDiff
                 | Self::SetReviewMode
                 | Self::SetBackgroundSubagents
+                | Self::SetTelemetry
         )
     }
 
@@ -344,6 +354,8 @@ impl DesktopMethod {
             "clear_profile_binding" => Ok(Self::ClearProfileBinding),
             "get_auth_status" => Ok(Self::GetAuthStatus),
             "reload_credentials" => Ok(Self::ReloadCredentials),
+            "get_telemetry" => Ok(Self::GetTelemetry),
+            "set_telemetry" => Ok(Self::SetTelemetry),
             other => Err(DesktopRpcError::UnsupportedMethod(other.to_string())),
         }
     }
@@ -947,6 +959,18 @@ impl DesktopRequest {
         )
     }
 
+    /// The `set_telemetry` request: exactly `{ enabled }`.
+    pub fn set_telemetry(
+        request_id: impl Into<String>,
+        enabled: bool,
+    ) -> Result<Self, DesktopRpcError> {
+        Self::build(
+            request_id,
+            DesktopMethod::SetTelemetry,
+            telemetry::set_telemetry_params(enabled),
+        )
+    }
+
     /// A request for a known method, validated against the id and size limits
     /// before anything reaches the transport. The config methods are refused
     /// here: their params come only from [`Self::get_config`] and
@@ -1089,6 +1113,11 @@ wire_enum! {
         BackgroundSubagentsUnavailable => "background_subagents_unavailable",
         AuthUnavailable => "auth_unavailable",
         ReloadFailed => "reload_failed",
+        TelemetryBinaryMissing => "telemetry_binary_missing",
+        TelemetryTimeout => "telemetry_timeout",
+        TelemetryCommandFailed => "telemetry_command_failed",
+        TelemetryOutputInvalid => "telemetry_output_invalid",
+        TelemetryPolicyUnsupported => "telemetry_policy_unsupported",
         NotFound => "not_found",
         InternalError => "internal_error",
     }
@@ -1293,6 +1322,17 @@ impl DesktopResponse {
         ReloadCredentials::from_data(self.data()?)
     }
 
+    /// The response to `get_telemetry`.
+    pub fn telemetry(&self) -> Result<Telemetry, DesktopRpcError> {
+        Telemetry::from_data(self.data()?)
+    }
+
+    /// The response to `set_telemetry`: the re-read policy, in the
+    /// `get_telemetry` shape.
+    pub fn set_telemetry(&self) -> Result<Telemetry, DesktopRpcError> {
+        Telemetry::from_data(self.data()?)
+    }
+
     fn data(&self) -> Result<&Value, DesktopRpcError> {
         self.result
             .as_ref()
@@ -1379,6 +1419,13 @@ impl DesktopEvent {
     pub fn profile_binding_changed(&self) -> Result<ProfileBindingChanged, DesktopRpcError> {
         expect_event(self, "profile_binding_changed")?;
         ProfileBindingChanged::from_data(&self.data)
+    }
+
+    /// Decode the data of a `telemetry_changed` event, verifying the exact
+    /// event name before the shape, exactly like [`Self::agents_update`].
+    pub fn telemetry_changed(&self) -> Result<Telemetry, DesktopRpcError> {
+        expect_event(self, "telemetry_changed")?;
+        Telemetry::from_data(&self.data)
     }
 }
 
@@ -4005,6 +4052,17 @@ impl DesktopSession {
         self.issue_with(
             DesktopMethod::SetBackgroundSubagents,
             background::set_background_subagents_params(policy, confirmation_token)?,
+        )
+    }
+
+    /// Issue `set_telemetry` with `{ enabled }`.
+    pub fn issue_set_telemetry(
+        &mut self,
+        enabled: bool,
+    ) -> Result<DesktopRequest, DesktopRpcError> {
+        self.issue_with(
+            DesktopMethod::SetTelemetry,
+            telemetry::set_telemetry_params(enabled),
         )
     }
 

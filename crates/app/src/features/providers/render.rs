@@ -9,7 +9,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Mode, ProvidersEvent, ProvidersView};
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// Rounded initial badge for a provider.
 pub(super) fn badge(name: &str, signed_in: bool) -> Div {
@@ -76,15 +78,24 @@ impl Render for ProvidersView {
             };
             let message = if self.mode == Mode::Manage {
                 format!(
-                    "Agents here run on {label}, so they sign in there: open Gentle Shell \
-                     in a terminal on {label} and run /login. Credentials go to its auth.json."
+                    "{} {label}{} {label}{}",
+                    language::text(cx, "providers.remote.agents_run_on"),
+                    language::text(cx, "providers.remote.agents_sign_in_there"),
+                    language::text(cx, "providers.remote.login_suffix"),
                 )
             } else {
                 format!(
-                    "This agent runs on {label}. Open Gentle Shell in a terminal on \
-                     {label} and run {command}. No local credentials will be changed."
+                    "{} {label}{} {label}{} {command}{}",
+                    language::text(cx, "providers.remote.this_agent_runs_on"),
+                    language::text(cx, "providers.remote.open_shell_on"),
+                    language::text(cx, "providers.remote.and_run"),
+                    language::text(cx, "providers.remote.logout_suffix"),
                 )
             };
+            let open_terminal = format!(
+                "{} {label}",
+                language::text(cx, "providers.remote.open_terminal_prefix")
+            );
             v_flex()
                 .gap_3()
                 .child(notice(IconName::SquareTerminal, ui::accent(), message))
@@ -97,7 +108,7 @@ impl Render for ProvidersView {
                                 .primary()
                                 .small()
                                 .icon(Icon::new(IconName::SquareTerminal))
-                                .label(format!("Open a terminal on {label}"))
+                                .label(open_terminal)
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(ProvidersEvent::Terminal(
                                         cwd.clone(),
@@ -119,8 +130,10 @@ impl Render for ProvidersView {
                     IconName::LogOut,
                     ui::danger(),
                     format!(
-                        "Sign out of {}? This removes its stored credentials on this computer and may affect other agents.",
-                        provider.name
+                        "{} {}?{}",
+                        language::text(cx, "providers.logout.title_prefix"),
+                        provider.name,
+                        language::text(cx, "providers.logout.why"),
                     ),
                 ))
                 .child(
@@ -131,7 +144,7 @@ impl Render for ProvidersView {
                             Button::new("cancel-provider-logout")
                                 .ghost()
                                 .small()
-                                .label("Cancel")
+                                .label(language::text(cx, "providers.cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.pending_logout = None;
                                     cx.notify();
@@ -141,7 +154,7 @@ impl Render for ProvidersView {
                             Button::new("confirm-provider-logout")
                                 .primary()
                                 .small()
-                                .label("Sign out")
+                                .label(language::text(cx, "providers.sign_out"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.confirm_logout(cx);
                                 })),
@@ -158,100 +171,115 @@ impl Render for ProvidersView {
                 .text_sm()
                 .text_color(ui::muted())
                 .child(Spinner::new().small().color(ui::accent()))
-                .child("Loading providers…")
+                .child(language::text(cx, "providers.loading"))
                 .into_any_element()
         } else {
             self.render_list(cx).into_any_element()
         };
         let flow_finished = self.flow.as_ref().map(|f| f.finished.is_some());
         let (backdrop, panel) = ui::workspace_screen(Some(640.));
-        backdrop.occlude().child(ui::pop_in(
-            "providers-screen",
-            panel
-                .w_full()
-                .max_w(rems(640. / 16.))
-                .child(
-                    ui::screen_header()
-                        .child(
-                            Icon::new(IconName::KeyRound)
-                                .small()
-                                .text_color(ui::muted()),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ui::fg())
-                                .child(match self.mode {
-                                    Mode::Manage => "Providers",
-                                    Mode::Login => "Sign in",
-                                    Mode::Logout => "Sign out",
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(ui::muted())
-                                .child(match self.mode {
-                                    Mode::Logout => "Choose a provider to sign out of.",
-                                    _ => "Credentials go to Gentle Shell's auth.json, like /login.",
-                                }),
-                        )
-                        .child(
-                            Button::new("providers-close")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(IconName::X))
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(ProvidersEvent::Close)),
-                                ),
-                        ),
-                )
-                .when(listing && !self.providers.is_empty(), |d| {
-                    d.child(
-                        div().px_4().pt_4().pb_1().child(
-                            ui::field()
-                                .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
-                                .child(Input::new(&self.filter).appearance(false).small()),
-                        ),
-                    )
-                })
-                .child(
-                    div()
-                        .id("providers-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p_4()
-                        .child(body),
-                )
-                .when_some(flow_finished, |d, finished| {
-                    d.child(
-                        h_flex()
-                            .px_4()
-                            .py_3()
-                            .gap_2()
-                            .border_t_1()
-                            .border_color(ui::border())
-                            .child(div().flex_1())
+        backdrop
+            .occlude()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_option_key))
+            .on_action(cx.listener(Self::on_close_overlay))
+            .child(ui::pop_in(
+                "providers-screen",
+                panel
+                    .w_full()
+                    .max_w(rems(640. / 16.))
+                    .child(
+                        ui::screen_header()
                             .child(
-                                Button::new("flow-back")
+                                Icon::new(IconName::KeyRound)
                                     .small()
+                                    .text_color(ui::muted()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ui::fg())
+                                    .child(match self.mode {
+                                        Mode::Manage => language::text(cx, "providers.title"),
+                                        Mode::Login => language::text(cx, "providers.sign_in"),
+                                        Mode::Logout => language::text(cx, "providers.sign_out"),
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(ui::muted())
+                                    .child(match self.mode {
+                                        Mode::Logout => {
+                                            language::text(cx, "providers.header.logout_hint")
+                                        }
+                                        _ => language::text(cx, "providers.header.hint"),
+                                    }),
+                            )
+                            .child(
+                                Button::new("providers-close")
                                     .ghost()
-                                    .icon(Icon::new(if finished {
-                                        IconName::ArrowLeft
-                                    } else {
-                                        IconName::X
-                                    }))
-                                    .label(if finished { "Back" } else { "Cancel" })
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_flow(cx))),
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(ProvidersEvent::Close)),
+                                    ),
                             ),
                     )
-                }),
-        ))
+                    .when(listing && !self.providers.is_empty(), |d| {
+                        d.child(
+                            div().px_4().pt_4().pb_1().child(
+                                ui::field()
+                                    .child(
+                                        Icon::new(IconName::Search).small().text_color(ui::faint()),
+                                    )
+                                    .child(Input::new(&self.filter).appearance(false).small()),
+                            ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("providers-body")
+                            .flex_1()
+                            .min_h_0()
+                            .scroll_y()
+                            .p_4()
+                            .child(body),
+                    )
+                    .when_some(flow_finished, |d, finished| {
+                        d.child(
+                            h_flex()
+                                .px_4()
+                                .py_3()
+                                .gap_2()
+                                .border_t_1()
+                                .border_color(ui::border())
+                                .child(div().flex_1())
+                                .child(
+                                    Button::new("flow-back")
+                                        .small()
+                                        .ghost()
+                                        .icon(Icon::new(if finished {
+                                            IconName::ArrowLeft
+                                        } else {
+                                            IconName::X
+                                        }))
+                                        .label(if finished {
+                                            language::text(cx, "providers.back")
+                                        } else {
+                                            language::text(cx, "providers.cancel")
+                                        })
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.cancel_flow(cx)),
+                                        ),
+                                ),
+                        )
+                    }),
+            ))
     }
 }

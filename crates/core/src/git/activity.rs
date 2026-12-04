@@ -4,15 +4,21 @@
 //! commits, or the user's GitHub contribution calendar (every repository,
 //! pull requests, issues and reviews), read from their public profile page.
 
-use crate::usage::time::{DAY, civil_from_days, days_from_civil};
+use crate::usage::time::{DAY, MONTH_KEYS, civil_from_days, days_from_civil, short_date};
 
 /// Weeks the grid spans: a year, plus the week in progress.
 pub const WEEKS: usize = 53;
 
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+/// The seven day names, in the catalog (`date.weekday.sun` first).
+const WEEKDAYS: [&str; 7] = [
+    "date.weekday.sun",
+    "date.weekday.mon",
+    "date.weekday.tue",
+    "date.weekday.wed",
+    "date.weekday.thu",
+    "date.weekday.fri",
+    "date.weekday.sat",
 ];
-const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /// The `git log` arguments that print what [`parse_times`] reads: every
 /// ref's commits but merges, by author time.
@@ -155,13 +161,16 @@ pub fn weekday(day: i64) -> usize {
 
 /// Month names over the columns of `weeks`: `(column, "Jan")` where a
 /// month's first Sunday falls, without one crowding the next.
-pub fn month_labels(weeks: &[[Day; 7]]) -> Vec<(usize, &'static str)> {
+pub fn month_labels(
+    weeks: &[[Day; 7]],
+    text: &dyn Fn(&'static str) -> String,
+) -> Vec<(usize, String)> {
     let month = |day: i64| civil_from_days(day).1;
-    let mut labels: Vec<(usize, &'static str)> = Vec::new();
+    let mut labels: Vec<(usize, String)> = Vec::new();
     for (column, week) in weeks.iter().enumerate() {
         let first = week[0].day;
         if column == 0 || month(first) != month(weeks[column - 1][0].day) {
-            labels.push((column, MONTHS[month(first) as usize - 1]));
+            labels.push((column, text(MONTH_KEYS[month(first) as usize - 1])));
         }
     }
     // A label squeezed at the very start by the next one goes.
@@ -185,22 +194,23 @@ pub fn thousands(n: u32) -> String {
 }
 
 /// "Thu, Nov 20, 2026", for a cell's tooltip.
-pub fn day_label(day: i64) -> String {
-    let (year, month, date) = civil_from_days(day);
+pub fn day_label(day: i64, text: &dyn Fn(&'static str) -> String) -> String {
+    let (year, _, _) = civil_from_days(day);
     format!(
-        "{}, {} {date}, {year}",
-        WEEKDAYS[weekday(day)],
-        MONTHS[month as usize - 1]
+        "{}, {}{}{year}",
+        text(WEEKDAYS[weekday(day)]),
+        short_date(day, text),
+        text("date.full.before_year")
     )
 }
 
 /// "3 commits on Thu, Nov 20, 2026".
-pub fn day_summary(day: &Day, unit: Unit) -> String {
+pub fn day_summary(day: &Day, unit: Unit, text: &dyn Fn(&'static str) -> String) -> String {
     let count = match day.count {
         0 => format!("No {}", unit.word(0)),
         n => format!("{} {}", thousands(n), unit.word(n)),
     };
-    format!("{count} on {}", day_label(day.day))
+    format!("{count} on {}", day_label(day.day, text))
 }
 
 /// "1,748 contributions in the last year", or "in 20 weeks" when a narrow
@@ -288,6 +298,12 @@ pub fn parse_contributions(html: &str) -> Vec<(i64, u32)> {
 mod tests {
     use super::*;
 
+    /// The words each key is drawn with in one language.
+    fn read(language: &'static str) -> impl Fn(&'static str) -> String {
+        let catalog = crate::locale::Catalog::builtin();
+        move |key| catalog.text(language, key).to_string()
+    }
+
     fn at(y: i64, m: i64, d: i64, hour: i64) -> i64 {
         days_from_civil(y, m, d) * DAY + hour * 3600
     }
@@ -345,12 +361,14 @@ mod tests {
     #[test]
     fn months_are_named_where_they_begin() {
         let grid = activity(&[], days_from_civil(2026, 11, 20));
-        let labels = month_labels(&grid.weeks);
-        let names: Vec<&str> = labels.iter().map(|(_, m)| *m).collect();
+        let labels = month_labels(&grid.weeks, &read("en"));
+        let names: Vec<&str> = labels.iter().map(|(_, m)| m.as_str()).collect();
         // A year back from late November, as GitHub draws it: Nov … Nov.
         assert_eq!(names.first(), Some(&"Nov"), "{names:?}");
         assert_eq!(names.len(), 13, "{names:?}");
         assert!(labels.windows(2).all(|w| w[1].0 - w[0].0 >= 3));
+        let spanish = month_labels(&grid.weeks, &read("es"));
+        assert_eq!(spanish.first().map(|(_, m)| m.as_str()), Some("nov"));
     }
 
     #[test]
@@ -370,8 +388,12 @@ mod tests {
             future: false,
         };
         assert_eq!(
-            day_summary(&day, Unit::Commits),
+            day_summary(&day, Unit::Commits, &read("en")),
             "No commits on Fri, Nov 20, 2026"
+        );
+        assert_eq!(
+            day_summary(&day, Unit::Commits, &read("es")),
+            "No commits on vie, 20 nov 2026"
         );
         assert_eq!(
             parse_times("1763600000\nbad\n1763600001\n"),

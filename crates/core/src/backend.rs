@@ -85,11 +85,9 @@ impl Backend {
     pub fn path(&self, host: &str) -> Option<String> {
         match self {
             Self::Local | Self::Command { .. } => Some(host.to_string()),
-            Self::Wsl { distro } => {
-                if let Some((share, rest)) = wsl_share(host) {
-                    return share
-                        .eq_ignore_ascii_case(distro)
-                        .then(|| format!("/{}", rest.replace('\\', "/")));
+            Self::Wsl { .. } => {
+                if wsl_share(host).is_some() {
+                    return self.distro_path(host);
                 }
                 // A verbatim drive path (`\\?\C:\a`) reads as `C:\a`.
                 let host = host.strip_prefix(r"\\?\").unwrap_or(host);
@@ -151,6 +149,20 @@ impl Backend {
                 Some(argv)
             }
         }
+    }
+
+    /// The Linux path of `host` when it is in this WSL distro's share
+    /// (`\\wsl.localhost\<distro>\home\a` is `/home/a`): the folders the
+    /// distro itself holds, not the Windows drives under `/mnt`. `None` for
+    /// any other path or backend.
+    pub fn distro_path(&self, host: &str) -> Option<String> {
+        let Self::Wsl { distro } = self else {
+            return None;
+        };
+        let (share, rest) = wsl_share(host)?;
+        share
+            .eq_ignore_ascii_case(distro)
+            .then(|| format!("/{}", rest.replace('\\', "/")))
     }
 
     /// How this computer sees `path`, a path the backend printed (`git

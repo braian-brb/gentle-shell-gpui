@@ -1,6 +1,7 @@
 //! Named workspaces: create, switch, rename, delete, branch switching.
 
 use super::*;
+use crate::shared::language;
 
 impl Workspace {
     /// The shown workspace; `None` before the first one is created (no saved
@@ -250,7 +251,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open folder".into()),
+            prompt: Some(language::text(cx, "workspace.open_folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = paths.await else {
@@ -285,17 +286,19 @@ impl Workspace {
             return;
         }
         let folder = ui::split_path(&root).1;
-        let title = format!("Move this agent to \u{201c}{folder}\u{201d}?");
-        let description = "Its conversation ends and a new session starts in that folder. \
-             The previous conversation stays on disk.";
+        let title = format!(
+            "{} \u{201c}{folder}\u{201d}?",
+            language::text(cx, "workspace.move_agent.title.prefix")
+        );
+        let description = language::text(cx, "workspace.move_agent.why");
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (this, agent, canvas, root) =
                 (this.clone(), agent.clone(), canvas.clone(), root.clone());
             alert
                 .title(title.clone())
-                .description(description)
-                .ok_text("Move")
+                .description(description.clone())
+                .ok_text(language::text(cx, "workspace.move_agent.ok"))
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let (agent, canvas, root) = (agent.clone(), canvas.clone(), root.clone());
@@ -362,19 +365,32 @@ impl Workspace {
             // zanagsu: zterm deletes a workspace without asking.
             return self.delete_workspace(index, window, cx);
         }
-        let title = format!("Delete workspace \u{201c}{}\u{201d}?", space.name);
+        let title = format!(
+            "{} \u{201c}{}\u{201d}?",
+            language::text(cx, "workspace.delete.title.prefix"),
+            space.name
+        );
         let tabs = space.tabs.len();
         let description = format!(
-            "Its {tabs} {} close and any running agent in them stops. Files and conversations stay on disk.",
-            if tabs == 1 { "tab" } else { "tabs" }
+            "{} {tabs} {} {}",
+            language::text(cx, "workspace.delete.tabs.prefix"),
+            language::text(
+                cx,
+                if tabs == 1 {
+                    "workspace.delete.tabs.one"
+                } else {
+                    "workspace.delete.tabs.other"
+                }
+            ),
+            language::text(cx, "workspace.delete.tabs.suffix")
         );
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
             alert
                 .title(title.clone())
                 .description(description.clone())
-                .ok_text("Delete")
+                .ok_text(language::text(cx, "workspace.menu.delete"))
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
@@ -490,18 +506,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let root = self.root();
-        let title = format!("Switch to \u{201c}{branch}\u{201d}?");
+        let title = format!(
+            "{} \u{201c}{branch}\u{201d}?",
+            language::text(cx, "workspace.branch_switch.title.prefix")
+        );
         let description = format!(
-            "Runs git switch {branch} in {}. Uncommitted changes that conflict make git refuse.",
-            ui::split_path(&root).1
+            "{} {branch} {} {}. {}",
+            language::text(cx, "workspace.branch_switch.why.prefix"),
+            language::text(cx, "workspace.branch_switch.why.in"),
+            ui::split_path(&root).1,
+            language::text(cx, "workspace.branch_switch.why.suffix")
         );
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (this, root, branch) = (this.clone(), root.clone(), branch.clone());
             alert
                 .title(title.clone())
                 .description(description.clone())
-                .ok_text("Switch")
+                .ok_text(language::text(cx, "workspace.branch_switch.ok"))
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let (root, branch) = (root.clone(), branch.clone());
@@ -516,7 +538,10 @@ impl Workspace {
                                 .await;
                             let _ = cx.update(|window, cx| {
                                 let note = match result {
-                                    Ok(()) => Notification::success(format!("Switched to {label}")),
+                                    Ok(()) => Notification::success(format!(
+                                        "{} {label}",
+                                        language::text(cx, "workspace.branch_switched.prefix")
+                                    )),
                                     Err(message) => Notification::error(message),
                                 };
                                 window.push_notification(note, cx);

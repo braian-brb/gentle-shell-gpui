@@ -14,6 +14,7 @@ use gpui_kit::*;
 use super::OnboardingView;
 use super::checks::{Tone, blocks, is_ok, status_text, tone};
 use crate::features::setup::{Check, Need, Status};
+use crate::shared::language;
 use crate::shared::ui;
 
 /// Between one step coming in and the next.
@@ -48,7 +49,7 @@ impl OnboardingView {
                     .text_sm()
                     .text_color(ui::muted())
                     .child(Spinner::new().small().color(ui::petal()))
-                    .child("Looking at what this machine already has…"),
+                    .child(language::text(cx, "onboarding.sequence.looking")),
             ));
         };
         let required: Vec<&Check> = checks.iter().filter(|c| c.need == Need::Required).collect();
@@ -65,7 +66,7 @@ impl OnboardingView {
                 "sequence-progress",
                 self.entrance,
                 8.,
-                self.render_progress(done, steps),
+                self.render_progress(done, steps, cx),
             ))
             .child(
                 v_flex().children(
@@ -99,11 +100,16 @@ impl OnboardingView {
     }
 
     /// "2 of 4 ready", the bar growing from the last count, the platform.
-    fn render_progress(&self, done: usize, steps: usize) -> Div {
+    fn render_progress(&self, done: usize, steps: usize, cx: &App) -> Div {
         let total = steps.max(1) as f32;
         let to = done as f32 / total;
         let from = done.saturating_sub(1) as f32 / total;
         let complete = done == steps;
+        let progress = format!(
+            "{done} {} {steps} {}",
+            language::text(cx, "onboarding.sequence.of"),
+            language::text(cx, "onboarding.sequence.ready"),
+        );
         h_flex()
             .gap_3()
             .child(
@@ -112,7 +118,7 @@ impl OnboardingView {
                     .text_size(ui::code_rems(12.))
                     .font_family(ui::mono())
                     .text_color(if complete { ui::success() } else { ui::muted() })
-                    .child(format!("{done} of {steps} ready")),
+                    .child(progress),
             )
             .child(
                 div()
@@ -196,17 +202,25 @@ impl OnboardingView {
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if dim { ui::muted() } else { ui::fg() })
-                            .child(check.title),
+                            .child(language::text(cx, check.title)),
                     )
                     .child(if optional {
-                        ui::chip("Optional", ui::info())
+                        ui::chip(
+                            language::text(cx, "onboarding.sequence.optional"),
+                            ui::info(),
+                        )
                     } else {
-                        ui::chip(self.chip_label(check), color)
+                        ui::chip(language::text(cx, self.chip_label(check)), color)
                     })
                     .child(div().flex_1())
                     .children(self.render_action(check, index, cx)),
             )
-            .child(div().text_sm().text_color(ui::muted()).child(check.summary))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(ui::muted())
+                    .child(language::text(cx, check.summary)),
+            )
             .child(
                 div()
                     .text_size(ui::code_rems(12.))
@@ -218,7 +232,7 @@ impl OnboardingView {
             .when(step == Step::Installing, |d| {
                 d.child(div().pt_1().child(shimmer(index)))
             })
-            .children(self.render_log(check, LOG_LINES).map(|log| log.mt_1()));
+            .children(self.render_log(check, LOG_LINES, cx).map(|log| log.mt_1()));
         let row = h_flex().items_start().gap_4().child(rail).child(content);
         ui::appear_after(
             ("sequence-step", index),
@@ -231,6 +245,8 @@ impl OnboardingView {
 
     /// Recommended and optional checks: compact rows under the steps.
     fn render_extras(&self, extras: &[&Check], after: usize, cx: &mut Context<Self>) -> AnyElement {
+        // Read before the row closure holds `cx`: the rows ask for it too.
+        let label = language::text(cx, "onboarding.sequence.extras");
         let rows = extras.iter().enumerate().map(|(i, check)| {
             let index = after + i;
             let step = self.step_of(check, false);
@@ -275,7 +291,7 @@ impl OnboardingView {
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ui::fg())
-                                .child(check.title),
+                                .child(language::text(cx, check.title)),
                         )
                         // A failed check says why where its summary sits
                         // (an ENGRAM_BIN that names nothing, say): it has
@@ -294,12 +310,12 @@ impl OnboardingView {
                                 .truncate()
                                 .text_xs()
                                 .text_color(ui::muted())
-                                .child(check.summary),
+                                .child(language::text(cx, check.summary)),
                         })
                         .children(self.render_action(check, index, cx)),
                 )
                 .when(step == Step::Installing, |d| d.child(shimmer(index)))
-                .children(self.render_log(check, LOG_LINES))
+                .children(self.render_log(check, LOG_LINES, cx))
         });
         ui::appear_after(
             "sequence-extras",
@@ -307,7 +323,7 @@ impl OnboardingView {
             12.,
             v_flex()
                 .gap_2()
-                .child(div().px_1().child(ui::section_label("Also good to have")))
+                .child(div().px_1().child(ui::section_label(label)))
                 .child(v_flex().gap_1().children(rows)),
         )
         .into_any_element()

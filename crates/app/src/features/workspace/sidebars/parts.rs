@@ -5,6 +5,7 @@
 use super::super::badge::workspace_avatar;
 use super::super::menu::WorkspaceMenuSource;
 use super::*;
+use crate::shared::language;
 
 /// A row, as tall as a Files tree row.
 pub(super) const ROW: f32 = 26.;
@@ -30,11 +31,19 @@ impl Workspace {
             .text_color(ui::muted())
             .hover(|d| d.bg(ui::surface_hover()))
             .tooltip(move |window, cx| {
-                Tooltip::new(if compact {
-                    "Expand workspace sidebar"
-                } else {
-                    "Compact workspace sidebar"
-                })
+                Tooltip::new(ui::with_action_keys(
+                    &language::text(
+                        cx,
+                        if compact {
+                            "workspace.sidebar.expand"
+                        } else {
+                            "workspace.sidebar.compact"
+                        },
+                    ),
+                    &ToggleCompactSidebar,
+                    None,
+                    cx,
+                ))
                 .build(window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar_compact(cx)))
@@ -68,7 +77,7 @@ impl Workspace {
     /// Workspace `index`'s tabs that match the search.
     pub(super) fn visible_tabs(&self, index: usize, cx: &App) -> Vec<TabEntry> {
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
-        let mut tabs = self.sidebar_tabs(index);
+        let mut tabs = self.sidebar_tabs(index, cx);
         if !query.is_empty() {
             let workspace_matches = self.spaces[index].name.to_lowercase().contains(&query);
             tabs.retain(|tab| {
@@ -86,7 +95,7 @@ impl Workspace {
                                 .layout
                                 .leaves()
                                 .iter()
-                                .any(|pane| saved_title(pane).to_lowercase().contains(&query))
+                                .any(|pane| saved_title(pane, cx).to_lowercase().contains(&query))
                         })
             });
         }
@@ -104,7 +113,10 @@ impl Workspace {
             .pt_2()
             .pb_1()
             .justify_between()
-            .child(ui::section_label("Workspaces"))
+            .child(ui::section_label(language::text(
+                cx,
+                "workspace.sidebar.workspaces",
+            )))
             .child(Self::new_workspace_button(
                 "sidebar-new-workspace",
                 IconName::FolderPlus,
@@ -112,7 +124,7 @@ impl Workspace {
             ))
     }
 
-    pub(super) fn global_activity_row(&self) -> Div {
+    pub(super) fn global_activity_row(&self, cx: &App) -> Div {
         let mut total = Activity::default();
         for space in &self.spaces {
             let activity = self.space_activity(space);
@@ -124,20 +136,20 @@ impl Workspace {
             .py_1()
             .gap_2()
             .text_xs()
-            .child(
-                div()
-                    .text_color(ui::accent())
-                    .child(format!("{} running", total.working)),
-            )
-            .child(
-                div()
-                    .text_color(ui::warning())
-                    .child(format!("{} waiting", total.needs_you)),
-            )
+            .child(div().text_color(ui::accent()).child(format!(
+                "{} {}",
+                total.working,
+                language::text(cx, "workspace.sidebar.running")
+            )))
+            .child(div().text_color(ui::warning()).child(format!(
+                "{} {}",
+                total.needs_you,
+                language::text(cx, "workspace.sidebar.waiting")
+            )))
     }
 
     /// The row a search with no match leaves, at `indent`.
-    pub(super) fn quiet_row(text: &'static str, indent: f32) -> Div {
+    pub(super) fn quiet_row(text: String, indent: f32) -> Div {
         div()
             .flex_none()
             .h(rems(ROW / 16.))
@@ -159,10 +171,15 @@ impl Workspace {
         indent: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tip = tab.tooltip();
+        let tip = tab.tooltip(cx);
         let selected = self.is_tab_selected(tab.space, tab.id);
         let id = tab.id;
-        let close_tip: SharedString = format!("Close tab \"{}\"", tab.title).into();
+        let close_tip: SharedString = format!(
+            "{} \"{}\"",
+            language::text(cx, "workspace.tabs.close_tip.prefix"),
+            tab.title
+        )
+        .into();
         let row = h_flex()
             .id(SharedString::from(format!(
                 "sidebar-tab-{}-{}",
@@ -182,6 +199,10 @@ impl Workspace {
             .border_color(gpui_kit::transparent_black())
             .when(tab.shown || selected, |d| d.bg(ui::raised()))
             .when(selected, |d| d.border_color(ui::petal().opacity(0.45)))
+            .when(self.is_tab_highlighted(tab.id), |d| {
+                d.bg(ui::petal().opacity(0.18))
+                    .child(self.reveal_highlight())
+            })
             .when(!tab.shown && !selected, |d| {
                 d.hover(|s| s.bg(ui::surface_hover()))
             })
@@ -211,6 +232,18 @@ impl Workspace {
                 d.child(Icon::new(IconName::Pin).xsmall().text_color(ui::faint()))
             })
             .children(tab.status_dot(cx.reduce_motion()))
+            .when_some(
+                tab.todo
+                    .as_ref()
+                    .filter(|_| crate::features::session::todo_style::tab_progress(cx)),
+                |d, brief| {
+                    d.child(crate::features::workspace::view::tab_todo_ring(
+                        ("sidebar-tab-todo", tab.id),
+                        brief,
+                        13.,
+                    ))
+                },
+            )
             .when(tab.panes > 1, |d| {
                 d.child(
                     div()
@@ -279,7 +312,7 @@ impl Workspace {
                 .layout
                 .leaves()
                 .iter()
-                .map(|pane| (None, saved_title(pane), pane.kind, false, false))
+                .map(|pane| (None, saved_title(pane, cx), pane.kind, false, false))
                 .collect(),
         };
         items
@@ -355,7 +388,7 @@ impl Workspace {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let tip = space.tooltip();
+        let tip = space.tooltip(cx);
         let index = space.index;
         let name = space.name.clone();
         h_flex()
@@ -444,7 +477,7 @@ impl Workspace {
                             )
                         }
                     })
-                    .when_some(space.dot(), |d, (color, _)| {
+                    .when_some(space.dot(cx), |d, (color, _)| {
                         d.child(
                             div()
                                 .size(rems(6. / 16.))
@@ -473,8 +506,11 @@ impl Workspace {
                     .hover(|d| d.bg(ui::surface_hover()))
                     .when(!self.popups_open(), |d| {
                         d.tooltip(|window, cx| {
-                            Tooltip::new("New agent or terminal in this workspace")
-                                .build(window, cx)
+                            Tooltip::new(language::text(
+                                cx,
+                                "workspace.sidebar.new_agent_or_terminal",
+                            ))
+                            .build(window, cx)
                         })
                     })
                     // Open the workspace-owned menu directly. Do not combine
@@ -498,6 +534,10 @@ impl Workspace {
             .drag_over::<TabDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
                 this.move_tab_to_workspace(drag.tab, index, window, cx);
+            }))
+            .drag_over::<PaneDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
+            .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
+                this.drop_pane_on_workspace(drag.pane, index, window, cx);
             }))
             .drag_over::<WorkspaceDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &WorkspaceDrag, window, cx| {

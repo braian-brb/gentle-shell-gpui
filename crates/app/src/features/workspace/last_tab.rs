@@ -9,6 +9,7 @@ use gentle_core::workspaces::LastTabClose;
 use gpui_kit::component::checkbox::Checkbox;
 
 use super::*;
+use crate::shared::language;
 use crate::shared::themes;
 
 /// The choice in force.
@@ -89,22 +90,30 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = self.spaces[space].name.clone();
-        let title = format!("Close the workspace \u{201c}{name}\u{201d} too?");
+        let title = format!(
+            "{} \u{201c}{name}\u{201d}{}",
+            language::text(cx, "workspace.last_tab.title.prefix"),
+            language::text(cx, "workspace.last_tab.title.suffix")
+        );
         let shows = self
             .previous_workspace(space)
             .filter(|_| space == self.current)
             .map(|previous| {
                 format!(
-                    " Closing it shows \u{201c}{}\u{201d}.",
+                    " {} \u{201c}{}\u{201d}.",
+                    language::text(cx, "workspace.last_tab.shows.prefix"),
                     self.spaces[previous].name
                 )
             })
             .unwrap_or_default();
-        let description =
-            format!("That was its last tab.{shows} Files and conversations stay on disk.");
+        let description = format!(
+            "{}{shows} {}",
+            language::text(cx, "workspace.last_tab.that_was"),
+            language::text(cx, "workspace.last_tab.on_disk")
+        );
         let remember = Rc::new(Cell::new(false));
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (close, kept, keep) = (this.clone(), this.clone(), keep.clone());
             let (close_name, kept_name) = (name.clone(), name.clone());
             let (tick, close_remember, kept_remember) =
@@ -117,7 +126,7 @@ impl Workspace {
                         Checkbox::new("close-workspace-remember")
                             .small()
                             .checked(remember.get())
-                            .label("Don't ask again")
+                            .label(language::text(cx, "workspace.last_tab.remember"))
                             .on_click(move |checked: &bool, window, _| {
                                 tick.set(*checked);
                                 window.refresh();

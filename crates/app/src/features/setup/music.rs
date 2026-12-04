@@ -11,7 +11,7 @@ use std::process::Command;
 use gentle_core::backend::Backend;
 
 use super::probe::run_logged;
-use super::{Log, fetch, refresh_paths, toolchain_dir, user_home};
+use super::{Log, Words, fetch, refresh_paths, toolchain_dir, user_home};
 use crate::features::backend;
 
 /// The gentle-stream commit the app installs, as a GitHub archive (no git
@@ -190,19 +190,28 @@ fn remote_player(choice: &Backend) -> Option<PathBuf> {
 /// uv and gentle-stream in a backend, the way [`install`] does here: uv
 /// for its machine is downloaded and verified here, copied there, and run
 /// there with everything inside `~/.local/share/gentle-shell-gpui/music`.
-fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
+fn remote_install(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     let label = choice.label();
-    let reach = || format!("Couldn't reach {label}.");
+    let reach = || format!("{} {label}.", words.error_reach);
     let music = format!("{}/music", backend::toolchain(choice).ok_or_else(reach)?);
-    let arch = backend::arch(choice).ok_or_else(|| format!("Couldn't tell {label}'s machine."))?;
-    let here = toolchain_dir().ok_or("This system has no app data folder.")?;
+    let arch = backend::arch(choice).ok_or_else(|| {
+        format!(
+            "{} {label}{}",
+            words.remote_no_arch_prefix, words.remote_no_arch_suffix
+        )
+    })?;
+    let here = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
     let uv_here = here.join(format!(".backend-uv-{}", std::process::id()));
-    let fetched = fetch::download_uv(&uv_here, "linux", arch, log)
+    let fetched = fetch::download_uv(&uv_here, "linux", arch, log, words)
         .and_then(|()| backend::put_file(choice, &uv_here, &format!("{music}/uv"), true));
     let _ = std::fs::remove_file(&uv_here);
     fetched?;
     log(format!(
-        "Installing Python {PYTHON} and gentle-stream in {label}; this can take a few minutes…"
+        "{} {PYTHON} {} {} {label}{}",
+        words.music_installing_python,
+        words.music_and_stream,
+        words.remote_in,
+        words.music_slow_suffix
     ));
     let envs = [
         format!("UV_TOOL_DIR={music}/tools"),
@@ -229,22 +238,23 @@ fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
             uv_command(&["tool", "install", "--force", "--python", PYTHON, &spec])?,
             "uv tool install",
             log,
+            words,
         )
     };
     if install(true).is_err() {
-        log(
-            "The sampled instruments need the system FluidSynth library; installing without them…"
-                .into(),
-        );
+        log(words.music_samples_need_fluidsynth.clone());
         install(false)?;
     }
-    let _ = run_logged(uv_command(&["cache", "clean"])?, "uv cache clean", &|_| {});
+    let _ = run_logged(
+        uv_command(&["cache", "clean"])?,
+        "uv cache clean",
+        &|_| {},
+        words,
+    );
     if remote_player(choice).is_none() {
-        return Err(format!(
-            "uv finished, but gentle-stream isn't in {music}/bin."
-        ));
+        return Err(format!("{} {music}/bin.", words.music_no_player_remote));
     }
-    log("Done. The ♪ button in the title bar plays music.".into());
+    log(words.music_done.clone());
     Ok(())
 }
 
@@ -282,20 +292,21 @@ fn uv_command(uv: &Path, music: &Path) -> Command {
 /// uv, Python 3.13 and gentle-stream into `<toolchain>/music`. The sampled
 /// instruments' Python binding needs the system FluidSynth library; without
 /// it, gentle-stream installs without them (its instruments are synthesized).
-pub fn install(log: &Log) -> Result<(), String> {
+pub fn install(log: &Log, words: &Words) -> Result<(), String> {
     if let Some(choice) = super::remote::backend() {
-        return remote_install(&choice, log);
+        return remote_install(&choice, log, words);
     }
     if !SUPPORTED {
-        return Err("gentle-stream runs on macOS and Linux only.".into());
+        return Err(words.music_unsupported.clone());
     }
-    let music = music_dir().ok_or("This system has no app data folder.")?;
+    let music = music_dir().ok_or_else(|| words.no_data_dir.clone())?;
     std::fs::create_dir_all(&music)
-        .map_err(|e| format!("Couldn't create {}: {e}", music.display()))?;
+        .map_err(|e| format!("{} {}: {e}", words.error_create, music.display()))?;
     let uv = music.join("uv");
-    fetch::install_uv(&uv, log)?;
+    fetch::install_uv(&uv, log, words)?;
     log(format!(
-        "Installing Python {PYTHON} and gentle-stream; this can take a few minutes…"
+        "{} {PYTHON} {}{}",
+        words.music_installing_python, words.music_and_stream, words.music_slow_suffix
     ));
     let install = |samples: bool| {
         let mut command = uv_command(&uv, &music);
@@ -307,55 +318,52 @@ pub fn install(log: &Log) -> Result<(), String> {
             PYTHON,
             &spec(samples),
         ]);
-        run_logged(command, "uv tool install", log)
+        run_logged(command, "uv tool install", log, words)
     };
     if install(true).is_err() {
-        log(
-            "The sampled instruments need the system FluidSynth library; installing without them…"
-                .into(),
-        );
+        log(words.music_samples_need_fluidsynth.clone());
         install(false)?;
     }
     let mut clean = uv_command(&uv, &music);
     clean.args(["cache", "clean"]);
-    let _ = run_logged(clean, "uv cache clean", &|_| {});
+    let _ = run_logged(clean, "uv cache clean", &|_| {}, words);
     refresh_paths();
     if app_player().is_none() {
-        return Err("uv finished, but gentle-stream isn't where it should be.".into());
+        return Err(words.music_no_player_local.clone());
     }
-    log("Done. The ♪ button in the title bar plays music.".into());
+    log(words.music_done.clone());
     Ok(())
 }
 
 /// `gentle-stream setup-samples`: the FluidR3_GM soundfont (about 120 MB,
 /// once) for sampled instruments.
-pub fn install_samples(log: &Log) -> Result<(), String> {
-    let player = player().ok_or("Install gentle-stream first.")?;
-    log("Downloading the FluidR3_GM soundfont (about 120 MB)…".into());
+pub fn install_samples(log: &Log, words: &Words) -> Result<(), String> {
+    let player = player().ok_or_else(|| words.music_install_first.clone())?;
+    log(words.music_downloading_soundfont.clone());
     let mut command = player_command(&player);
     command.arg("setup-samples");
-    run_logged(command, "gentle-stream setup-samples", log)?;
-    log("Sampled instruments are in place; the next piece uses them.".into());
+    run_logged(command, "gentle-stream setup-samples", log, words)?;
+    log(words.music_samples_in_place.clone());
     Ok(())
 }
 
 /// Stop the music, then delete what the app installed. A gentle-stream you
 /// installed yourself is left alone.
-pub fn remove(log: &Log) -> Result<(), String> {
+pub fn remove(log: &Log, words: &Words) -> Result<(), String> {
     if let Some(choice) = super::remote::backend() {
-        return remote_remove(&choice, log);
+        return remote_remove(&choice, log, words);
     }
     if let Some(player) = app_player() {
-        log("Stopping the music…".into());
+        log(words.music_stopping.clone());
         let mut stop = pi_rpc::command(&player);
         stop.args(["ctl", "stop"]);
-        let _ = run_logged(stop, "gentle-stream ctl stop", &|_| {});
+        let _ = run_logged(stop, "gentle-stream ctl stop", &|_| {}, words);
     }
-    let music = music_dir().ok_or("This system has no app data folder.")?;
+    let music = music_dir().ok_or_else(|| words.no_data_dir.clone())?;
     if music.exists() {
-        log(format!("Deleting {}…", music.display()));
+        log(format!("{} {}…", words.music_deleting, music.display()));
         std::fs::remove_dir_all(&music)
-            .map_err(|e| format!("Couldn't delete {}: {e}", music.display()))?;
+            .map_err(|e| format!("{} {}: {e}", words.error_delete, music.display()))?;
     }
     refresh_paths();
     Ok(())
@@ -363,20 +371,34 @@ pub fn remove(log: &Log) -> Result<(), String> {
 
 /// [`remove`] in a backend: what the app installed under
 /// `~/.local/share/gentle-shell-gpui/music` there.
-fn remote_remove(choice: &Backend, log: &Log) -> Result<(), String> {
+fn remote_remove(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     let music = format!(
         "{}/music",
-        backend::toolchain(choice).ok_or_else(|| format!("Couldn't reach {}.", choice.label()))?
+        backend::toolchain(choice).ok_or_else(|| format!(
+            "{} {}.",
+            words.error_reach,
+            choice.label()
+        ))?
     );
     let player = format!("{music}/bin/gentle-stream");
-    log("Stopping the music…".into());
+    log(words.music_stopping.clone());
     if let Some(stop) = backend::in_root(choice, &[&player, "ctl", "stop"]) {
-        let _ = run_logged(stop, "gentle-stream ctl stop", &|_| {});
+        let _ = run_logged(stop, "gentle-stream ctl stop", &|_| {}, words);
     }
-    log(format!("Deleting {music} in {}…", choice.label()));
+    log(format!(
+        "{} {music} {} {}…",
+        words.music_deleting,
+        words.remote_in,
+        choice.label()
+    ));
     match backend::run(choice, "rm", &["-rf", &music]) {
         Some((true, _)) => Ok(()),
-        _ => Err(format!("Couldn't delete {music} in {}.", choice.label())),
+        _ => Err(format!(
+            "{} {music} {} {}.",
+            words.error_delete,
+            words.remote_in,
+            choice.label()
+        )),
     }
 }
 
