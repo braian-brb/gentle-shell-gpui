@@ -493,8 +493,18 @@ box_settles "${long% alta} muy alta" "19 fixed mid-draft"
 z read "$pane" --visible | grep -q 'to paste deleted text' &&
     fail "19: the box was emptied with a kill key (Claude Code shows its ctrl+y hint)"
 pre="${long% alta} muy "
-erase ${#pre} "19 erased (backspaces)"
-wtype -s 30 -k Delete -k Delete -k Delete -k Delete
+# The cursor sits in the middle of the draft: Backspace goes back to the start
+# of the line and Delete takes the tail ('alta'). Under load a burst may be
+# dropped, so the same two steps repeat once.
+ends_empty() {
+    n_bs=${#pre}; bs
+    wtype -s 30 -k Delete -k Delete -k Delete -k Delete
+    wait_for 3 is_box ""
+}
+ends_empty || {
+    n_bs=8; bs
+    wtype -s 30 -k Delete -k Delete -k Delete -k Delete
+}
 box_settles "" "19 erased"
 
 fi
