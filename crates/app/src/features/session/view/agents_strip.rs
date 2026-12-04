@@ -21,6 +21,7 @@ use gpui_kit::*;
 use crate::features::session::SessionView;
 use crate::features::session::helper_open;
 use crate::features::session::agents::{now_ms, status_color};
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::transcript::format_tokens;
 
@@ -193,8 +194,9 @@ impl SessionView {
         }
         self.strip_host = host.map(|(view, label)| StripHost { view, label });
         let placeholder = match &self.strip_host {
-            Some(_) => format!("Message @{}…", self.strip_helper_name(cx)),
-            None => "What are we cooking?".into(),
+            Some(_) => language::text(cx, "session.composer.placeholder.helper")
+                .replace("{}", &self.strip_helper_name(cx)),
+            None => language::text(cx, "session.composer.placeholder.default"),
         };
         self.composer
             .update(cx, |c, cx| c.set_placeholder(placeholder, window, cx));

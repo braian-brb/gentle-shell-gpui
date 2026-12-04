@@ -13,7 +13,7 @@ use crate::shared::{language, ui};
 impl SettingsView {
     pub(super) fn helper_open_section(&self, cx: &mut Context<Self>) -> Div {
         let current = helper_open::choice(cx);
-        let labels = HelperOpen::ALL.map(HelperOpen::label);
+        let labels = HelperOpen::ALL.map(|choice| choice.label(cx));
         section(IconName::Bot, language::text(cx, "session.activity.helpers"))
             .child(
                 h_flex()

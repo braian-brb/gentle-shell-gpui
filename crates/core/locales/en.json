@@ -3332,5 +3332,18 @@
   "settings.helper_open.click_opens_in": "Click opens in",
   "settings.helper_open.tab_detail": "A click on a helper (the rows over the composer, an Agent step in the chat) opens it as its own tab: its zterm pane when it runs in one, else a read-only chat tab.",
   "settings.helper_open.modal_detail": "A click on a helper opens the Agents window on its Chat; \"Open in tab\" there still makes a tab.",
-  "settings.helper_open.saved_in": "Saved in the app's settings.json (helperOpen)."
+  "settings.helper_open.saved_in": "Saved in the app's settings.json (helperOpen).",
+  "session.agents.helper_gone": "This helper is gone.",
+  "session.agents.tab_gone": "This agent tab is gone.",
+  "session.rpc.no_answer_to_copy": "There is no answer to copy yet.",
+  "session.rpc.exported": "Exported the conversation to {}",
+  "session.rpc.still_starting": "Gentle Shell is still starting in this tab; try again in a moment.",
+  "session.rpc.command_not_run": "Gentle Shell did not run {} (disposition {}). Is gentle-pi up to date?",
+  "session.draft.pane_text_tail": "The pane's box had text written in zterm: it is now at the end of your message. Enter again to send.",
+  "session.draft.replaced_by_pane": "What you wrote here was replaced by the draft in the pane's box: ↑ brings it back.",
+  "session.submit.orphan_image": "This message names an [Image #N] it does not carry (a prompt recalled with ↑ keeps the token, not the picture). Paste the image again or remove the token.",
+  "session.composer.placeholder.helper": "Message @{}…",
+  "session.composer.placeholder.default": "What are we cooking?",
+  "settings.helper_open.tab": "Tab",
+  "settings.helper_open.modal": "Agents window"
 }

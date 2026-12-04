@@ -1013,7 +1013,10 @@ impl SessionView {
     pub(super) fn chat_tab_element(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
         match self.helpers().into_iter().find(|helper| helper.id() == id) {
             Some(helper) => self.render_helper_activity(helper, true, cx),
-            None => empty_state(IconName::MessageSquare, "This helper is gone."),
+            None => empty_state(
+                IconName::MessageSquare,
+                language::text(cx, "session.agents.helper_gone"),
+            ),
         }
     }
 
