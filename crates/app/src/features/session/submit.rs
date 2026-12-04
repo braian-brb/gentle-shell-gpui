@@ -23,7 +23,7 @@ const SHELL_ATTACHMENTS: &str = "session.submit.shell_attachments";
 const IMAGES_REFUSED: &str = "session.submit.images_refused";
 
 /// zanagsu: what a prompt naming an image it does not carry is told.
-const ORPHAN_IMAGE: &str = "This message names an [Image #N] it does not carry (a prompt recalled with ↑ keeps the token, not the picture). Paste the image again or remove the token.";
+const ORPHAN_IMAGE: &str = "session.submit.orphan_image";
 
 /// What a model that takes no image input is told when images wait beside the
 /// text: its name, then [`IMAGES_REFUSED`].
@@ -136,7 +136,7 @@ impl SessionView {
                 .iter()
                 .any(|(_, n)| *n > self.attachments.len())
         {
-            self.warn(ORPHAN_IMAGE.into(), window, cx);
+            self.warn(language::text(cx, ORPHAN_IMAGE), window, cx);
             return;
         }
         if shell && (!self.attachments.is_empty() || !self.files.is_empty()) {

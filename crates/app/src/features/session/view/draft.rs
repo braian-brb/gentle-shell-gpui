@@ -28,6 +28,7 @@ use pane_host::PaneHost;
 use super::SessionView;
 use crate::features::session::ZtermFollow;
 use crate::features::session::attachments::Attachment;
+use crate::shared::language;
 
 /// How often the pane's box is read while the tab is on screen.
 const READ_EVERY: Duration = Duration::from_millis(150);
@@ -770,8 +771,7 @@ impl SessionView {
         self.set_composer_text(joined, end, window, cx);
         self.draft.know(text);
         self.note(
-            "The pane's box had text written in zterm: it is now at the end of your message. Enter again to send."
-                .into(),
+            language::text(cx, "session.draft.pane_text_tail"),
             cx,
         );
         true
@@ -788,8 +788,7 @@ impl SessionView {
         }
         self.prompt_history.record(composer);
         self.note(
-            "What you wrote here was replaced by the draft in the pane's box: ↑ brings it back."
-                .into(),
+            language::text(cx, "session.draft.replaced_by_pane"),
             cx,
         );
     }

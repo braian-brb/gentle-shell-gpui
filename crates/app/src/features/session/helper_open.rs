@@ -17,11 +17,14 @@ pub enum HelperOpen {
 impl HelperOpen {
     pub const ALL: [HelperOpen; 2] = [HelperOpen::Tab, HelperOpen::Modal];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            HelperOpen::Tab => "Tab",
-            HelperOpen::Modal => "Agents window",
-        }
+    pub fn label(self, cx: &App) -> String {
+        crate::shared::language::text(
+            cx,
+            match self {
+                HelperOpen::Tab => "settings.helper_open.tab",
+                HelperOpen::Modal => "settings.helper_open.modal",
+            },
+        )
     }
 
     fn to_json(self) -> Value {

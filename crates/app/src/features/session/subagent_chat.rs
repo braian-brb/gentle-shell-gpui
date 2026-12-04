@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 use super::SessionView;
 use super::agents::empty_state;
+use crate::shared::language;
 
 /// How often the tab draws the thread on screen again.
 const CHAT_TAB_POLL: Duration = Duration::from_secs(1);
@@ -115,7 +116,10 @@ impl Render for SubagentChatView {
             })
             .unwrap_or_else(|_| {
                 (
-                    empty_state(IconName::MessageSquare, "This agent tab is gone."),
+                    empty_state(
+                        IconName::MessageSquare,
+                        language::text(cx, "session.agents.tab_gone"),
+                    ),
                     0,
                 )
             });

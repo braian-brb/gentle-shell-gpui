@@ -26,6 +26,7 @@ use super::{SessionEvent, SessionView, attachments, builtins};
 use crate::features::profiles::{
     ConfigChange, ConfigFailure, ConfigOutcome, ConfigSupport, ConfigTicket, ProfileApply,
 };
+use crate::shared::language;
 use gentle_core::transcript::NoticeLevel;
 
 /// How long a Desktop request may stay unanswered before the tab drops it.
@@ -1163,7 +1164,7 @@ impl SessionView {
     /// conversation and the channel start over on the one it reports.
     pub(super) fn replace_session(&mut self, command: Value, cx: &mut Context<Self>) {
         if self.fork_pending {
-            self.note("Wait for the conversation fork to finish.".into(), cx);
+            self.note(language::text(cx, "session.submit.fork_pending"), cx);
             return;
         }
         // Counted when asked, not on the answer: what the backend says while
@@ -1187,7 +1188,7 @@ impl SessionView {
     /// RPC `switch_session` to a saved conversation.
     pub fn open_session(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.fork_pending {
-            self.note("Wait for the conversation fork to finish.".into(), cx);
+            self.note(language::text(cx, "session.submit.fork_pending"), cx);
             return;
         }
         // Another conversation, counted when asked (see `replace_session`);
@@ -1327,7 +1328,13 @@ impl SessionView {
                 match data["text"].as_str().filter(|t| !t.trim().is_empty()) {
                     Some(text) => this.copy_text(text.to_string(), cx),
                     None => {
-                        this.toast(Notification::warning("There is no answer to copy yet."), cx)
+                        this.toast(
+                            Notification::warning(language::text(
+                                cx,
+                                "session.rpc.no_answer_to_copy",
+                            )),
+                            cx,
+                        )
                     }
                 }
             },
@@ -1362,7 +1369,8 @@ impl SessionView {
                 let written = data["path"].as_str().map_or(path, PathBuf::from);
                 cx.reveal_path(&written);
                 this.note(
-                    format!("Exported the conversation to {}", written.display()),
+                    language::text(cx, "session.rpc.exported")
+                        .replace("{}", &written.display().to_string()),
                     cx,
                 );
             }
@@ -1486,7 +1494,7 @@ impl SessionView {
     ) {
         if self.process().is_none() {
             done(
-                Err("Gentle Shell is still starting in this tab; try again in a moment.".into()),
+                Err(language::text(cx, "session.rpc.still_starting")),
                 cx,
             );
             return;
@@ -1495,10 +1503,9 @@ impl SessionView {
         self.request(command, cx, move |_, result, cx| {
             let outcome = match result {
                 Ok(data) if data["disposition"] == "handled" => Ok(()),
-                Ok(data) => Err(format!(
-                    "Gentle Shell did not run {text} (disposition {}). Is gentle-pi up to date?",
-                    data["disposition"]
-                )),
+                Ok(data) => Err(language::text(cx, "session.rpc.command_not_run")
+                    .replace("{}", &text)
+                    .replace("{}", &data["disposition"].to_string())),
                 Err(error) => Err(format!("{error:#}")),
             };
             done(outcome, cx);

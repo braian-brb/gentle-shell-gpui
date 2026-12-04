@@ -3332,5 +3332,18 @@
   "settings.helper_open.click_opens_in": "El clic abre en",
   "settings.helper_open.tab_detail": "Un clic en un ayudante (las filas sobre el compositor, un paso de Agent en el chat) lo abre en su propia pestaña: su panel de zterm si corre en uno o, si no, una pestaña de chat de solo lectura.",
   "settings.helper_open.modal_detail": "Un clic en un ayudante abre la ventana de Agentes en su Chat; \"Abrir en pestaña\" ahí sigue creando una pestaña.",
-  "settings.helper_open.saved_in": "Se guarda en el settings.json de la app (helperOpen)."
+  "settings.helper_open.saved_in": "Se guarda en el settings.json de la app (helperOpen).",
+  "session.agents.helper_gone": "Este ayudante ya no está.",
+  "session.agents.tab_gone": "Esta pestaña del agente ya no está.",
+  "session.rpc.no_answer_to_copy": "Todavía no hay una respuesta para copiar.",
+  "session.rpc.exported": "Conversación exportada a {}.",
+  "session.rpc.still_starting": "Gentle Shell todavía está arrancando en esta pestaña; inténtalo otra vez en un momento.",
+  "session.rpc.command_not_run": "Gentle Shell no ejecutó {} (disposición {}). ¿gentle-pi está actualizado?",
+  "session.draft.pane_text_tail": "La caja del panel tenía texto escrito en zterm: ahora está al final de tu mensaje. Pulsa Enter otra vez para enviar.",
+  "session.draft.replaced_by_pane": "Lo que escribiste aquí lo reemplazó el borrador de la caja del panel: ↑ lo recupera.",
+  "session.submit.orphan_image": "Este mensaje nombra una [Image #N] que no lleva (un prompt recuperado con ↑ conserva el token, no la imagen). Pega la imagen otra vez o quita el token.",
+  "session.composer.placeholder.helper": "Mensaje para @{}…",
+  "session.composer.placeholder.default": "¿Qué preparamos?",
+  "settings.helper_open.tab": "Pestaña",
+  "settings.helper_open.modal": "Ventana de agentes"
 }
