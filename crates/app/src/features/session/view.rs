@@ -53,7 +53,7 @@ pub(super) use activity::parse_rate_limit;
 pub(super) use cards::markdown_custom;
 pub(super) use draft::DraftShare;
 use live::{ConfirmedSkill, Span, TICK, label_stamp, on_indicator_clock, ticker_needed, track};
-pub(super) use live::{Live, RateLimit};
+pub(super) use live::{Live, RateLimit, grid_wait};
 pub(super) use path_menu::PathMenu;
 pub(super) use paths::PathLookup;
 pub(super) use transcript_list::TranscriptList;
@@ -844,7 +844,8 @@ impl SessionView {
         self.live.stamp = None;
         self.live.ticker = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(TICK).await;
+                // perf3 48: on the shared frame grid, with the indicators.
+                cx.background_executor().timer(grid_wait(TICK)).await;
                 crate::shared::diagnostics::tick();
                 match this.update(cx, |this, cx| this.tick(cx)) {
                     Ok(true) => {}

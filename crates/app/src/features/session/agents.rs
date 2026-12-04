@@ -952,7 +952,10 @@ impl SessionView {
     fn run_agents_ticker(&mut self, cx: &mut Context<Self>) {
         self._agents_ticker = cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+                // perf3 48: on the shared frame grid, with the indicators.
+                cx.background_executor()
+                    .timer(super::view::grid_wait(Duration::from_secs(1)))
+                    .await;
                 crate::shared::diagnostics::tick();
                 let keep = this
                     .update(cx, |this, cx| {
