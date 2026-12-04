@@ -539,6 +539,9 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
             // (the desktop is watched while typing in zterm) or in power saver.
             inactive_frame_interval: None,
             low_power_frame_interval: None,
+            // Fluidez 60: no thermal 16.7 ms interval; the desktop follows the
+            // monitor's rate (DP-4 at 75 Hz) instead of capping at 60.
+            thermal_frame_interval: None,
             window_background: if daily() {
                 WindowBackgroundAppearance::Blurred
             } else {
