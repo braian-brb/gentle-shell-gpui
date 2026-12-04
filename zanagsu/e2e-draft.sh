@@ -489,9 +489,9 @@ box_settles "${long% alta} muy alta" "19 fixed mid-draft"
 z read "$pane" --visible | grep -q 'to paste deleted text' &&
     fail "19: the box was emptied with a kill key (Claude Code shows its ctrl+y hint)"
 pre="${long% alta} muy "
-erase ${#pre} "19 erased"
+n_bs=${#pre}; bs
 wtype -s 30 -k Delete -k Delete -k Delete -k Delete
-is_box "" || erase 4 "19 erased (deletes)"
+box_settles "" "19 erased"
 
 fi
 
