@@ -299,7 +299,8 @@ impl Render for Workspace {
             self.cancel_leader(window, cx);
         }
         self.set_stages_covered(covered, active_overlay, cx);
-        self.sync_web_views(covered || active_overlay.is_some(), cx);
+        self.web_covered = covered || active_overlay.is_some();
+        self.sync_web_views(self.web_covered || !window.is_visible(), cx);
         let (devices_docked, devices_floating, devices_overlay) = {
             let panel = self.devices.read(cx);
             let docked = panel.mode() == crate::shared::floating::Mode::Docked;
