@@ -20,6 +20,23 @@ pub const DEFAULT_SESSION: &str = "default";
 /// own key clears one row of a wrapped draft per press.
 const CLEAR_PRESSES: usize = 4;
 const CLEAR_ROUNDS: usize = 2;
+/// zanagsu: the longest box set_draft empties with backspace (ctrl+u past it).
+const BACKSPACE_CLEAR_MAX: usize = 2000;
+/// zanagsu: the most characters edit_draft erases with backspace before
+/// typing the rest (set_draft past it).
+const EDIT_BACKSPACE_MAX: usize = 200;
+
+/// zanagsu: what of `from` goes (from where `from` and `to` part to its end)
+/// and what of `to` is typed after it.
+fn draft_diff<'a>(from: &'a str, to: &'a str) -> (&'a str, &'a str) {
+    let common = from
+        .char_indices()
+        .zip(to.chars())
+        .find(|((_, a), b)| a != b)
+        .map_or(from.len().min(to.len()), |((at, _), _)| at);
+    // `common` is a char boundary of `from`; equal up to it, so of `to` too.
+    (&from[common..], &to[common..])
+}
 /// zanagsu: Claude Code's key for the end of the draft's line (`end` only
 /// goes to the end of the screen row a wrapped draft's cursor sits on).
 const END: &str = "ctrl+e";
@@ -455,17 +472,32 @@ impl PaneHost for ZtermHost {
     }
 
     fn set_draft(&self, pane: u64, text: &str) -> Result<()> {
-        match self.screen_draft(pane)? {
+        let held = match self.screen_draft(pane)? {
             Some(draft) if draft == text => return Ok(()),
-            Some(_) => {}
+            Some(draft) => draft,
             // Not the box on screen (a dialog, the welcome): typing there would
             // land somewhere else.
             None => return Err(anyhow!("zterm pane {pane} shows no input box; nothing was typed")),
-        }
+        };
         let number = pane.to_string();
+        // zanagsu: emptied with backspace from its end when it is short. Any
+        // kill key (ctrl+u, ctrl+w) makes Claude Code draw `ctrl+y to paste
+        // deleted text` on the prompt row, over the end of a long draft: the
+        // box then read as the draft with the hint glued in («anteriormctrl+y
+        // to paste deleted text ahora…») and the composer took it. Two
+        // presses more: the read drops a trailing space.
+        let presses = held.chars().count() + 2;
+        if !held.is_empty() && presses <= BACKSPACE_CLEAR_MAX && self.to_end(pane, &held).is_ok() {
+            let mut args = vec!["keys", number.as_str(), "--delay", "0"];
+            args.extend(std::iter::repeat_n("backspace", presses));
+            self.output(&args)?;
+        }
         // Claude Code's own key for the box, a press per row of a wrapped
         // draft. The box is read again after the presses, never assumed empty.
         for _ in 0..CLEAR_ROUNDS {
+            if self.screen_draft(pane)?.as_deref() == Some("") {
+                break;
+            }
             let mut args = vec!["keys", number.as_str()];
             args.extend(std::iter::repeat_n("ctrl+u", CLEAR_PRESSES));
             self.output(&args)?;
@@ -488,22 +520,30 @@ impl PaneHost for ZtermHost {
         // mid-text in zterm). zanagsu: a draft of several lines too: typed
         // again whole on every pause, it flickered and, past 3 lines, Claude
         // Code folded it into a `[Pasted text #N]` nobody could read or edit.
-        if let Some(tail) = to.strip_prefix(from) {
-            if tail.is_empty() {
-                return Ok(());
-            }
-            self.to_end(pane, from)?;
-            return self.type_text(pane, tail);
+        // zanagsu: also a change that is not at the end (a word fixed a few
+        // back, a space the box read lost at a wrap): erased from where the
+        // two part, and the rest typed. Before, anything but typing on or
+        // erasing at the end went to set_draft, which emptied the box with
+        // a kill key and made Claude Code draw its `ctrl+y` hint.
+        let (gone, tail) = draft_diff(from, to);
+        if gone.is_empty() && tail.is_empty() {
+            return Ok(());
         }
-        if let Some(gone) = from.strip_prefix(to) {
-            let presses = gone.chars().count();
-            if presses <= 64 {
-                self.to_end(pane, from)?;
+        let presses = gone.chars().count();
+        // A chip (`[Image #1]`, `[Pasted text #2]`) goes with one backspace:
+        // counted by its characters it would erase past it.
+        if presses <= EDIT_BACKSPACE_MAX && !gone.contains('[') {
+            self.to_end(pane, from)?;
+            if presses > 0 {
                 let number = pane.to_string();
                 let mut args = vec!["keys", number.as_str(), "--delay", "0"];
                 args.extend(std::iter::repeat_n("backspace", presses));
-                return self.output(&args).map(|_| ());
+                self.output(&args)?;
             }
+            if tail.is_empty() {
+                return Ok(());
+            }
+            return self.type_text(pane, tail);
         }
         self.set_draft(pane, to)
     }
@@ -892,6 +932,18 @@ fn box_holds(now: &str, draft: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_diff_types_only_what_changed() {
+        assert_eq!(draft_diff("abc", "abc d"), ("", " d"));
+        assert_eq!(draft_diff("abc d", "abc"), (" d", ""));
+        assert_eq!(draft_diff("abc", "abc"), ("", ""));
+        // A space the box read lost at a wrap: erased from there, not all.
+        assert_eq!(draft_diff("fluido.ahora", "fluido. ahora l"), ("ahora", " ahora l"));
+        assert_eq!(draft_diff("", "hola"), ("", "hola"));
+        assert_eq!(draft_diff("canción", "cancion"), ("ón", "on"));
+        assert_eq!(draft_diff("más", "má"), ("s", ""));
+    }
 
     #[test]
     fn a_draft_ending_in_a_space_is_the_box_zterm_reads_trimmed() {
