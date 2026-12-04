@@ -56,7 +56,7 @@ niced=""
 # beside the five lanes that spend no account plus 12 busy loops (load 16-23);
 # what delays it are the lanes running a real Claude Code (live, draft,
 # hot-follow). Run after them by design instead of failing and retrying.
-alone="sync"
+alone=${GATE_ALONE-sync}
 # chat (e2e-chat.sh) and latency (e2e-latency.sh) came with their branches: a
 # tree without them skips them, and says so.
 optional="chat latency"
