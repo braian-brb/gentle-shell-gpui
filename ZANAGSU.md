@@ -541,20 +541,23 @@ startup-tab hooks (a split with no focused pane too).
 
 New worktree: `sh zanagsu/wt.sh NAME [BRANCH]` (outside the sandbox) puts it in `~/Dev/gentle-shell-gpui-wt/NAME` with `target/debug` and `target/dist` reflinked from the main checkout (or, if it is building or has another `Cargo.lock`, the worktree that built last), and source mtimes aligned, so its first build takes under a second instead of ~4 min (~620 crates from zero), and a background build warms the incremental cache (~30 s, nice 10) so the first edit takes ~5 s; `sh zanagsu/wt.sh seed [DIR]` seeds one made with `git worktree add`.
 
-## Before merging into zanagsu
+## Landing branches in zanagsu
 
-Many branches land in `zanagsu` the same day, and git merges two fixes that
-don't touch the same lines without a word even when one undoes the other.
-So, before merging a branch into `zanagsu` or swapping it into the live
-desktop: commit the merged tree and run `sh zanagsu/gate.sh` from it (every
-app e2e, outside the sandbox). It tests the committed HEAD in its own fixed
-checkout (`~/Dev/gentle-shell-gpui-gate`, fast incremental `release` build,
-e2e in parallel lanes; `GATE_HERE=1` builds and runs in the calling tree,
-`GATE_JOBS=1` in series; logs in `$TMPDIR/gate-last/`, times in
-`~/.local/state/zanagsu-gate/times.tsv`). Red:
-no merge and no swap; fix it or revert. A fix for a bug the user saw adds its
-case to the e2e of that area (`zanagsu/e2e-*.sh`), so the gate keeps it
-fixed from then on.
+Nobody merges a branch into `zanagsu` by hand or runs the gate for that: with
+the branch committed, hand it to the queue,
+`sh ~/Dev/zanagsu.dots/claude/integra/cola.sh pedir gentle-shell-gpui <branch> [lanes]`
+(without lanes they are inferred from the files touched). The queue merges
+over the live branch, runs the gate on those lanes and, when it is green,
+advances it and installs the new live desktop (never a git push). If a pedido bounces (conflict or
+red gate), fix the branch and ask again. A reference-transaction hook refuses
+to move `zanagsu` outside the queue (`INTEGRA_SUBIR=1` does it by hand).
+
+A fix for a bug the user saw adds its case to the e2e of that area
+(`zanagsu/e2e-*.sh`), so the gate keeps it fixed from then on. The gate itself
+runs in its own fixed checkout (`~/Dev/gentle-shell-gpui-gate`, fast
+incremental `release` build, e2e in parallel lanes; `GATE_HERE=1` builds and
+runs in the calling tree, `GATE_JOBS=1` in series; logs in
+`$TMPDIR/gate-last/`, times in `~/.local/state/zanagsu-gate/times.tsv`).
 
 ## Pending
 
