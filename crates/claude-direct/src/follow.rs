@@ -796,9 +796,9 @@ impl Follow {
         self.write(out, &json!({"type": "thinking_level_changed", "level": level}))
     }
 
-    /// The pane's model as the app's picker knows it. `reasoning: false`:
-    /// Claude Code's effort is not in the transcript, so the tab draws no
-    /// thinking level rather than a made-up one. zanagsu: the context window
+    /// The pane's model as the app's picker knows it. `reasoning: true`: the
+    /// effort goes to the pane and comes back from it (`note_effort`), so the
+    /// tab draws its thinking level. zanagsu: the context window
     /// this tab reports the model's (`[1m]` or a use above it: 1M).
     fn model_object(&self) -> Value {
         let mut object = models::model_object(&self.model);
@@ -886,6 +886,55 @@ impl Follow {
         self.permission_mode = Some(mode.to_string());
         let event = json!({"schema": desktop::SCHEMA, "kind": "event", "event": "permission_mode_changed", "data": self.permission_mode_object()});
         self.write_widget(out, &event)
+    }
+
+    /// zanagsu: `set_permission_mode` for a followed pane: shift+tab until
+    /// Claude Code's footer shows the asked mode (`PERMISSION_TRIES` tries),
+    /// then the new mode, told on the widget too. An error for a mode the
+    /// pane does not take, a pane that waits on an ask, or a footer that never
+    /// got there.
+    fn set_permission_mode(
+        &mut self,
+        wire: &str,
+        out: &mut impl Write,
+    ) -> std::result::Result<Value, (String, String)> {
+        let fail = |code: &str, message: String| (code.to_string(), message);
+        let Some(target) = crate::permissions::claude_mode(wire).filter(|_| wire != "super-yolo")
+        else {
+            return Err(fail("invalid_params", format!("this tab does not take permission mode `{wire}`")));
+        };
+        let footer = |screen: &str| footer_mode(screen);
+        let changed = self.host.screen(self.pane).map(|s| footer(&s)) != Some(target);
+        let mut reached = !changed;
+        for _ in 0..PERMISSION_TRIES {
+            if reached {
+                break;
+            }
+            if let Err(error) = self.host.keys(self.pane, &["shift+tab"]) {
+                return Err(match is_ask_refusal(&error) {
+                    true => fail("busy", "the pane waits on an answer; answer it first".to_string()),
+                    false => fail("host_error", format!("{error:#}")),
+                });
+            }
+            std::thread::sleep(PERMISSION_GAP);
+            reached = self.host.screen(self.pane).is_some_and(|s| footer(&s) == target);
+        }
+        if !reached {
+            return Err(fail(
+                "not_reached",
+                format!("Claude Code's footer did not show `{target}` after {PERMISSION_TRIES} shift+tab"),
+            ));
+        }
+        self.permission_mode = Some(target.to_string());
+        let mut data = self.permission_mode_object();
+        data["persisted"] = json!(false);
+        data["changed"] = json!(changed);
+        if changed {
+            let event = json!({"schema": desktop::SCHEMA, "kind": "event", "event": "permission_mode_changed", "data": self.permission_mode_object()});
+            self.write_widget(out, &event)
+                .map_err(|error| fail("io_error", format!("{error:#}")))?;
+        }
+        Ok(data)
     }
 
     /// The mode as the Desktop wire names it, with settings.json`s default.
@@ -1946,6 +1995,9 @@ impl Follow {
                     Ok(desktop::follow_capabilities())
                 } else if request["method"] == "get_permission_mode" {
                     Ok(self.permission_mode_object())
+                } else if request["method"] == "set_permission_mode" {
+                    let wire = request["params"]["mode"].as_str().unwrap_or_default();
+                    self.set_permission_mode(wire, out)
                 } else {
                     self.desktop.answer(&request)
                 };
@@ -2464,6 +2516,31 @@ pub(crate) fn withdraw_ask(ask: &mut Option<(String, Ask)>, out: &mut impl Write
     }
     Ok(())
 }
+
+/// zanagsu: the permission mode Claude Code's footer shows, as its own name
+/// (`default` when it names none).
+fn footer_mode(screen: &str) -> &'static str {
+    let screen = screen.to_lowercase();
+    if screen.contains("plan mode on") {
+        "plan"
+    } else if screen.contains("accept edits on") {
+        "acceptEdits"
+    } else if screen.contains("bypass permissions on") {
+        "bypassPermissions"
+    } else if screen.contains("auto mode") {
+        "auto"
+    } else {
+        "default"
+    }
+}
+
+/// zanagsu: how many shift+tab `set_permission_mode` presses, `PERMISSION_GAP`
+/// apart, before it gives up on the footer.
+const PERMISSION_TRIES: usize = 6;
+#[cfg(not(test))]
+const PERMISSION_GAP: Duration = Duration::from_millis(250);
+#[cfg(test)]
+const PERMISSION_GAP: Duration = Duration::from_millis(0);
 
 /// zanagsu: the host refused to type because the pane waits on an ask.
 fn is_ask_refusal(error: &anyhow::Error) -> bool {

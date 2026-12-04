@@ -92,6 +92,8 @@ pub fn claude_mode(wire: &str) -> Option<&'static str> {
     match wire {
         "normal" => Some("default"),
         "auto" => Some("acceptEdits"),
+        "plan" => Some("plan"),
+        "claude-auto" => Some("auto"),
         "yolo" | "super-yolo" => Some("bypassPermissions"),
         _ => None,
     }
@@ -101,6 +103,8 @@ pub fn claude_mode(wire: &str) -> Option<&'static str> {
 pub fn wire_mode(claude: &str) -> &'static str {
     match claude {
         "acceptEdits" => "auto",
+        "plan" => "plan",
+        "auto" => "claude-auto",
         "bypassPermissions" => "yolo",
         _ => "normal",
     }
