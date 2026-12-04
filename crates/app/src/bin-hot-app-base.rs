@@ -176,23 +176,41 @@ fn load_dir() -> PathBuf {
 /// its `HOT_UI_BASE_ID` before running any of its code. A failing dlopen (the
 /// new build wants symbols of another libhot_deps.so) also means relaunch.
 fn load(libs: &mut Vec<libloading::Library>) -> Result<Build, LoadErr> {
+    let (lib, build) = open(libs.len() + 1);
+    libs.extend(lib);
+    build
+}
+
+/// zanagsu: `load` without the list, for any thread: load `k`'s copy and
+/// dlopen, and the library to keep (never unloaded: its statics may already
+/// be in use), if any. Reloads run it on the background executor: the copy
+/// (2-44 ms) and the dlopen of the 88 MB .so (68-143 ms) held the UI thread
+/// in every reload (fluidez #51); only the mount stays there.
+fn open(k: usize) -> (Option<libloading::Library>, Result<Build, LoadErr>) {
     let src = app_path();
-    let dst = load_dir().join(format!("hot-app-{}-{}.so", std::process::id(), libs.len() + 1));
-    std::fs::copy(&src, &dst).map_err(|e| LoadErr::Copy(format!("copy {}: {e}", src.display())))?;
-    let lib = unsafe { libloading::Library::new(&dst) }.map_err(|e| LoadErr::Open(e.to_string()));
-    let _ = std::fs::remove_file(&dst);
-    let lib = lib?;
-    let id = unsafe { lib.get::<*const [u8; 16]>(b"HOT_UI_BASE_ID\0") }
-        .map(|s| unsafe { **s })
-        .map_err(|e| LoadErr::Open(e.to_string()))?;
-    if id != hot_deps::base_id() {
-        libs.push(lib); // never unloaded: its statics may already be in use
-        return Err(LoadErr::OtherBase(String::from_utf8_lossy(&id).into_owned()));
+    let dst = load_dir().join(format!("hot-app-{}-{k}.so", std::process::id()));
+    if let Err(e) = std::fs::copy(&src, &dst) {
+        return (None, Err(LoadErr::Copy(format!("copy {}: {e}", src.display()))));
     }
-    let mount: Mount = *unsafe { lib.get::<Mount>(b"gentle_hot_mount\0") }.map_err(|e| LoadErr::Open(e.to_string()))?;
+    let lib = unsafe { libloading::Library::new(&dst) };
+    let _ = std::fs::remove_file(&dst);
+    let lib = match lib {
+        Ok(lib) => lib,
+        Err(e) => return (None, Err(LoadErr::Open(e.to_string()))),
+    };
+    let id = match unsafe { lib.get::<*const [u8; 16]>(b"HOT_UI_BASE_ID\0") } {
+        Ok(s) => unsafe { **s },
+        Err(e) => return (None, Err(LoadErr::Open(e.to_string()))),
+    };
+    if id != hot_deps::base_id() {
+        return (Some(lib), Err(LoadErr::OtherBase(String::from_utf8_lossy(&id).into_owned())));
+    }
+    let mount: Mount = match unsafe { lib.get::<Mount>(b"gentle_hot_mount\0") } {
+        Ok(s) => *s,
+        Err(e) => return (None, Err(LoadErr::Open(e.to_string()))),
+    };
     let unmount = unsafe { lib.get::<Unmount>(b"gentle_hot_unmount\0") }.ok().map(|s| *s);
-    libs.push(lib);
-    Ok(Build { mount, unmount })
+    (Some(lib), Ok(Build { mount, unmount }))
 }
 
 /// zanagsu: the pages of load `k` (its copy, deleted but still mapped) go back
@@ -574,9 +592,15 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                     }
                 }
                 seen = mtime(&path);
-                let (reason, want) = match load(&mut libs) {
+                let k = libs.len() + 1;
+                let t_load = Instant::now();
+                let (lib, loaded) = cx.background_executor().spawn(async move { open(k) }).await;
+                let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+                libs.extend(lib);
+                let (reason, want) = match loaded {
                     Ok(next) => {
                         let n = libs.len();
+                        let t_ui = Instant::now();
                         // 1. The old build saves its layout; 2. its root goes
                         // with `reloading` on, so its terminals and agents park
                         // (this update's end releases the entities); 3. the new
@@ -614,12 +638,28 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                             })
                         });
                         hot_deps::gentle_keep::set_reloading(false);
+                        let ui_ms = t_ui.elapsed().as_secs_f64() * 1000.0;
                         current = next;
+                        // zanagsu: again at ~5 and ~30 s: what the old build
+                        // still ran right after the swap (its drops, the last
+                        // tasks) read its pages back in (fluidez #41).
                         if r.is_ok() {
-                            cx.background_executor().spawn(async move { page_out(n - 1) }).detach();
+                            let bg = cx.background_executor().clone();
+                            bg.clone()
+                                .spawn(async move {
+                                    page_out(n - 1);
+                                    bg.timer(Duration::from_secs(5)).await;
+                                    page_out(n - 1);
+                                    bg.timer(Duration::from_secs(25)).await;
+                                    page_out(n - 1);
+                                })
+                                .detach();
                         }
                         match r {
-                            Ok(()) => report(&format!("reloaded build {n} in the same window"), false),
+                            Ok(()) => report(
+                                &format!("reloaded build {n} in the same window (copy+dlopen {load_ms:.1} ms off the UI thread, unmount+mount {ui_ms:.1} ms on it)"),
+                                false,
+                            ),
                             Err(e) => report(&format!("build {n} did not mount: {e}"), true),
                         }
                         continue;
