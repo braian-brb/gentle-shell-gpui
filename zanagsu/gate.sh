@@ -466,8 +466,9 @@ for st in $order; do
     # rustc's panic hint (a CLI's broken pipe in hot-daily prints one).
     grep -a '^note:' "$run/$st.log" 2>/dev/null | grep -v 'RUST_BACKTRACE' | sed 's/^/               /'
     cols="$cols $st=$r:$s"
-    # A step green on this run is green for this key (reuse, above).
-    case $r in ok | retry | skip) [ -z "$ckey" ] || printf "%s\t%s\t%s\t%s\t%s\n" "$ckey" "$st" "$r" "$s" "$(date "+%F %T") $short" >>"$greens" ;; esac
+    # A step green on this run is green for this key (reuse, above); a skipped one
+    # (load) is not: the next gate runs it.
+    case $r in ok | retry) [ -z "$ckey" ] || printf "%s\t%s\t%s\t%s\t%s\n" "$ckey" "$st" "$r" "$s" "$(date "+%F %T") $short" >>"$greens" ;; esac
     # The tmp dir a red first run kept, once its retry is green.
     case $r in ok | retry)
         for k in $(sed -n 's/^kept: //p' "$run/$st.first.log" "$run/$st.log" 2>/dev/null); do
