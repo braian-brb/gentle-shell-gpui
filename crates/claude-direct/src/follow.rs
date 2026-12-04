@@ -2520,14 +2520,21 @@ pub(crate) fn withdraw_ask(ask: &mut Option<(String, Ask)>, out: &mut impl Write
 /// zanagsu: the permission mode Claude Code's footer shows, as its own name
 /// (`default` when it names none).
 fn footer_mode(screen: &str) -> &'static str {
-    let screen = screen.to_lowercase();
-    if screen.contains("plan mode on") {
+    // zanagsu: only the footer (the last lines with text): the chat above may
+    // quote any of these. The user's `gsr-bar` mod draws `│ AUTO` / `│ PLAN` /
+    // `│ ACCEPT EDITS` / `│ BYPASS` (nothing in default); plain Claude Code,
+    // its `⏵⏵ … on` pill.
+    let footer: Vec<&str> = screen.lines().rev().filter(|line| !line.trim().is_empty()).take(3).collect();
+    let has = |bar: &str, pill: &str| {
+        footer.iter().any(|line| line.contains(&format!("│ {bar}")) || line.to_lowercase().contains(pill))
+    };
+    if has("PLAN", "plan mode on") {
         "plan"
-    } else if screen.contains("accept edits on") {
+    } else if has("ACCEPT EDITS", "accept edits on") {
         "acceptEdits"
-    } else if screen.contains("bypass permissions on") {
+    } else if has("BYPASS", "bypass permissions on") {
         "bypassPermissions"
-    } else if screen.contains("auto mode") {
+    } else if has("AUTO", "auto mode on") {
         "auto"
     } else {
         "default"
