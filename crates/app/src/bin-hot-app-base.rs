@@ -640,8 +640,20 @@ fn run_stable(cx: &mut App, exe: PathBuf, mut libs: Vec<libloading::Library>, fi
                         hot_deps::gentle_keep::set_reloading(false);
                         let ui_ms = t_ui.elapsed().as_secs_f64() * 1000.0;
                         current = next;
+                        // zanagsu: again at ~5 and ~30 s: what the old build
+                        // still ran right after the swap (its drops, the last
+                        // tasks) read its pages back in (fluidez #41).
                         if r.is_ok() {
-                            cx.background_executor().spawn(async move { page_out(n - 1) }).detach();
+                            let bg = cx.background_executor().clone();
+                            bg.clone()
+                                .spawn(async move {
+                                    page_out(n - 1);
+                                    bg.timer(Duration::from_secs(5)).await;
+                                    page_out(n - 1);
+                                    bg.timer(Duration::from_secs(25)).await;
+                                    page_out(n - 1);
+                                })
+                                .detach();
                         }
                         match r {
                             Ok(()) => report(
