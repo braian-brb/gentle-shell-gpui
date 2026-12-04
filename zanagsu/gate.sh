@@ -65,6 +65,10 @@
 set -u
 
 # zanagsu: software Vulkan and pixman unless GATE_GPU=1, so the e2e never take the GPU from the live desktop.
+# The e2e that type into a window and read it back (draft, sync, zterm-keys, chat) keep the real
+# GPU: with pixman the frame is slow enough that the desktop's own mirror race loses characters
+# and the lane goes red for a reason that has nothing to do with the change (gate 40312863).
+gpu_e2e="draft sync zterm-keys chat"
 if [ "${GATE_GPU-}" != 1 ] && [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
     export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
     export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
@@ -442,6 +446,8 @@ step() {
     has "$niced" "$name" && pre="nice -n 10"
     # e2e-hot-follow takes its group in the environment, the others as $1.
     [ "$name" = hot-follow ] && [ -n "$arg" ] && { pre="$pre env HOT_FOLLOW_GROUP=$arg"; arg=""; }
+    # Typing e2e: real GPU even when the rest runs on lavapipe/pixman (see gpu_e2e above).
+    has "$gpu_e2e" "$name" && pre="$pre env -u VK_ICD_FILENAMES -u VK_DRIVER_FILES -u WLR_RENDERER"
     t=$(date +%s)
     # 9>&-: a daemon an e2e leaves behind must not keep holding the gate lock.
     if $pre sh "$s" $arg >"$log" 2>&1 9>&- 8>&- 7>&-; then
