@@ -379,6 +379,9 @@ fn builtin() -> Catalog {
 }
 
 /// The list without a config file, in the same shape the file uses.
+/// zanagsu: Claude Code lists every 5.x model with a native 1M window
+/// (`context:{window:1e6,native_1m:!0}` in 2.1.336); 200k made the desktop
+/// meter read ~5x what the terminal shows.
 const BUILTIN: &str = r#"
 default = "claude-sonnet-5-5"
 
@@ -389,17 +392,17 @@ name = "Anthropic"
 [[provider.model]]
 id = "claude-opus-5-5"
 name = "Claude Opus 5.5"
-context = 200000
+context = 1000000
 
 [[provider.model]]
 id = "claude-fable-5-2"
 name = "Claude Fable 5.2"
-context = 200000
+context = 1000000
 
 [[provider.model]]
 id = "claude-sonnet-5-5"
 name = "Claude Sonnet 5.5"
-context = 200000
+context = 1000000
 
 [[provider.model]]
 id = "claude-haiku-5-5"
