@@ -82,7 +82,7 @@ until_is() {
 shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
 # Each wtype call is a new virtual keyboard with its own keymap and the
 # app drops the first event that comes with it: a pause before the keys.
-key() { wtype -s 300 "$@"; sleep 0.4; }
+key() { wtype -s 100 "$@"; sleep 0.1; } # the pause lets the new virtual keyboard settle; checks wait with until_is
 # Type a marker in whatever has focus and say which zterm pane got it.
 typed_in() {
     wtype -s 300 "echo $1" -k Return; sleep 0.8

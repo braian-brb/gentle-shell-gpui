@@ -63,15 +63,16 @@ bridge() {
     echo "update.sh: claude-direct built no binary; the claude profile has none" >&2
   fi
 }
-# The gate builds the tree into target/gate (main checkout) and runs its e2e
-# there: target/dist, where the live desktop launches its bridge from and the
-# hot base falls back to, stays untouched until the gate is green.
+# The gate builds the rebased HEAD in its own fixed checkout
+# (~/Dev/gentle-shell-gpui-gate) and runs its e2e there: target/dist, where
+# the live desktop launches its bridge from and the hot base falls back to,
+# stays untouched until the gate is green.
 if [ "${UPDATE_SKIP_GATE:-}" = 1 ]; then
   echo "update.sh: UPDATE_SKIP_GATE=1: installing without the gate" >&2
   command -v notify-send >/dev/null && notify-send "gentle-shell-gpui (zanagsu)" "update without the gate (UPDATE_SKIP_GATE=1)"
 elif ! sh zanagsu/gate.sh; then
   git reset -q --hard "$old"
-  fail "gate RED on $(git rev-parse --short origin/main) (logs: ${TMPDIR:-/tmp}/gate-*.log); branch back to ${old%${old#???????}}, nothing installed"
+  fail "gate RED on $(git rev-parse --short origin/main) (logs: ${TMPDIR:-/tmp}/gate-last/); branch back to ${old%${old#???????}}, nothing installed"
 fi
 # A failed cargo build leaves target/dist's binary as it was.
 if ! cargo build --profile dist --locked -p gentle-shell-gpui; then

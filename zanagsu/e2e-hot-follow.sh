@@ -23,6 +23,11 @@
 #
 # USES THE REAL CLAUDE ACCOUNT (haiku): three short turns.
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1
+#   HOT_FOLLOW_GROUP=a  only 1, 1b, 2, 3 (no turns)
+#   HOT_FOLLOW_GROUP=b  only 1, 4, 5 (real turns, no reload)
+#   HOT_A=… HOT_B=…     builds made ahead (hot-app.sh prebuild DIR: DIR/A,
+#       DIR/B, each waited for by its .ready). Without them A builds first
+#       and B in the background while the steps with A run.
 # Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 on PASS.
 set -eu
 
@@ -67,12 +72,13 @@ cleanup() {
     if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
+trap 'echo "GOT TERM $(date +%T.%N)"; ps -eo pid,ppid,pgid,etimes,args --sort=-start_time | head -70 | cut -c1-220; exit 143' TERM
 z() { "$ZTERM" "$@" --session "$S"; }
 shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
 fail() {
     echo "FAIL: $*"; shot fail
     echo "--- screen"; z read "$pane" --visible 2>&1 | tail -n 12 || true
-    tail -n 20 "$tmp/base.log" 2>/dev/null | sed 's/^/base| /'
+    tail -n 40 "$tmp/base.log" 2>/dev/null | sed 's/^/base| /'
     tail -n 15 "$tmp/trace.log" 2>/dev/null | sed 's/^/trace| /'
     KEEP=1; exit 1
 }
@@ -103,22 +109,50 @@ lines() { wc -l <"$tmp/trace.log" 2>/dev/null || echo 0; }
 
 repo=$tmp/repo
 live=$repo/target/hot-daily/live
-dev=$here/target/hot/hot
+group=${HOT_FOLLOW_GROUP:-ab}
+# One build serves every mark: the app reads its title from
+# GENTLE_HOT_MARK_FILE at mount.
+mark=$tmp/mark
+export GENTLE_HOT_MARK_FILE="$mark"
+if [ -z "${HOT_A:-}" ]; then
+    HOT_A=$tmp/pre/A HOT_B=$tmp/pre/B
+    mkdir -p "$HOT_A" "$HOT_B"
+    (
+        built() { if HOT_COPY_TO=$1 && export HOT_COPY_TO && shift && "$@"; then touch "$HOT_COPY_TO/.ready"; else touch "$HOT_COPY_TO/.failed"; exit 1; fi; }
+        export HOT_BUILD_ID=A-$$
+        built "$HOT_A" sh "$here/zanagsu/hot-app.sh"
+        export HOT_BUILD_ID=B-$$
+        case $group in *a*) built "$HOT_B" sh "$here/zanagsu/hot-app.sh" app ;; esac
+    ) >"$tmp/prebuild.log" 2>&1 &
+    pids="$pids $!"
+fi
+ready() {
+    n=0
+    until [ -f "$1/.ready" ]; do
+        [ -f "$1/.failed" ] && { tail -n 30 "$tmp/prebuild.log" 2>/dev/null; fail "the build $1 failed"; }
+        n=$((n + 1)); [ $n -gt 9000 ] && fail "the build $1 was not ready in 900 s"
+        sleep 0.1
+    done
+}
 install_app() {
     rm -rf "$live.next"
     cp -a "$live" "$live.next"
-    cp "$dev/libgentle_shell_gpui.so" "$live.next/.app.new"
+    cp "$1/libgentle_shell_gpui.so" "$live.next/.app.new"
     mv -f "$live.next/.app.new" "$live.next/libgentle_shell_gpui.so"
     mv --exchange -T "$live.next" "$live"
     rm -rf "$live.next"
 }
 
-echo "== build (dev dir target/hot, mark: hot-follow h1)"
-GENTLE_HOT_MARK="hot-follow h1" sh "$here/zanagsu/hot-app.sh" || fail "build"
+echo "== build A ($HOT_A, mark: hot-follow h1)"
+ready "$HOT_A"
+echo "hot-follow h1" >"$mark"
+# The title is "<mark> <id>": the id the build baked in (hot-app.sh
+# HOT_BUILD_ID, its .id) proves which build is mounted.
+id_a=$(cat "$HOT_A/.id" 2>/dev/null || true); [ -n "$id_a" ] || fail "no build id in $HOT_A/.id (hot-app.sh bakes one per build)"
 mkdir -p "$repo/zanagsu" "$repo/target/dist" "$live"
 cp "$here/zanagsu/hot-app.sh" "$repo/zanagsu/"
 cp "$GS" "$repo/target/dist/gentle-shell-gpui"
-for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do cp "$dev/$f" "$live/$f"; done
+for f in sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so; do cp "$HOT_A/$f" "$live/$f"; done
 
 echo "== up"
 "$ZTERM" --server --session "$S" --cwd "$w1" 2>>"$tmp/zterm.log" &
@@ -131,9 +165,9 @@ pids="$pids $!"
 wait_for 6 sh -c "ls $XDG_RUNTIME_DIR/wayland-* >/dev/null" || fail "sway did not start"
 WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -n1)")
 export WAYLAND_DISPLAY SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -n1)
-(cd "$w1" && exec "$repo/target/dist/gentle-shell-gpui" --profile zanagsu) >"$tmp/base.log" 2>&1 &
+(cd "$w1" && GSG_DRAFT_TRACE=1 exec "$repo/target/dist/gentle-shell-gpui" --profile zanagsu) >"$tmp/base.log" 2>&1 &
 base=$!
-wait_for 120 is_title "hot-follow h1" || fail "no window titled 'hot-follow h1' in 120 s: '$(win)'"
+wait_for 120 is_title "hot-follow h1 $id_a" || fail "no window titled 'hot-follow h1 $id_a' in 120 s: '$(win)'"
 [ "$(readlink "/proc/$base/exe")" = "$live/hot-app-base" ] || fail "pid $base is not the installed hot base: $(readlink "/proc/$base/exe")"
 sleep 3
 wtype -s 300 -k Escape; sleep 0.4
@@ -146,10 +180,33 @@ wait_for 15 bridge_pid || fail "the desktop never followed pane $pane"
 old_bridge=$(bridge_pid)
 sleep 3
 is_box "" || fail "the box is not empty at the start: '$(box)'"
+# Under load (the gate's lanes, with the hot builds made ahead this case
+# starts with the rest) a desktop that just came up dropped its first keys
+# (e2e-draft.sh's warm_up): a probe char, again every 4 s until the box shows
+# it; six misses fail (keys that never arrive are the bug).
+starts_x() { case "$(box)" in x*) return 0 ;; esac; return 1; }
+i=0
+until wtype -s 300 x && wait_for 4 starts_x; do
+    i=$((i + 1)); [ $i -ge 6 ] && fail "1: 6 probe chars never reached the box"
+done
+[ $i = 0 ] || echo "note: 1: the box took the probe char at try $((i + 1))"
+# The erase is still the warm-up: its backspaces were dropped too once (the
+# box kept 'x'), so up to three tries before it counts.
+i=0
+until n_bs=8 && bs && wait_for 4 is_box ""; do
+    i=$((i + 1)); [ $i -ge 3 ] && break
+done
+box_settles "" "1: probe erased"
 wtype -s 300 "hola hot"
 box_settles "hola hot" "1 typed"
 shot 1-typed
 
+case $group in *a*) ;; *)
+    n_bs=8; bs
+    box_settles "" "1 erased"
+    ;;
+esac
+case $group in *a*)
 echo "== 1b. a zterm shell attached in a desktop tab that is not the shown one (#77)"
 shell=$(z tab new --cwd "$w1" | jq -r .pane)
 attaches() { pgrep -f "pane-attach $shell --session $S( |\$)" | wc -l; }
@@ -160,10 +217,12 @@ wait_for 6 one_attach || fail "1b: Alt+2 left $(attaches) pane-attach for the sh
 wtype -s 300 -M alt 1 -m alt; sleep 1
 wait_for 4 is_box "hola hot" || fail "1b: back on the chat, the box holds '$(box)'"
 
-echo "== 2. hot reload (mark: hot-follow h2)"
-GENTLE_HOT_MARK="hot-follow h2" sh "$here/zanagsu/hot-app.sh" app || fail "rebuild h2"
-install_app
-wait_for 120 is_title "hot-follow h2" || fail "the title did not change to h2: '$(win)'"
+echo "== 2. hot reload (build B $HOT_B, mark: hot-follow h2)"
+ready "$HOT_B"
+echo "hot-follow h2" >"$mark"
+id_b=$(cat "$HOT_B/.id" 2>/dev/null || true); [ -n "$id_b" ] && [ "$id_b" != "$id_a" ] || fail "build B's id '$id_b' (in $HOT_B/.id) is missing or the same as A's"
+install_app "$HOT_B"
+wait_for 120 is_title "hot-follow h2 $id_b" || fail "the title did not change to 'h2 $id_b' (build B mounted): '$(win)'"
 grep -q 'hot-app-base: reloaded build 2 in the same window' "$tmp/base.log" || fail "no 'reloaded build 2' line"
 kill -0 "$base" || fail "the base died in the reload"
 wait_for 10 sh -c "! kill -0 $old_bridge" || fail "the old build's bridge (pid $old_bridge) outlived the reload (parked across builds)"
@@ -202,6 +261,12 @@ two_rows || fail "3: the two rows did not stay: $(z read "$pane" --visible | gre
 shot 3-multiline
 n_bs=19; bs
 box_settles "" "3 multiline erased"
+;; esac
+if [ "$group" = a ]; then
+    ! grep -n "panicked" "$tmp/base.log" || fail "panic in the log"
+    echo "OK: hot follow group a (followed, reload kept draft and mirror with the new bridge, multiline)"
+    exit 0
+fi
 
 echo "== 4. a prompt sent mid-turn from the composer"
 start=$(( $(lines) + 1 ))
@@ -228,6 +293,7 @@ echo "== 5. /clear in the pane, then a prompt"
 transcript() { z ls | jq -r --argjson p "$pane" 'select(.pane == $p) | .transcript // empty'; }
 before=$(transcript)
 start=$(( $(lines) + 1 ))
+base_start=$(( $(wc -l <"$tmp/base.log") + 1 ))
 z send "$pane" "/clear" >/dev/null
 sleep 0.5
 z keys "$pane" Enter >/dev/null
@@ -241,6 +307,18 @@ if wait_for 5 replaced; then
 else
     echo "NOTE  5: no session_replaced within 5 s of /clear (zterm ls transcript: '$before' -> '$(transcript)'); it comes with the next prompt"
 fi
+# The composer mirrors the box (draft.rs): it held "/clear" while the box
+# did, and its read of the emptied box can come late under load. Typed into
+# a composer still holding it, the prompt went as "/clearresponde solo
+# OK-E2E" (Claude Code: "Args from unknown skill: solo OK-E2E"; seen only on
+# gate runs that rebuilt the hot prebuild). Wait for the composer to empty
+# (its draft-trace), and fail if it keeps a draft the box no longer has.
+composer_now() {
+    since_base=$(sed -n "$base_start,\$p" "$tmp/base.log" 2>/dev/null | grep -a '^draft-trace: composer ' | tail -n1)
+    printf '%s' "$since_base" | sed 's/^draft-trace: composer "\(.*\)" images [0-9]*$/\1/'
+}
+composer_empty() { [ -z "$(composer_now)" ]; }
+wait_for 5 composer_empty || fail "5: the box is empty but the composer still holds '$(composer_now)' 5 s later (the box->composer mirror kept the old draft)"
 wtype -s 20 "responde solo OK-E2E" -k Return
 ok_answer() { since "$start" | grep -aq ' message_end chars=[0-9]* OK-E2E'; }
 wait_for 60 ok_answer || fail "5: the prompt after /clear got no answer in the chat"

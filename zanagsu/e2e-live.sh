@@ -18,9 +18,17 @@
 #   zanagsu/e2e-live.sh        (target/dist/gentle-shell-gpui + gsg-claude-direct)
 #   GS_BIN=… BRIDGE_BIN=… ZTERM_BIN=… MAX_MS=250 MAX_FREEZE=500  KEEP=1 (keeps tmp + shots)
 #   FRAMES=1 saves each screen read of the pane under $tmp/frames (fixtures).
+# Groups (each its own process and scaffold, one case each, on a fresh pane):
+#   zanagsu/e2e-live.sh 1   the 60 live lines (latency, once, no blink)
+#   zanagsu/e2e-live.sh 2   #27: a text, then a Write of 200 lines
+#   zanagsu/e2e-live.sh 3   #28: 25 lines, a message typed 1.5 s into them
+#   zanagsu/e2e-live.sh     all three, in series, in one scaffold
 #
 # Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 when it passes.
 set -eu
+G=${1:-all}
+case $G in all|1|2|3) ;; *) echo "usage: $0 [1|2|3]"; exit 2 ;; esac
+run() { [ "$G" = all ] || [ "$G" = "$1" ]; }
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 GS=$(realpath "${GS_BIN:-$here/target/dist/gentle-shell-gpui}")
@@ -52,12 +60,13 @@ EOT
 ln -s "$BRIDGE" "$tmp/bin/gsg-claude-direct"
 export PATH="$tmp/bin:$PATH"
 w1=$(cd "$tmp/w1" && pwd -P)
+proj="$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
 
 pids=""
 cleanup() {
     "$ZTERM" --kill-session "$S" >/dev/null 2>&1 || true
     for p in $pids; do kill "$p" 2>/dev/null || true; done
-    rm -rf "$HOME/.claude/projects/$(echo "$w1" | tr '/.' '--')"
+    rm -rf "$proj"
     if [ "${KEEP:-}" ]; then echo "kept: $tmp"; else rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
@@ -96,6 +105,46 @@ echo "== real claude (haiku) in pane $pane"
 z send "$pane" "XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state claude --model claude-haiku-5-5 --permission-mode acceptEdits" >/dev/null
 z keys "$pane" Enter >/dev/null
 wait_for 40 sh -c "$ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "claude did not reach its prompt"
+# turn N PROMPT DONE_RE: send PROMPT, wait until the pane shows DONE_RE (an
+# answer line, `● …`, so the prompt's own echo is not it) and waits for input
+# again. Sets $from (the trace's first line of this turn).
+turn() {
+    from=$(($(wc -l <"$tmp/trace.log") + 1))
+    z send "$pane" "$2" >/dev/null
+    z keys "$pane" Enter >/dev/null
+    wait_for 120 sh -c "$ZTERM read $pane --visible --session $S | grep -qE '$3' && $ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "turn $1 did not end in 2 min"
+}
+since() { sed -n "$from,\$p" "$tmp/trace.log"; }
+# settled_after NEEDLE: the turn's last answer (its message_end) goes before
+# the turn's end (agent_settled).
+settled_after() {
+    last=$(since | grep -an " message_end .*$1" | tail -n1 | cut -d: -f1)
+    [ -n "$last" ] || fail "$2: no message_end with $1"
+    early=$(since | sed -n "1,${last}p" | grep -ac ' agent_settled ' || true)
+    [ "$early" = 0 ] || fail "$2: the turn ended (agent_settled) before its last answer's message_end"
+}
+# recorded NEEDLE: Claude Code wrote an answer with NEEDLE to its transcript
+# (the .jsonl the bridge tails; the prompts also hold the needles, so only
+# assistant text counts).
+recorded() {
+    cat "$proj"/*.jsonl 2>/dev/null | jq -r 'select(.type == "assistant") | .message.content
+        | if type == "array" then .[] | select(.type == "text") | .text else tostring end' 2>/dev/null |
+        grep -aqF -- "$1"
+}
+# record_in SECS NEEDLE: the real record (6-11 s after the pane) is written in
+# Claude Code's transcript and the bridge ended a message with NEEDLE since
+# $from; then a margin where nothing more may come. Waiting for the trace's
+# FIRST message_end with NEEDLE was not enough: with the answer ended twice
+# (the live block closed "kept" ~1 s after the pane, then its record ended it
+# again) the first one is the kept one, and the count ran before the second.
+record_in() {
+    wait_for "$1" recorded "$2" || return 1
+    wait_for 10 sh -c "sed -n \"$from,\\\$p\" \"$tmp/trace.log\" | grep -aq \" message_end .*$2\"" || return 1
+    sleep 3
+}
+from=1
+
+if run 1; then
 sleep 1
 z send "$pane" "Escribí 60 líneas con el formato 'LIVE-<n>: <una frase corta>' (n de 1 a 60), sin usar tools ni nada más." >/dev/null
 z keys "$pane" Enter >/dev/null
@@ -116,7 +165,7 @@ done
 [ -n "$t_pane" ] || fail "the answer never reached the pane"
 [ -n "$t_idle" ] || fail "the turn did not end in 2 min"
 echo "   pane showed LIVE-1 $((t_pane - t_send)) ms after the prompt; turn done $((t_idle - t_send)) ms"
-sleep 12 # the real records land (6-11 s late); then the live block must be gone
+record_in 20 LIVE- || fail "the answer never got its record (no message_end with LIVE- in 20 s)"
 shot 2-after-record
 
 # The bridge's own log: wall-clock ms, event, chars, first 40 chars.
@@ -159,31 +208,14 @@ live_ink=$(ink 1b-live-1.5s); end_ink=$(ink 2-after-record)
 echo "   desktop ink under Working... at 1.5 s (answer area): $live_ink (after the record: $end_ink)"
 awk -v a="$live_ink" -v b="$end_ink" 'BEGIN { exit !(a > 0.005) }' || fail "the bridge emitted the live text but the desktop drew none of it (a live-marked message must draw while it streams: crates/app view.rs, transcript live_item)"
 echo "   ok: live text reached the bridge $delta ms after the pane (limit $MAX_MS), once, never blinking, with its record replacing it"
+fi
 
-# turn N PROMPT DONE_RE: send PROMPT, wait until the pane shows DONE_RE (an
-# answer line, `● …`, so the prompt's own echo is not it) and waits for input
-# again. Sets $from (the trace's first line of this turn).
-turn() {
-    from=$(($(wc -l <"$tmp/trace.log") + 1))
-    z send "$pane" "$2" >/dev/null
-    z keys "$pane" Enter >/dev/null
-    wait_for 120 sh -c "$ZTERM read $pane --visible --session $S | grep -qE '$3' && $ZTERM read $pane --visible --session $S | grep -q 'waiting for input'" || fail "turn $1 did not end in 2 min"
-}
-since() { sed -n "$from,\$p" "$tmp/trace.log"; }
-# settled_after NEEDLE: the turn's last answer (its message_end) goes before
-# the turn's end (agent_settled).
-settled_after() {
-    last=$(since | grep -an " message_end .*$1" | tail -n1 | cut -d: -f1)
-    [ -n "$last" ] || fail "$2: no message_end with $1"
-    early=$(since | sed -n "1,${last}p" | grep -ac ' agent_settled ' || true)
-    [ "$early" = 0 ] || fail "$2: the turn ended (agent_settled) before its last answer's message_end"
-}
-
+if run 2; then
 echo "== #27: a text, then a Write of 200 lines"
 # haiku a veces deja LISTO-27 como segundo párrafo de la misma respuesta (sin ●): vale
 # cualquier renglón que empiece con LISTO-27 (la barra de scroll cierra la fila); el pedido ('LISTO-27'. con comillas) no entra.
 turn 27 "Primero escribí una sola línea 'ANTES-27: voy a crear el archivo'. Después usá la tool Write para crear big.txt con 200 líneas 'linea <n>' (n de 1 a 200). Al terminar respondé solo 'LISTO-27'." '^(● |  )LISTO-27( |$)'
-sleep 12
+record_in 20 LISTO-27 || fail "#27: no record with LISTO-27 in 20 s"
 first=$(since | grep -an ' message_update .*ANTES-27' | head -n1 | cut -d: -f1)
 [ -n "$first" ] || fail "#27: the text before the tool never showed live"
 # Its record closes the message with the text (`message_end` with it) or
@@ -201,10 +233,14 @@ twice=$(since | grep -ac ' message_end .*ANTES-27' || true)
 [ "$twice" = 1 ] || fail "#27: the text before the tool ended $twice times (not once)"
 settled_after LISTO-27 "#27"
 echo "   ok: the text stayed while the Write's arguments streamed, and ended once"
+fi
 
+if run 3; then
 echo "== #28: 25 lines, a message typed 1.5 s into them"
 from=$(($(wc -l <"$tmp/trace.log") + 1))
-z send "$pane" "Escribí 25 líneas con el formato 'L28-<n>: <una frase de unas diez palabras>' (n de 1 a 25), sin tools." >/dev/null
+# ("Escribí" is also "I wrote": haiku once answered that the 25 lines never
+# arrived, and no answer held L28-1. An imperative with no past reading.)
+z send "$pane" "Generá 25 líneas con el formato 'L28-<n>: <una frase de unas diez palabras>' (n de 1 a 25), sin tools." >/dev/null
 z keys "$pane" Enter >/dev/null
 t_first=""; t_last=""; n=0
 while [ $n -lt 1200 ]; do
@@ -225,7 +261,7 @@ done
 [ -n "$t_first" ] || fail "#28: the answer never reached the pane"
 [ -n "${sent:-}" ] || fail "#28: the answer ended before 1.5 s: no message typed mid-answer"
 [ -n "$t_last" ] || fail "#28: the pane never showed L28-25"
-sleep 12
+record_in 20 OK-28 || fail "#28: no record with OK-28 in 20 s"
 copies=$(since | grep -ac ' message_end .*L28-1:' || true)
 [ "$copies" = 1 ] || fail "#28: the answer ended $copies times (not once)"
 settled_after L28-1: "#28"
@@ -236,4 +272,5 @@ freeze=$(since | grep -a ' message_update text_\(end\|delta\) ' | awk -v a="$t_f
     END { if (p && b - p > m) m = b - p; print m + 0 }')
 echo "   pane drew L28-1..25 in $((t_last - t_first)) ms; message typed at +$((sent - t_first)) ms; longest live gap $freeze ms (limit $MAX_FREEZE)"
 [ "$freeze" -le "$MAX_FREEZE" ] || fail "#28: the live text froze $freeze ms while the pane drew (> $MAX_FREEZE)"
-echo "OK: live text $delta ms behind the pane, once, never blinking; #27 text kept over a Write; #28 one copy, live gap $freeze ms"
+fi
+echo "OK ($G): live e2e"

@@ -8,13 +8,36 @@
 # (crates/core/src/transcript.rs), which says when each text showed, vanished
 # and came back, and how many times it is in the final chat.
 #
-#   zanagsu/e2e-chat.sh            every case (target/dist/gsg-claude-direct)
+#   zanagsu/e2e-chat.sh            every case: groups 1-4 as 4 processes in
+#                                  parallel (target/dist/gsg-claude-direct);
+#                                  SERIAL=1 runs them in series in this one
+#   zanagsu/e2e-chat.sh 1|2|3|4    one group (each its own zterm server):
+#                                  1 text_before_tool .. stop_hooks_duration,
+#                                  2 late_turn_duration .. open_with_card,
+#                                  3 two_row_header .. typed_after_short,
+#                                  4 background_agent_idle .. monitor_event_notice
 #   zanagsu/e2e-chat.sh b d        only those cases
 #   BRIDGE_BIN=… ZTERM_BIN=…  KEEP=1 (keeps the tmp dir: out.jsonl, trace.log, sim.txt per case)
 #
 # Deterministic (no model, no network); ~1 min. Run outside Claude Code's
 # sandbox (zterm --server). Exits 0 when every case passes.
 set -u
+
+# The groups (see the header). With no argument, the 4 run side by side.
+g1="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary stop_hooks_duration"
+g2="late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool record_before_screen open_with_card"
+g3="two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short"
+g4="background_agent_idle jobs_running_finished md_numbers_and_code jobs_row_and_compact monitor_event_notice monitor_queued_notice"
+if [ $# = 0 ] && [ -z "${SERIAL:-}" ]; then
+    pd=$(mktemp -d /tmp/gs-chatp.XXXXXX)
+    for g in 1 2 3 4; do sh "$0" $g >"$pd/$g.log" 2>&1 & eval "p$g=\$!"; done
+    rc=0
+    for g in 1 2 3 4; do eval "wait \$p$g" || rc=1; sed "s/^/[$g] /" "$pd/$g.log"; done
+    rm -rf "$pd"
+    [ $rc = 0 ] || { echo "e2e-chat: RED (see the groups above)"; exit 1; }
+    echo "e2e-chat: green (4 groups)"; exit 0
+fi
+case "${1:-}" in 1) set -- $g1 ;; 2) set -- $g2 ;; 3) set -- $g3 ;; 4) set -- $g4 ;; esac
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 lib=$here/zanagsu/e2e-chat
@@ -695,10 +718,7 @@ T
     expect '.needles["6666"].most == 0 and .needles["fae )"].most == 0' "a number doubled or text eaten in the chat"
 }
 
-all="text_before_tool card_over_text fast_answer_then_message fast_answer_then_desktop_prompt done_before_final_answer compact_summary
- stop_hooks_duration late_turn_duration stop_hook_goes_on interrupt_keeps_live_text thinking_keeps_live_text kept_then_text_and_tool
- record_before_screen open_with_card two_row_header image_prompt queue_keeps_prompt open_after_steer image_keeps_box typed_after_short background_agent_idle jobs_running_finished md_numbers_and_code
- jobs_row_and_compact monitor_event_notice monitor_queued_notice"
+all="$g1 $g2 $g3 $g4"
 red=""
 for c in ${*:-$all}; do
     if (open_case "$c"; "case_$c"); then echo "ok    $c"; else red="$red $c"; fi

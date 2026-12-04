@@ -110,7 +110,7 @@ procs() { pgrep -af "gsg-claude-direct|gentle-shell-gpui" | grep -F -- "--host-s
 follow_pids() { pgrep -f "gsg-claude-direct.*--host-session $S .*--follow-pane $1( |\$)" >/dev/null && echo 1 || echo 0; }
 attached() { pgrep -f "pane-attach $1 --session $S( |\$)" >/dev/null && echo yes || echo no; }
 agent_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .agent // "none"'; }
-key() { wtype -s 300 "$@"; sleep 0.4; }
+key() { wtype -s 100 "$@"; sleep 0.1; } # the pause lets the new virtual keyboard settle; checks wait with until_is
 typed_in() {
     wtype -s 300 "echo $1" -k Return
     n=0

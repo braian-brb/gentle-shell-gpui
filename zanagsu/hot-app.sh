@@ -9,6 +9,21 @@
 #   sh zanagsu/hot-app.sh          build base + app
 #   sh zanagsu/hot-app.sh app      rebuild only the app (the reload)
 #   sh zanagsu/hot-app.sh run      run the base (after a build)
+#   sh zanagsu/hot-app.sh prebuild DIR   the e2e's builds, ahead (gate.sh):
+#       DIR/A (base + app) and DIR/salt (a new base, HOT_BASE_SALT, built in
+#       target/hot/salt) in parallel, then DIR/B (the app again, another
+#       -C metadata). Each dir gets .ready (or .failed) when done; the e2e
+#       (HOT_A= HOT_B= HOT_SALT=) wait for it. The e2e's mark is not baked
+#       in (the app reads it from GENTLE_HOT_MARK_FILE at mount), but each
+#       build bakes its own id (A-<run>, B-<run>, salt-<run>, in DIR/X/.id):
+#       the title is "<mark> <id>", so an e2e knows which .so is mounted.
+#
+# HOT_BUILD_ID=ID bakes ID into the app (GENTLE_HOT_MARK, appended to the
+# title after the mark file's text) and HOT_COPY_TO gets it as .id.
+#
+# HOT_TARGET_DIR overrides target/hot; HOT_COPY_TO=DIR copies what was built
+# into DIR, under the same flock as the build (another e2e's build in the
+# same target dir can't swap the .so between build and copy).
 #
 # HOT_DAILY=1 is the daily desktop's own build (zanagsu/update.sh): target
 # dir target/hot-daily, and `install` copies base + libs + app into
@@ -33,8 +48,16 @@ if [ "${HOT_DAILY:-}" = 1 ]; then
     profile=hot crate_type=cdylib
     export CARGO_TARGET_DIR="$here/target/hot-daily" RUSTFLAGS="$flags"
 else
-    export CARGO_TARGET_DIR="$here/target/hot" RUSTFLAGS="$flags"
+    export CARGO_TARGET_DIR="${HOT_TARGET_DIR:-$here/target/hot}" RUSTFLAGS="$flags"
 fi
+case "${1:-}" in
+app | "")
+    if [ -z "${HOT_APP_LOCKED:-}" ]; then
+        mkdir -p "$CARGO_TARGET_DIR"
+        HOT_APP_LOCKED=1 exec flock "$CARGO_TARGET_DIR/.hot-app.lock" sh "$0" "$@"
+    fi
+    ;;
+esac
 # HOT_METADATA=const builds against the patched gpui (zanagsu/hot-gpui.patch:
 # generations, App/Window::hot_reset). The root Cargo.toml/Cargo.lock never
 # learn it: the patch goes in by --config and the lock with the patched path
@@ -69,6 +92,13 @@ if [ "$profile" = dev ]; then out=$CARGO_TARGET_DIR/debug; else out=$CARGO_TARGE
 # What runs: the build dir, or the daily install.
 live=$out
 [ "${HOT_DAILY:-}" = 1 ] && live=$CARGO_TARGET_DIR/live
+# metadata=new: the app's incremental cache is never reused under a fresh
+# metadata (and leaves ~600 MB per build): off for this package only, base
+# included (same profile, so the base build doesn't rebuild it back). Not
+# CARGO_INCREMENTAL=0: that changes every workspace crate's fingerprint and
+# rebuilds gentle-core, pi-rpc… (and hot-deps) on each switch.
+noinc=""
+[ "$metadata" = new ] && noinc="--config profile.$profile.package.gentle-shell-gpui.incremental=false"
 app() {
     # The [lib] is rlib only (the daily build never links a dylib): the dylib
     # comes from `cargo rustc --crate-type`.
@@ -76,10 +106,49 @@ app() {
     # TypeIds and old observers read new globals with the old layout.
     meta=""
     [ "$metadata" = new ] && meta="-C metadata=hot$(date +%s%N)"
-    cargo_hot rustc -q --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type "$crate_type" -- $meta
+    # HOT_BUILD_ID: only the app's own build sees it (option_env! is tracked:
+    # a new id rebuilds the app, never the base nor hot-deps).
+    if [ -n "${HOT_BUILD_ID:-}" ]; then
+        GENTLE_HOT_MARK=$HOT_BUILD_ID cargo_hot rustc $noinc -q --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type "$crate_type" -- $meta
+    else
+        cargo_hot rustc $noinc -q --profile "$profile" -p gentle-shell-gpui --lib --features hot --crate-type "$crate_type" -- $meta
+    fi
+}
+# HOT_COPY_TO: the files $@ of the build into that dir (one rename each).
+copy_to() {
+    [ -n "${HOT_COPY_TO:-}" ] || return 0
+    mkdir -p "$HOT_COPY_TO"
+    for f in "$@"; do cp "$out/$f" "$HOT_COPY_TO/.$f.new" && mv -f "$HOT_COPY_TO/.$f.new" "$HOT_COPY_TO/$f"; done
+    if [ -n "${HOT_BUILD_ID:-}" ]; then echo "$HOT_BUILD_ID" >"$HOT_COPY_TO/.id"; else rm -f "$HOT_COPY_TO/.id"; fi
 }
 case "${1:-}" in
-app) app ;;
+app) app && copy_to libgentle_shell_gpui.so ;;
+prebuild)
+    dir=${2:?usage: hot-app.sh prebuild DIR}
+    mkdir -p "$dir"
+    dir=$(cd "$dir" && pwd)
+    rm -rf "$dir/A" "$dir/B" "$dir/salt"
+    mkdir -p "$dir/A" "$dir/B" "$dir/salt"
+    # The salted base rebuilds hot-deps under another hash: in a dir of its
+    # own, seeded from target/hot by reflink (no copy on btrfs) so only what
+    # the salt touches builds.
+    salt=$CARGO_TARGET_DIR/salt
+    rm -rf "$salt"
+    mkdir -p "$salt/${out##*/}"
+    [ -d "$out/deps" ] && flock "$CARGO_TARGET_DIR/.hot-app.lock" \
+        cp -r --reflink=auto --preserve=timestamps "$out/deps" "$out/build" "$out/.fingerprint" "$salt/${out##*/}/"
+    built() { if "$@"; then touch "$HOT_COPY_TO/.ready"; else touch "$HOT_COPY_TO/.failed"; return 1; fi; }
+    run_id="$$-$(date +%s)"
+    (export HOT_COPY_TO="$dir/A" HOT_BUILD_ID="A-$run_id"; built sh "$0") &
+    a=$!
+    (export HOT_COPY_TO="$dir/salt" HOT_TARGET_DIR="$salt" HOT_BASE_SALT="pre-$run_id" HOT_BUILD_ID="salt-$run_id"; built sh "$0") &
+    s=$!
+    st=0
+    wait "$a" || st=1
+    [ $st = 0 ] && { (export HOT_COPY_TO="$dir/B" HOT_BUILD_ID="B-$run_id"; built sh "$0" app) || st=1; } || touch "$dir/B/.failed"
+    wait "$s" || st=1
+    exit $st
+    ;;
 install)
     # The new set goes into a copy beside live, swapped in with one atomic
     # exchange (renameat2): a failed copy leaves live whole, never a mix of
@@ -122,8 +191,9 @@ run)
 *)
     # Same package and features as app(): any other selection resolves some dep
     # differently and rebuilds libhot_deps.so under another hash.
-    cargo_hot rustc -q --profile "$profile" -p gentle-shell-gpui --features hot --bin hot-app-base -- $basecfg
+    cargo_hot rustc $noinc -q --profile "$profile" -p gentle-shell-gpui --features hot --bin hot-app-base -- $basecfg
     rustc --print sysroot > "$out/sysroot"
     app
+    copy_to sysroot libhot_deps.so hot-app-base libgentle_shell_gpui.so
     ;;
 esac

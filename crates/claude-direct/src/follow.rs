@@ -469,13 +469,26 @@ impl Follow {
     }
 
     fn write(&self, out: &mut impl Write, record: &Value) -> Result<()> {
-        trace_event(record);
+        self.write_at(out, record, now_ms())
+    }
+
+    /// zanagsu: `stamp` is the trace's time for this event: the events of one
+    /// `emit` share theirs (see there).
+    fn write_at(&self, out: &mut impl Write, record: &Value, stamp: u128) -> Result<()> {
+        trace_event_at(record, stamp);
         writeln!(out, "{record}")?;
         out.flush()?;
         Ok(())
     }
 
     fn emit(&mut self, events: &[Value], out: &mut impl Write) -> Result<()> {
+        // zanagsu: one stamp for the batch in the trace. They are one write
+        // for the app (it paints once), and e2e-chat's sim.js tells that by
+        // the stamp: one per event let a `text_start` and its `text_delta`
+        // fall on two milliseconds with the machine loaded, and the sim read
+        // the text as gone for 1 ms (`thinking_keeps_live_text` red in half
+        // the gate's runs, never alone).
+        let stamp = now_ms();
         for event in events {
             if event["type"] == "message_end" && event["message"]["role"] == "assistant" {
                 let text = event["message"]["content"]
@@ -492,7 +505,7 @@ impl Follow {
                     self.last_text = text;
                 }
             }
-            self.write(out, event)?;
+            self.write_at(out, event, stamp)?;
         }
         Ok(())
     }
@@ -3184,7 +3197,17 @@ fn trim_heap() {
     }
 }
 
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
 fn trace_event(record: &Value) {
+    trace_event_at(record, now_ms());
+}
+
+fn trace_event_at(record: &Value, ms: u128) {
     use std::io::Write as _;
     static TRACE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
         std::sync::OnceLock::new();
@@ -3202,9 +3225,6 @@ fn trace_event(record: &Value) {
     let Ok(mut file) = file.lock() else {
         return;
     };
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
     let ended: String = record["message"]["content"]
         .as_array()
         .into_iter()
@@ -3296,7 +3316,46 @@ fn in_last_answer(messages: &[Value], text: &str, steers: &[String]) -> bool {
         .any(|block| same_answer(text, block["text"].as_str().unwrap_or_default()))
 }
 
+/// zanagsu: binpatch `scrollbar` (Claude Code 2.1.336) draws a bar in the
+/// pane's last column beside the transcript (`│` track, `█` thumb, `━` a
+/// prompt's or an answer's mark). Read as text, the answer's live row was
+/// `OK-28 <pad> █`, never the record's `OK-28`: the same answer ended twice
+/// (e2e-live #28). The bar's rows are the widest ones ending in one of those
+/// glyphs after a space; with at least 4 of them that column goes.
+fn without_scrollbar(screen: &str) -> std::borrow::Cow<'_, str> {
+    const BAR: [char; 3] = ['│', '█', '━'];
+    let width = screen
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    let on_bar = |line: &str| {
+        let mut tail = line.chars().rev();
+        line.chars().count() == width
+            && tail.next().is_some_and(|glyph| BAR.contains(&glyph))
+            && tail.next() == Some(' ')
+    };
+    if width < 3 || screen.lines().filter(|line| on_bar(line)).count() < 4 {
+        return std::borrow::Cow::Borrowed(screen);
+    }
+    std::borrow::Cow::Owned(
+        screen
+            .lines()
+            .map(|line| {
+                if on_bar(line) {
+                    let cut = line.char_indices().last().map_or(0, |(at, _)| at);
+                    line[..cut].trim_end()
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 fn live_item(screen: &str) -> Option<(String, String)> {
+    let screen = without_scrollbar(screen);
     let lines: Vec<&str> = screen.lines().collect();
     let spinner = |line: &str| {
         let line = line.trim_start();
@@ -3353,9 +3412,18 @@ fn live_item(screen: &str) -> Option<(String, String)> {
         let first = lines[..end].iter().position(|line| {
             line.starts_with("  ") && !line.trim().is_empty() && !line.trim_end().ends_with('»')
         })?;
-        if lines[first..end].iter().any(|line| {
-            !line.is_empty() && (!line.starts_with("  ") || line.trim_start().starts_with('▎'))
-        }) {
+        // zanagsu: a code block of the answer is drawn with a bar, indented
+        // under the answer like the rest of its text (`  ▎ L28-11: …`, `  ▎ -
+        // item`, `  ▎ $ cmd`, `  ▎     return x`): those rows are its text,
+        // whatever follows the bar. A tool card is no answer, but Claude Code
+        // 2.1.336 draws it at column 0 (`▎ • Write {}`, `▎ $ echo hola`, `▎
+        // read a.txt  ✓ 0.2s`: cc-tools' ToolUse rows sit beside the answer,
+        // not inside it), and any row at column 0 already ends the answer
+        // here. Reading an indented `▎ - item` or `▎  code` as a card gave no
+        // item once a fenced answer's `●` scrolled off, the live block closed
+        // (kept) a second later and its record ended it again (e2e-live #28,
+        // twice with a code fence).
+        if lines[first..end].iter().any(|line| !line.is_empty() && !line.starts_with("  ")) {
             return None;
         }
         let rest: Vec<String> = lines[first..end]
@@ -3588,6 +3656,71 @@ mod tests {
             joined,
             "Pasos para empezar con el proyecto y dejarlo andando en la máquina local en esta computadora:\n\n- instalar las dependencias\n- correr los tests con cuidado de no olvidar nada\n\n```sh\ncargo build\ncargo test\n```\n\nListo.  \nSegunda línea.",
         );
+    }
+
+    #[test]
+    fn a_fenced_answer_scrolled_off_stays_the_live_item() {
+        // e2e-live #28 with haiku answering in a code fence: Claude Code draws
+        // its rows with a bar, the `●` scrolled off and a message waits
+        // under it. The answer is still the item (no item for a second closed
+        // the live block, and its record ended the answer a second time).
+        let scr = [
+            " ✿ w1  /tmp/gs-live.FxcFLN/w1                                   rail »",
+            "",
+            "  ▎ L28-9: Una cafetera hirviendo llena la cocina de vapor y de",
+            "  ▎ silencio.",
+            "  ▎ L28-10: Los pájaros cantan antes de que salga el sol.",
+            "  ▎ L28-11: El viento mueve las cortinas de la ventana abierta",
+            "",
+            "▎ MSG-28: cuando termines respondé solo OK-28        19:39 · 03/12/2026",
+            "▎ ✿ queued",
+            "  ⎿  Queued · ctrl+enter to send now",
+            "",
+            "─ ✿ working… ─────────────────────────────────────── esc to interrupt ─",
+            "",
+            "› Press up to edit queued messages",
+        ]
+        .join("\n");
+        let (_, text) = live_item(&scr).unwrap();
+        assert!(text.starts_with("▎ L28-9: Una cafetera"), "{text}");
+        assert!(text.ends_with("▎ L28-11: El viento mueve las cortinas de la ventana abierta"), "{text}");
+        assert!(!text.contains("MSG-28"), "{text}");
+        // Fence rows that start with a symbol and a space (a list, a
+        // heading, a prompt, a quote, a table) or with code's own indent are
+        // still the answer's text, not tool cards.
+        for row in ["- item", "# x", "$ cmd", "> cita", "* x", "| a | b |", "    return x", "• punto"] {
+            let fenced = scr.replace("  ▎ silencio.", &format!("  ▎ {row}"));
+            let (_, text) = live_item(&fenced).unwrap_or_else(|| panic!("no item with `  ▎ {row}`"));
+            assert!(text.contains(&format!("▎ {row}")), "{row}: {text}");
+            assert!(text.ends_with("▎ L28-11: El viento mueve las cortinas de la ventana abierta"), "{text}");
+        }
+        // A tool card (Claude Code draws it at column 0) in those rows is
+        // still no answer.
+        for card in ["▎  read a.txt  ✓ 0.2s", "▎ • Write {}", "▎ $ echo hola", "▎ \u{f15c} read a.txt  ✓ 0.2s"] {
+            let card = scr.replace("  ▎ silencio.", card);
+            assert_eq!(live_item(&card), None, "{card}");
+        }
+    }
+
+    #[test]
+    fn the_scrollbar_column_is_no_text() {
+        let pad = |text: &str, bar: char| format!("{text:<40}{bar}");
+        let rows = [
+            pad("  L28-24: El faro", '█'),
+            pad("  noche.", '━'),
+            pad("  L28-25: Al final", '█'),
+            pad("", '█'),
+            pad("● OK-28", '█'),
+            String::new(),
+            "─ ✿ waiting for input ───".to_string(),
+            "› ".to_string(),
+        ];
+        let read = without_scrollbar(&rows.join("\n")).into_owned();
+        assert!(read.lines().any(|line| line == "● OK-28"), "{read}");
+        assert!(!read.contains('█') && !read.contains('━'), "{read}");
+        // A box border or a lone glyph at a row's end stays.
+        let card = "╭───╮\n│ a │\n╰───╯";
+        assert_eq!(without_scrollbar(card), card);
     }
 
     #[test]

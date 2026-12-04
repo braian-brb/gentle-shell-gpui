@@ -222,9 +222,22 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
     MOUNTED.with(|m| *m.borrow_mut() = Some((workspace.downgrade(), task)));
     let view = workspace.clone();
     window.replace_root(cx, |window, cx| gpui_kit::base::Root::new(view, window, cx));
-    // The e2e test (zanagsu/e2e-hot-app.sh) rebuilds with another mark.
-    if let Some(mark) = option_env!("GENTLE_HOT_MARK") {
-        window.set_window_title(mark);
+    // The e2e tests mark each mount in the title: read at mount from the file
+    // GENTLE_HOT_MARK_FILE names (one build serves every mark), then the id
+    // baked in with GENTLE_HOT_MARK (hot-app.sh prebuild: one per build, so
+    // the title proves which .so is mounted, not only that a mount read the
+    // file; zanagsu/e2e-hot-app.sh bakes only that, one build per mark).
+    let file = std::env::var_os("GENTLE_HOT_MARK_FILE")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let baked = option_env!("GENTLE_HOT_MARK").filter(|s| !s.is_empty());
+    let mark = match (file, baked) {
+        (Some(file), Some(id)) => Some(format!("{file} {id}")),
+        (file, id) => file.or_else(|| id.map(str::to_string)),
+    };
+    if let Some(mark) = mark {
+        window.set_window_title(&mark);
     }
     workspace.into()
 }
