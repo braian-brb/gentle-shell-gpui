@@ -9,7 +9,7 @@
 #       seeded. An existing BRANCH is checked out instead.
 #   sh zanagsu/wt.sh seed [DIR]             seed an existing worktree (default: here)
 #
-# They come from the worktree of this repo that built the first profile last
+# They come from the main checkout, else the worktree that built the first one last
 # (newest target/<profile>/.fingerprint), or from WT_FROM=DIR. A profile the
 # worktree already has is left alone. WT_PROFILES lists them (default
 # "debug dist"; hot, hot-daily and gate are big and per-run: not copied).
@@ -18,16 +18,20 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 profiles=${WT_PROFILES:-debug dist}
 
-# The worktree (not $dst) with the same Cargo.lock whose target/$1 was
-# built last (another lock: other deps to compile), skipping one that is
-# building right now (its lock would hold the copy for minutes).
+# Prints $1 if its target/$2 can seed $dst: built, not building right now
+# (its lock would hold the copy for minutes), same Cargo.lock.
+usable() {
+    if [ "$1" = "$dst" ] || [ ! -d "$1/target/$2/.fingerprint" ]; then return; fi
+    l="$1/target/$2/.cargo-build-lock"
+    if [ -f "$l" ] && ! flock -n -s "$l" true; then return; fi
+    if cmp -s "$1/Cargo.lock" "$dst/Cargo.lock"; then echo "$1"; fi
+}
+
+# The usable worktree whose target/$1 was built last.
 warmest() {
     best=0 out=""
     for w in $(git -C "$dst" worktree list --porcelain | sed -n 's/^worktree //p'); do
-        if [ "$w" = "$dst" ] || [ ! -d "$w/target/$1/.fingerprint" ]; then continue; fi
-        l="$w/target/$1/.cargo-build-lock"
-        if [ -f "$l" ] && ! flock -n -s "$l" true; then continue; fi
-        if ! cmp -s "$w/Cargo.lock" "$dst/Cargo.lock"; then continue; fi
+        if [ -z "$(usable "$w" "$1")" ]; then continue; fi
         t=$(stat -c %Y "$w/target/$1/.fingerprint")
         if [ "$t" -gt "$best" ]; then best=$t out=$w; fi
     done
@@ -37,7 +41,10 @@ warmest() {
 seed() {
     dst=$(cd "$1" && pwd)
     first=${profiles%% *}
-    src=${WT_FROM:-$(warmest "$first")}
+    # The main checkout first: a worktree on another branch may have built
+    # other features or crates (one cost 20+ deps); then the warmest.
+    src=${WT_FROM:-$(usable "$(git -C "$dst" worktree list --porcelain | sed -n "1s/^worktree //p")" "$first")}
+    src=${src:-$(warmest "$first")}
     if [ -z "$src" ]; then echo "wt: no warm target/$first to copy"; return; fi
     src=$(cd "$src" && pwd)
     t0=$(date +%s)

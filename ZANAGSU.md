@@ -539,7 +539,7 @@ startup-tab hooks (a split with no focused pane too).
 
 ## Worktrees
 
-New worktree: `sh zanagsu/wt.sh NAME [BRANCH]` (outside the sandbox) puts it in `~/Dev/gentle-shell-gpui-wt/NAME` with `target/debug` and `target/dist` reflinked from the warmest worktree, and source mtimes aligned, so its first build takes under a second instead of ~4 min (~620 crates from zero), and a background build warms the incremental cache (~30 s, nice 10) so the first edit takes ~5 s; `sh zanagsu/wt.sh seed [DIR]` seeds one made with `git worktree add`.
+New worktree: `sh zanagsu/wt.sh NAME [BRANCH]` (outside the sandbox) puts it in `~/Dev/gentle-shell-gpui-wt/NAME` with `target/debug` and `target/dist` reflinked from the main checkout (or, if it is building or has another `Cargo.lock`, the worktree that built last), and source mtimes aligned, so its first build takes under a second instead of ~4 min (~620 crates from zero), and a background build warms the incremental cache (~30 s, nice 10) so the first edit takes ~5 s; `sh zanagsu/wt.sh seed [DIR]` seeds one made with `git worktree add`.
 
 ## Before merging into zanagsu
 
