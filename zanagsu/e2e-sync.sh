@@ -144,16 +144,25 @@ attached() { pgrep -f "pane-attach $1 --session $S( |\$)" >/dev/null && echo yes
 agent_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .agent // "none"'; }
 key() { wtype -s 100 "$@"; sleep 0.1; } # the pause lets the new virtual keyboard settle; checks wait with until_is
 typed_in() {
-    wtype -s 300 "echo $1" -k Return
-    n=0
-    while [ $n -lt 10 ]; do
-        for p in $(z ls | jq -r .pane); do
-            z read "$p" 2>/dev/null | grep -q "^$1$" && { echo "$p"; return; }
+    # A lost wtype under load (each call is a new virtual keyboard and the
+    # app drops its first event) is not what step 5 measures: when the marker
+    # does not show, type it again (03/12: "typed in none", green alone).
+    t=0
+    while [ $t -lt 3 ]; do
+        t=$((t + 1))
+        wtype -s 300 "echo $1" -k Return
+        n=0
+        while [ $n -lt 12 ]; do
+            for p in $(z ls | jq -r .pane); do
+                z read "$p" 2>/dev/null | grep -q "^$1$" && { echo "$p"; return; }
+            done
+            n=$((n + 1)); sleep 0.3
         done
-        n=$((n + 1)); sleep 0.3
     done
     echo none
 }
+# A desktop rename (Alt+Shift+N/R field, then the text).
+ren() { wtype -s 300 -M alt -M shift "$1" -m shift -m alt -s 500 "$2" -s 300 -k Return; }
 
 echo "== up: zterm $S, headless sway, desktop ($GS)"
 "$ZTERM" --server --session "$S" --cwd "$tmp/w1" 2>>"$tmp/zterm.log" &
@@ -249,7 +258,9 @@ ms=$(rwait "$at" "$LIMIT_MS" dump_shown) || fail "after Alt+2 the desktop says i
 before_a=$(z ls | jq -r .pane)
 key -M alt a -m alt
 t0=$(date +%s%N)
-until_is 3 tabs_of "$s2" || fail "Alt+A: space $s2 has $(tabs_of "$s2") tabs, agent tab did not open"
+# The key can be lost (a fresh virtual keyboard drops its first event): press
+# it once more when zterm did nothing, which is what tells them apart.
+until_is 3 tabs_of "$s2" || { key -M alt a -m alt; until_is 3 tabs_of "$s2" || fail "Alt+A: space $s2 has $(tabs_of "$s2") tabs, agent tab did not open (key pressed twice)"; }
 echo "   Alt+A agent tab: $(( ($(date +%s%N) - t0) / 1000000 )) ms after keydown"
 pa2=$(z ls | jq -r --argjson s "$s2" "select(.space == \$s) | .pane" | grep -vxF "$before_a" | head -n1)
 n=0
@@ -277,7 +288,7 @@ echo "== 5. zterm closes a shell's space: the desktop drops it <= 6 s (Alt+W the
 s3=$(space_of "$p3")
 known=$(z ls | jq -r .pane)
 key -M alt c -m alt
-until_is 4 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 4"
+until_is 4 spaces || { key -M alt c -m alt; until_is 4 spaces || fail "Alt+C: zterm has $(spaces) spaces, wanted 4 (key pressed twice)"; }
 pn=$(z ls | jq -r .pane | grep -vxF "$known" | head -n1)
 sn=$(space_of "$pn"); echo "   new space pane: ${pn:-none} (space ${sn:-?})"; [ -n "$pn" ] || fail "Alt+C: no new pane found"
 sleep 1.5
@@ -334,8 +345,12 @@ t0=$(date +%s%N)
 n=0
 # "GOT" is the stand-in reading the submitted line: the draft alone in the
 # box does not count.
-until z read "$pa2" 2>/dev/null | grep -q "^GOT E2E-ONCE-uno"; do
+landed() { z read "$pa2" 2>/dev/null | grep -q "^GOT E2E-ONCE-uno"; }
+until landed; do
     n=$((n + 1)); [ $n -gt 60 ] && fail "the zterm pane $pa2 never got the desktop message (state $before)"
+    # Enter is the event a fresh virtual keyboard drops: press it again alone
+    # (the draft is already in the box) before giving up.
+    [ $n = 25 ] && wtype -s 300 -k Return
     sleep 0.1
 done
 echo "   message landed: $(( ($(date +%s%N) - t0) / 1000000 )) ms"
@@ -358,11 +373,11 @@ echo "== 9. a rename in the desktop (Alt+Shift+N / Alt+Shift+R field; GSG_LINK_C
 key -M alt u -m alt
 key -M alt 1 -m alt
 until_is "$p3" dump_shown || fail "Alt+U Alt+1 shows $(dump_shown), wanted $p3"
-wtype -s 300 -M alt -M shift n -m shift -m alt -s 500 "gs-space" -s 300 -k Return
-ms=$(rwait gs-space "$LIMIT_MS" ls_of "$p3" space_name) || fail "zterm says space $(ls_of "$p3" space_name) for $p3 ${ms} ms after the desktop renamed it"
+ren n gs-space
+ms=$(rwait gs-space "$LIMIT_MS" ls_of "$p3" space_name) || { key -k Escape; ren n gs-space; ms=$(rwait gs-space "$LIMIT_MS" ls_of "$p3" space_name) || fail "zterm says space $(ls_of "$p3" space_name) for $p3 ${ms} ms after the desktop renamed it (key pressed twice)"; }
 echo "   space rename: ${ms} ms"
-wtype -s 300 -M alt -M shift r -m shift -m alt -s 500 "gs-tab" -s 300 -k Return
-ms=$(rwait gs-tab "$LIMIT_MS" ls_of "$p3" label) || fail "zterm labels $p3 $(ls_of "$p3" label) ${ms} ms after the desktop renamed its tab"
+ren r gs-tab
+ms=$(rwait gs-tab "$LIMIT_MS" ls_of "$p3" label) || { key -k Escape; ren r gs-tab; ms=$(rwait gs-tab "$LIMIT_MS" ls_of "$p3" label) || fail "zterm labels $p3 $(ls_of "$p3" label) ${ms} ms after the desktop renamed its tab (key pressed twice)"; }
 echo "   tab rename: ${ms} ms"
 echo "rename-tab --raro" >"$tmp/link.cmd"
 ms=$(rwait --raro "$LIMIT_MS" ls_of "$p3" label) || fail "a tab name starting with -- did not reach zterm (label $(ls_of "$p3" label))"
@@ -373,7 +388,7 @@ key -M alt i -m alt
 want=$(z ls | jq -s -r '[.[] | select(.space == 2 and .tab == 2)][0].pane')
 t0=$(date +%s%N)
 key -M alt 2 -m alt
-until_is "$want" dump_shown || fail "Alt+2 shows $(dump_shown) in the desktop, wanted $want"
+until_is "$want" dump_shown || { key -M alt 2 -m alt; until_is "$want" dump_shown || fail "Alt+2 shows $(dump_shown) in the desktop, wanted $want (key pressed twice)"; }
 ms=$(rwait "$want" "$LIMIT_MS" focused) || fail "after Alt+2 zterm has pane $(focused) focused, wanted $want (${ms} ms)"
 echo "   zterm focus: $(( ($(date +%s%N) - t0) / 1000000 )) ms after Alt+2 (wtype -s 300 included)"
 z focus "$p1" >/dev/null
