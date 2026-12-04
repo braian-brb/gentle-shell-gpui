@@ -107,7 +107,8 @@ fn stop_orphan() {
 
 /// The running hub process; dropping it stops the hub.
 pub struct HubProcess {
-    child: Child,
+    /// Taken by `Drop`, which stops and reaps it off the UI thread.
+    child: Option<Child>,
     port: u16,
 }
 
@@ -157,13 +158,16 @@ impl HubProcess {
         // leaves the next run something to stop.
         let record = json!({"port": port, "pid": child.id()}).to_string();
         let _ = std::fs::write(dir.join("hub.json"), record);
-        let mut hub = Self { child, port };
+        let mut hub = Self {
+            child: Some(child),
+            port,
+        };
         let deadline = Instant::now() + START_TIMEOUT;
         loop {
             if ready(port) {
                 break;
             }
-            if let Ok(Some(status)) = hub.child.try_wait() {
+            if let Some(Ok(Some(status))) = hub.child.as_mut().map(Child::try_wait) {
                 let tail = std::fs::read_to_string(dir.join("hub.log")).unwrap_or_default();
                 let last = tail
                     .lines()
@@ -205,28 +209,61 @@ pub fn stop_agent_daemon() {
 
 impl Drop for HubProcess {
     fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let pid = child.id();
         // A hub started since (stop, then start again) owns the record now.
-        if recorded().is_some_and(|(pid, _)| pid == self.child.id())
+        if recorded().is_some_and(|(recorded, _)| recorded == pid)
             && let Some(path) = state_path()
         {
             let _ = std::fs::remove_file(path);
         }
-        // SIGTERM lets the hub stop its helpers (serve-sim, scrcpy) first.
+        #[cfg(not(unix))]
+        {
+            let _ = child.kill();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        // SIGTERM lets the hub stop its helpers (serve-sim, scrcpy) first;
+        // SIGKILL if it hasn't ended in 5 s. A thread waits, so closing the
+        // panel doesn't hold the UI thread.
         #[cfg(unix)]
         {
-            let _ = std::process::Command::new("kill")
-                .args(["-TERM", &self.child.id().to_string()])
-                .status();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                if let Ok(Some(_)) = self.child.try_wait() {
-                    return;
+            signal(pid, SIGTERM);
+            std::thread::spawn(move || {
+                let (ended, end) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                    let _ = ended.send(());
+                });
+                // Unreaped until the waiter returns, so the pid is still it.
+                if end.recv_timeout(Duration::from_secs(5)).is_err() {
+                    signal(pid, SIGKILL);
                 }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            });
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+    }
+}
+
+#[cfg(unix)]
+const SIGTERM: i32 = 15;
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+
+/// `kill(2)`: libc is linked already, no process and no new dependency.
+#[cfg(unix)]
+fn signal(pid: u32, signal: i32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let Ok(pid) = i32::try_from(pid) else {
+        return;
+    };
+    // SAFETY: a plain syscall on a pid this process spawned and hasn't reaped.
+    unsafe {
+        kill(pid, signal);
     }
 }
 

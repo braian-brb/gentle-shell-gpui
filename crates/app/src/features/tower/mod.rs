@@ -41,17 +41,25 @@ enum State {
 /// The running `gentle-shell tower`. Closing its input stops it: the app
 /// quitting or crashing closes it too, so no server outlives the app.
 struct Server {
-    child: Child,
+    /// Taken by `Drop`, which reaps it off the UI thread.
+    child: Option<Child>,
     stdin: Option<ChildStdin>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         self.stdin.take();
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
         if cfg!(not(unix)) {
-            let _ = self.child.kill();
+            let _ = child.kill();
         }
-        let _ = self.child.wait();
+        // Closing stdin already stops it; reaping it waits for it to end,
+        // which is no reason to hold the UI thread.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
 }
 
@@ -143,7 +151,7 @@ fn serve(cwd: &Path, json: bool) -> Result<(Server, String), String> {
         if let Some(url) = ready_url(&line) {
             drain(stdout);
             drain(stderr);
-            return Ok((Server { child, stdin }, url));
+            return Ok((Server { child: Some(child), stdin }, url));
         }
         line.clear();
     }
