@@ -52,25 +52,42 @@ fn cap() -> Duration {
 }
 
 /// The pill's label and tooltip while a new build waits or loads.
-pub(super) fn reload_badge() -> Option<(SharedString, SharedString)> {
+pub(super) fn reload_badge(cx: &App) -> Option<(SharedString, SharedString)> {
+    let text = |key: &'static str| crate::shared::language::text(cx, key);
     match phase() {
         Phase::Idle => None,
         Phase::Reloading => Some((
-            "New build · reloading".into(),
-            "Opening the new binary; workspaces come back".into(),
+            text("workspace.hot_reload.reloading").into(),
+            text("workspace.hot_reload.reloading_tip").into(),
         )),
         Phase::Pending { since, busy } => {
-            let left = cap().saturating_sub(since.elapsed()).as_secs().div_ceil(60);
+            let left = left_minutes(since);
             Some((
-                format!("Reload pending · {busy} working · {left}m").into(),
-                format!(
-                    "A new build is ready. It reloads when the {busy} agent turn(s) running \
-                     in this window end, or in {left} min anyway. Click to reload now."
-                )
-                .into(),
+                text("workspace.hot_reload.pending")
+                    .replace("{}", &busy.to_string())
+                    .replace("{}", &left.to_string())
+                    .into(),
+                text("workspace.hot_reload.pending_tip")
+                    .replace("{}", &busy.to_string())
+                    .replace("{}", &left.to_string())
+                    .into(),
             ))
         }
     }
+}
+
+/// What the pill says changes as the minutes and the busy count move: the
+/// numbers alone, so the tick that redraws can tell they did.
+fn badge_watch() -> Option<(usize, u64)> {
+    match phase() {
+        Phase::Idle => None,
+        Phase::Reloading => Some((0, 0)),
+        Phase::Pending { since, busy } => Some((busy, left_minutes(since))),
+    }
+}
+
+fn left_minutes(since: Instant) -> u64 {
+    cap().saturating_sub(since.elapsed()).as_secs().div_ceil(60)
 }
 
 /// The pill was clicked: reload on the next tick, busy or not.
@@ -135,9 +152,9 @@ impl Workspace {
                     ));
                 }
                 if busy > 0 && !forced && since.elapsed() < cap() {
-                    let before = reload_badge().map(|b| b.0);
+                    let before = badge_watch();
                     set_phase(Phase::Pending { since, busy });
-                    if reload_badge().map(|b| b.0) != before {
+                    if badge_watch() != before {
                         let _ = this.update(cx, |_, cx| cx.notify());
                     }
                     continue;

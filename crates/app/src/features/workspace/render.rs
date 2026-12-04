@@ -574,7 +574,7 @@ impl Render for Workspace {
                                         )
                                     })
                                     // zanagsu: a new build waiting or loading (hot_reload.rs)
-                                    .when_some(hot_reload::reload_badge(), |d, (label, tip)| {
+                                    .when_some(hot_reload::reload_badge(cx), |d, (label, tip)| {
                                         d.child(
                                             div()
                                                 .id("hot-reload-pill")
