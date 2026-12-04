@@ -96,9 +96,10 @@ until_is() {
 rwait() {
     want=$1; limit=$2; shift 2
     t0=$(date +%s%N); n=0
+    # 50 ms between reads: at 100 ms a change was seen up to 100 ms late.
     while [ "$("$@")" != "$want" ]; do
-        n=$((n + 1)); [ $n -gt 300 ] && { echo 30000; return 1; }
-        sleep 0.1
+        n=$((n + 1)); [ $n -gt 600 ] && { echo 30000; return 1; }
+        sleep 0.05
     done
     ms=$(( ($(date +%s%N) - t0) / 1000000 ))
     echo "$ms"
@@ -107,7 +108,16 @@ rwait() {
 shot() { grim "$tmp/shots/$1.png" 2>/dev/null && echo "shot: $tmp/shots/$1.png" || true; }
 procs() { pgrep -af "gsg-claude-direct|gentle-shell-gpui" | grep -F -- "--host-session $S " || true; }
 # 1 when a follow bridge for $1 runs here, 0 when not (so rwait checks it).
-follow_pids() { pgrep -f "gsg-claude-direct.*--host-session $S .*--follow-pane $1( |\$)" >/dev/null && echo 1 || echo 0; }
+# Only the desktop's own children are looked at (the bridges are): pgrep -f
+# reads every process's cmdline on the machine, 40-130 ms with the gate's
+# 15 lanes and half the RAM in swap (a swapped-out process pages its argv
+# back in to be read), and that came on top of the change it measured: the
+# 250 ms limits failed in the lanes at 272/327 ms and passed alone.
+follow_pids() {
+    for c in $(cat /proc/"$gs_pid"/task/*/children 2>/dev/null); do
+        { tr '\0' ' ' </proc/"$c"/cmdline; echo; } 2>/dev/null
+    done | grep -qE "gsg-claude-direct .*--host-session $S .*--follow-pane $1( |\$)" && echo 1 || echo 0
+}
 attached() { pgrep -f "pane-attach $1 --session $S( |\$)" >/dev/null && echo yes || echo no; }
 agent_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .agent // "none"'; }
 key() { wtype -s 100 "$@"; sleep 0.1; } # the pause lets the new virtual keyboard settle; checks wait with until_is
@@ -186,7 +196,7 @@ echo "== 2. zterm closes that agent tab: the follow tab is gone in <= ${LIMIT_MS
 t0=$(date +%s%N)
 z close "$pa" >/dev/null
 while [ "$(follow_pids "$pa")" = 1 ]; do
-    sleep 0.1; [ $(( ($(date +%s%N) - t0) / 1000000 )) -gt 5000 ] && fail "follow tab for $pa still alive 5 s after zterm close"
+    sleep 0.05; [ $(( ($(date +%s%N) - t0) / 1000000 )) -gt 5000 ] && fail "follow tab for $pa still alive 5 s after zterm close"
 done
 ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 echo "   follow tab closed: ${ms} ms"
