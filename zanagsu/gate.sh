@@ -284,7 +284,7 @@ step() {
     [ "$name" = hot-follow ] && [ -n "$arg" ] && { pre="$pre env HOT_FOLLOW_GROUP=$arg"; arg=""; }
     t=$(date +%s)
     # 9>&-: a daemon an e2e leaves behind must not keep holding the gate lock.
-    if $pre sh "$s" $arg >"$log" 2>&1 9>&- 8>&-; then
+    if $pre sh "$s" $arg >"$log" 2>&1 9>&- 8>&- 7>&-; then
         echo "ok $(( $(date +%s) - t ))" >"$run/$1.res"
         echo "ok    $1 ($(( $(date +%s) - t )) s)"
     else
@@ -321,6 +321,12 @@ fi
 # running 15 lanes each (both measured a free machine at the start, ran 30
 # lanes and retried 4-6 red ones alone: 250-280 s each).
 mkdir -p "$state/lanes"
+# The e2e of two gates never run at once (fd 7): the builds do, each in its
+# checkout, and then one gate's lanes and retries go after the other's. Side
+# by side, even sharing the slots, each gate had 3-8 steps red (keys lost,
+# 250 ms limits) and retried them: 215-309 s each, against 45 s + 45 s in a row.
+exec 7>"$state/e2e.lock"
+flock -n 7 || { echo "note  another gate is running its e2e: waiting for it"; tw=$(date +%s); flock 7; echo "note  waited $(( $(date +%s) - tw )) s"; }
 for lane in $lanes; do
     (
         i=1
