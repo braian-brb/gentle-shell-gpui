@@ -32,7 +32,7 @@ pub(super) fn may_move(window_active: bool, reduce_motion: bool, motion: Motion)
 /// [`may_move`] for `window` now.
 pub(super) fn allowed(window: &Window, cx: &App) -> bool {
     may_move(
-        window.is_window_active(),
+        window.is_visible(),
         cx.reduce_motion(),
         backdrop::motion_now(cx),
     )

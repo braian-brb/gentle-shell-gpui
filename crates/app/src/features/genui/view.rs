@@ -131,7 +131,7 @@ impl Render for DiagramView {
         // Ask for the next frame only while something moves.
         let reduce = cx.reduce_motion();
         let motion_now = backdrop::motion_now(cx);
-        let active = window.is_window_active();
+        let active = window.is_visible();
         let marches = motion::may_move(active, reduce, motion_now);
         let visible = self.visible(rem);
         let marching_on_screen = self
