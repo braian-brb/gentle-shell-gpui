@@ -472,8 +472,13 @@ for lane in $lanes; do
     ) &
 done
 wait
-# A step left the lanes because of the prebuild: its builds end first.
-if [ -n "$prebuild_pid" ]; then wait "$prebuild_pid"; prebuild_pid=""; fi
+# A step left the lanes because of the prebuild: its builds end first (the
+# prebuild is not a child of this shell, so wait for its last .ready instead;
+# a red one leaves none and its process going away ends the wait too).
+if [ -n "$prebuild_pid" ]; then
+    while kill -0 "$prebuild_pid" 2>/dev/null && [ ! -f "$pre/salt/.ready" ]; do sleep 1; done
+    prebuild_pid=""
+fi
 for st in $after; do
     echo "note  $st: after the lanes, alone"
     step "$st"
