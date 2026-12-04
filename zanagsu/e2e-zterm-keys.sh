@@ -91,6 +91,7 @@ typed_in() {
     t=0
     while [ $t -lt 3 ]; do
         t=$((t + 1))
+        [ $t -gt 1 ] && echo "note typed_in $1: try $t" >&2
         wtype -s 300 "echo $1" -k Return; sleep 0.8
         for p in $(z ls | jq -r .pane); do
             z read "$p" 2>/dev/null | grep -q "^$1\$" && { echo "$p"; return; }
@@ -126,17 +127,20 @@ while [ "$(windows)" = 0 ]; do
     n=$((n + 1)); [ $n -gt 300 ] && fail "the desktop opened no window in 30 s"
     sleep 0.1
 done
-# The desktop reads the session and draws the rail: wait for its first
-# pane-attach instead of a fixed 3 s (under load it takes longer, and the
-# keys pressed before then are dropped).
+# A first launch opens the folder picker: the keys pressed behind it are lost,
+# so Escape goes first. The rail attaches its first pane only once a pane is
+# shown (its first Alt+U, further down), so waiting for a pane-attach here can
+# never be faster than the fixed wait it replaced: the wait is kept as the
+# cheap way out, bounded at the 3 s the old sleep cost (30 polls), with Escape
+# repeated every second because the app drops the first event of each new
+# virtual keyboard.
 n=0
 until pgrep -f "pane-attach [0-9]+ --session $S( |\$)" >/dev/null; do
-    n=$((n + 1)); [ $n -gt 150 ] && break
+    key -k Escape
+    n=$((n + 1)); [ $n -gt 30 ] && break
     sleep 0.1
 done
-sleep 1
-# A first launch opens the folder picker: closed, it would take the keys.
-key -k Escape
+echo "note pane-attach after $n polls"
 # HOLD=N: keep it all up N seconds to drive by hand (source $tmp/env).
 if [ "${HOLD:-}" ]; then
     env | grep -E "^(XDG_|WAYLAND_|SWAYSOCK|ZTERM_|GENTLE_)" | sed "s/^/export /" >"$tmp/env"
