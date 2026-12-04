@@ -1913,6 +1913,9 @@ impl SessionView {
         self.segment_plans
             .borrow_mut()
             .retain(|&(_, block), _| block != THREAD_BLOCK);
+        self.code_cards
+            .borrow_mut()
+            .retain(|&(_, block, _), _| block != THREAD_BLOCK);
     }
 
     /// The answer text at thread position `ix`, read like the transcript's

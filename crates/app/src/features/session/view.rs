@@ -170,6 +170,44 @@ pub(super) fn ensure_markdown_block(
 
 /// Whether `text` may hold a Mermaid block: most messages don't, and they
 /// skip [`shown_markdown`]'s copy.
+/// A source text's length and hash: enough to tell whether a cached parse
+/// of it is still good without keeping a copy (perf3 68).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SourceKey(usize, u64);
+
+impl SourceKey {
+    pub(super) fn of(text: &str) -> Self {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::hash::DefaultHasher::new();
+        text.hash(&mut hasher);
+        Self(text.len(), hasher.finish())
+    }
+}
+
+/// A code segment of an answer, parsed: its block and its collapsed
+/// preview (with the line count), when it is long enough to fold.
+#[derive(Default)]
+pub(super) struct CodeCard {
+    pub(super) block: Option<gpui_kit::base::text::editor_host::CodeBlock>,
+    pub(super) preview: Option<(String, usize)>,
+}
+
+impl CodeCard {
+    pub(super) fn parse(source: &str) -> Self {
+        use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
+        let block = parse_markdown(source, Arc::default()).ok().and_then(|nodes| {
+            nodes.into_iter().find_map(|node| match node {
+                BlockNode::CodeBlock(block) => Some(block),
+                _ => None,
+            })
+        });
+        let preview = block
+            .as_ref()
+            .and_then(|block| code_preview(&block.code(), block.lang().as_deref()));
+        Self { block, preview }
+    }
+}
+
 /// Give the heap freed by a dropped conversation back to the system (as
 /// the bridge does, `claude-direct/src/follow.rs`).
 fn trim_heap() {
@@ -254,6 +292,7 @@ impl SessionView {
         if let Some(dirty) = dirty {
             if dirty.reset {
                 self.segment_plans.get_mut().clear();
+                self.code_cards.get_mut().clear();
                 self.markdown.clear();
                 self.expanded_code.clear();
                 self.list.forget_items();
@@ -277,6 +316,7 @@ impl SessionView {
             }
             let from = dirty.from.min(self.transcript.items.len());
             self.segment_plans.get_mut().retain(|&(ix, _), _| ix < from);
+            self.code_cards.get_mut().retain(|&(ix, _, _), _| ix < from);
             self.sync_markdown(from, cx);
             self.track_live(from);
             self.list.prepare(&self.transcript.items, from);
@@ -433,6 +473,22 @@ impl SessionView {
         cx.notify();
     }
 
+    /// The parsed code card of the segment `key` holding `source`, parsed
+    /// again only when the segment changed (perf3 68: it was parsed on every
+    /// render, every code segment of the answer).
+    fn code_card(&self, key: (usize, usize, usize), source: &str) -> std::rc::Rc<CodeCard> {
+        let source_key = SourceKey::of(source);
+        let mut cards = self.code_cards.borrow_mut();
+        match cards.get(&key) {
+            Some((at, card)) if *at == source_key => card.clone(),
+            _ => {
+                let card = std::rc::Rc::new(CodeCard::parse(source));
+                cards.insert(key, (source_key, card.clone()));
+                card
+            }
+        }
+    }
+
     /// A Markdown block of the conversation: its drawn Mermaid diagrams as
     /// images, code spans naming a file as paths ([`paths`]), and under it
     /// the renderer's banner while diagrams can't be drawn (`id` names its
@@ -446,26 +502,28 @@ impl SessionView {
         cx: &Context<Self>,
     ) -> Div {
         let diagrams = self.diagrams.clone();
-        let blocks = if has_mermaid(text) {
+        let mermaid = has_mermaid(text);
+        let blocks = if mermaid {
             gentle_core::markdown::mermaid_blocks(text).len()
         } else {
             0
         };
         // Mermaid's displayed text can differ from its source. Keep the whole
         // native view in that case rather than applying source offsets to it.
-        let plan = if has_mermaid(text) {
+        let plan = if mermaid {
             gentle_core::markdown::MarkdownPlan::Native
         } else {
+            let source = SourceKey::of(text);
             let mut plans = self.segment_plans.borrow_mut();
             let entry = plans.entry(segment_key).or_insert_with(|| {
                 #[cfg(test)]
                 SEGMENT_PLANS.with(|count| count.set(count.get() + 1));
-                (text.to_owned(), gentle_core::markdown::segment_source(text))
+                (source, gentle_core::markdown::segment_source(text))
             });
-            if entry.0 != text {
+            if entry.0 != source {
                 #[cfg(test)]
                 SEGMENT_PLANS.with(|count| count.set(count.get() + 1));
-                *entry = (text.to_owned(), gentle_core::markdown::segment_source(text));
+                *entry = (source, gentle_core::markdown::segment_source(text));
             }
             entry.1.clone()
         };
@@ -479,23 +537,12 @@ impl SessionView {
                 for segment in segments {
                     let code = segment.kind == gentle_core::markdown::SegmentKind::Code;
                     let key = (segment_key.0, segment_key.1, segment.range.start);
-                    let block = if code {
-                        use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
-                        parse_markdown(&text[segment.range.clone()], Arc::default())
-                            .ok()
-                            .and_then(|nodes| {
-                                nodes.into_iter().find_map(|node| match node {
-                                    BlockNode::CodeBlock(block) => Some(block),
-                                    _ => None,
-                                })
-                            })
-                    } else {
-                        None
-                    };
+                    let card = code.then(|| self.code_card(key, &text[segment.range.clone()]));
+                    let (block, preview) = card
+                        .as_deref()
+                        .map(|card| (card.block.clone(), card.preview.clone()))
+                        .unwrap_or_default();
                     let open = self.expanded_code.contains(&key);
-                    let preview = block
-                        .as_ref()
-                        .and_then(|block| code_preview(&block.code(), block.lang().as_deref()));
                     let source = if !open {
                         preview.as_ref().map(|(source, _)| source.clone())
                     } else {
