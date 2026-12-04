@@ -1282,14 +1282,22 @@ pub(crate) fn request_animation_frame(window: &Window) {
 /// indicators it holds. Nothing with reduced motion.
 #[track_caller]
 pub(crate) fn request_slow_frame(window: &mut Window, cx: &mut App) {
-    request_frame_from(std::panic::Location::caller(), SLOW_FRAME, window, cx);
+    request_frame_from(std::panic::Location::caller(), SLOW_FRAME, true, window, cx);
+}
+
+/// [`request_frame_in`] at the caller's own pace, off the [`FRAME_GRID`]:
+/// for motion that has to look smooth (the backdrop scene, a GIF), which at
+/// the grid's 10 frames a second steps visibly. Nothing with reduced motion.
+#[track_caller]
+pub(crate) fn request_frame_paced(delay: Duration, window: &mut Window, cx: &mut App) {
+    request_frame_from(std::panic::Location::caller(), delay, false, window, cx);
 }
 
 /// Redraw the view being drawn after `delay`, once however many elements
 /// ask. Nothing with reduced motion.
 #[track_caller]
 pub(crate) fn request_frame_in(delay: Duration, window: &mut Window, cx: &mut App) {
-    request_frame_from(std::panic::Location::caller(), delay, window, cx);
+    request_frame_from(std::panic::Location::caller(), delay, true, window, cx);
 }
 
 /// [`request_frame_in`], counted under `at`. Every draw of the view moves its
@@ -1301,6 +1309,7 @@ pub(crate) fn request_frame_in(delay: Duration, window: &mut Window, cx: &mut Ap
 fn request_frame_from(
     at: &'static std::panic::Location<'static>,
     delay: Duration,
+    grid: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -1324,7 +1333,11 @@ fn request_frame_from(
         loop {
             let asked = PENDING.with(|pending| pending.borrow().get(&key).copied());
             let Some(asked) = asked else { break };
-            let due = on_frame_grid(asked, delay);
+            let due = if grid {
+                on_frame_grid(asked, delay)
+            } else {
+                asked + delay
+            };
             let now = std::time::Instant::now();
             if due <= now {
                 break;
@@ -1381,7 +1394,7 @@ fn frames_every(delay: Duration) -> impl IntoElement {
     canvas(
         move |_, window, cx| {
             if !still {
-                request_frame_from(at, delay, window, cx)
+                request_frame_from(at, delay, true, window, cx)
             }
         },
         |_, _, _, _| {},

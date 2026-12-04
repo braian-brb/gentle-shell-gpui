@@ -427,13 +427,13 @@ pub fn layer(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                         } else {
                             interval
                         };
-                        ui::request_frame_in(delay, window, cx);
+                        ui::request_frame_paced(delay, window, cx);
                     }
                     let sharp = framed_image?.use_render_image(window, cx)?;
                     let image = blurred.unwrap_or(sharp);
                     let (index, next) = gif_frame(&image);
                     if let Some(next) = next.filter(|_| moving) {
-                        ui::request_frame_in(next, window, cx);
+                        ui::request_frame_paced(next, window, cx);
                     }
                     Some((image, index))
                 },
