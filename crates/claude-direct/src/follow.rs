@@ -3433,10 +3433,29 @@ fn queued_top(lines: &[&str]) -> Option<usize> {
         line.trim_end()
             .strip_prefix("▎ ")
             .and_then(|rest| rest.split_once(' '))
-            .is_some_and(|(glyph, word)| {
+            .is_some_and(|(glyph, rest)| {
+                // zanagsu: the label can carry a count and its time
+                // (`✿ queued · 1s`, `✿ 2 queued 6s`, `✿ queued · 1m 4s`), but
+                // the label is the whole row: a tool card or a prompt that
+                // only mentions "queued" (`▎ ⌘ grep -rn queued src/`) is not it.
+                let mut words = rest.split_whitespace().filter(|w| *w != "·").peekable();
+                if words.peek().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())) {
+                    words.next();
+                }
+                // after the word: its time (`6s`, `1m 4s`), the sent time and
+                // date (`20:33`, `03/12/2026`) and the pane's scrollbar
+                // (`█`, `│`, `━`) at the row's end
+                let tail = |w: &str| {
+                    let digits = w.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+                    let time = !digits.is_empty() && digits.len() < w.len() && digits.chars().all(|c| c.is_ascii_digit());
+                    let clock = w.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '/') && w.contains([':', '/']);
+                    let bar = w.chars().count() == 1 && w.chars().all(|c| ('\u{2500}'..='\u{259f}').contains(&c));
+                    time || clock || bar
+                };
                 glyph.chars().count() == 1
                     && !glyph.chars().all(char::is_alphanumeric)
-                    && word == "queued"
+                    && words.next() == Some("queued")
+                    && words.all(tail)
             })
     };
     let mut top = lines.iter().position(|line| queued(line))?;
@@ -3596,6 +3615,22 @@ mod tests {
         let (_, text) = live_item(&screen("queued-mid-answer.txt")).unwrap();
         assert!(text.ends_with("L28-12: El soporte técnico resp"), "{text}");
         assert!(!text.contains("MSG-28") && !text.contains("Queued"), "{text}");
+        // Claude Code 2.1.336: the label carries its seconds.
+        let timed = screen("queued-mid-answer.txt").replace("▎ ✿ queued\n", "▎ ✿ queued · 1s\n");
+        let (_, text) = live_item(&timed).unwrap();
+        assert!(text.ends_with("L28-12: El soporte técnico resp") && !text.contains("MSG-28"), "{text}");
+        // Only the whole label counts: a card or a prompt that mentions
+        // "queued" is not where the waiting messages start.
+        assert_eq!(queued_top(&["▎ ✿ queued · 1m 4s"]), Some(0));
+        assert_eq!(queued_top(&["▎ ✿ 2 queued 6s"]), Some(0));
+        // the pane's scrollbar closes the row (e2e-live #28 on 03/12)
+        assert_eq!(queued_top(&["▎ ✿ queued · 1s                                                    █"]), Some(0));
+        assert_eq!(queued_top(&["▎ ✿ queued · 1s          20:33 · 03/12/2026  │"]), Some(0));
+        let barred = screen("queued-mid-answer.txt").replace("▎ ✿ queued\n", "▎ ✿ queued · 1s                 █\n");
+        let (_, text) = live_item(&barred).unwrap();
+        assert!(text.ends_with("L28-12: El soporte técnico resp") && !text.contains("MSG-28"), "{text}");
+        assert_eq!(queued_top(&["▎ ⌘ grep -rn queued src/  ✓ 0.2s"]), None);
+        assert_eq!(queued_top(&["▎ > los jobs quedan queued y no arrancan   04:28 · 03/12/2026"]), None);
         // The head of an answer streaming in, no spinner (just the rule).
         let (head, text) = live_item(&screen("answer-head.txt")).unwrap();
         assert_eq!(head, "● 1. Sonó el despertador.");
