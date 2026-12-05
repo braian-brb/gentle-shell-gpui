@@ -79,6 +79,8 @@ struct State {
     next_check: Instant,
     enabled: bool,
     skip: Skip,
+    dump: bool,
+    next_dump: Instant,
     window_start: Instant,
     acc: Acc,
 }
@@ -109,6 +111,8 @@ pub(crate) fn frame(scene: &Scene, viewport: [f32; 2]) -> Option<Skip> {
             next_check: now,
             enabled: false,
             skip: Skip::default(),
+            dump: false,
+            next_dump: now,
             window_start: now,
             acc: Acc::default(),
         });
@@ -118,6 +122,7 @@ pub(crate) fn frame(scene: &Scene, viewport: [f32; 2]) -> Option<Skip> {
             let was = st.enabled;
             st.enabled = text.is_some();
             st.skip = text.as_deref().map(Skip::parse).unwrap_or_default();
+            st.dump = text.as_deref().is_some_and(|t| t.lines().any(|l| l.trim() == "dump"));
             if st.enabled && !was {
                 st.window_start = now;
                 st.acc = Acc::default();
@@ -166,6 +171,32 @@ pub(crate) fn frame(scene: &Scene, viewport: [f32; 2]) -> Option<Skip> {
             .chain(scene.subpixel_sprites.iter().map(|s| covered(&s.bounds, 0.0, viewport)))
             .chain(scene.polychrome_sprites.iter().map(|s| covered(&s.bounds, 0.0, viewport))));
 
+        // A line `dump` writes the biggest quads (as rasterized, cut to their
+        // mask) of this frame to `<FILE>-dump.log`, once per second.
+        if st.dump && now >= st.next_dump {
+            st.next_dump = now + Duration::from_secs(1);
+            let mut big: Vec<(f64, usize)> = scene
+                .quads
+                .iter()
+                .enumerate()
+                .map(|(i, q)| {
+                    let a = covered(&q.bounds.intersect(&q.content_mask.bounds), 0.0, viewport);
+                    (a / vp_area, i)
+                })
+                .collect();
+            big.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut out = String::new();
+            for (share, i) in big.into_iter().take(20) {
+                let q = &scene.quads[i];
+                out.push_str(&format!(
+                    "{share:.2} order={} bounds={:?} mask={:?} bg={:?} border={:?} widths={:?} radii={:?}\n",
+                    q.order, q.bounds, q.content_mask.bounds, q.background, q.border_color, q.border_widths, q.corner_radii
+                ));
+            }
+            if let Some(d) = dir() {
+                let _ = std::fs::write(d.join(format!("{FILE}-dump.log")), out);
+            }
+        }
         let elapsed = now.duration_since(st.window_start);
         if elapsed >= Duration::from_secs(1) {
             let n = acc.frames.max(1) as f64;
