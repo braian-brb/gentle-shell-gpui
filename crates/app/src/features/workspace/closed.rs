@@ -276,11 +276,7 @@ impl Workspace {
                 };
                 let mut own_tabs = false;
                 let tab = &mut self.spaces[space].tabs[index];
-                if let TabState::Built {
-                    tree: live,
-                    focused: _,
-                } = &mut tab.state
-                {
+                if let TabState::Built { tree: live, .. } = &mut tab.state {
                     if layout_fits && still_open.as_ref() == Some(live) {
                         // The tab is as the close left it: rebuild its layout exactly.
                         *live = tree;
@@ -325,6 +321,7 @@ impl Workspace {
                             id: tab_id,
                             pinned: false,
                             state: TabState::Built {
+                                zoomed: false,
                                 tree: PaneTree::Leaf(id),
                                 focused: id,
                             },
@@ -350,7 +347,11 @@ impl Workspace {
                     Tab {
                         id,
                         pinned: closed.pinned,
-                        state: TabState::Built { tree, focused },
+                        state: TabState::Built {
+                            tree,
+                            focused,
+                            zoomed: false,
+                        },
                     },
                 );
                 index
@@ -430,6 +431,7 @@ mod tests {
             }
         };
         let saved = |kind, cwd, path| SavedTab {
+            stamps: Default::default(),
             layout: PaneTree::Leaf(SavedPane {
                 keep: None,
                 zterm: None,
@@ -463,6 +465,7 @@ mod tests {
                     id: 1,
                     pinned: false,
                     state: TabState::Built {
+                        zoomed: false,
                         tree: PaneTree::Leaf(1),
                         focused: 1,
                     },
@@ -498,7 +501,10 @@ mod tests {
                     panes: HashMap::new(),
                     zterm_link: Default::default(), // zanagsu: no zterm session here
                     next_id: 3,
+                    tab_stamps: HashMap::new(),
+                    last_stamp: 0,
                     overlay: None,
+                    floating_terminal: None,
                     web_shown: Default::default(),
                     sidebar: None,
                     sidebar_cwd: None,
@@ -648,6 +654,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,
@@ -756,6 +763,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Leaf(1),
                 focused: 1,
             },
@@ -898,6 +906,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,
@@ -911,6 +920,7 @@ mod tests {
             id: 2,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Leaf(4),
                 focused: 4,
             },
@@ -1004,6 +1014,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Vertical,
                     ratio: 0.5,
@@ -1096,6 +1107,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,
@@ -1206,6 +1218,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,

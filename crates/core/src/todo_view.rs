@@ -8,6 +8,7 @@
 use serde_json::Value;
 
 use crate::tools::TodoTask;
+use crate::transcript::{Item, ToolStatus};
 
 pub const STYLE_KEY: &str = "todoStyle";
 pub const CORNER_KEY: &str = "todoCorner";
@@ -33,10 +34,13 @@ pub enum TodoStyle {
     Corner,
     /// A ring over the composer; the list rises from behind it.
     Drawer,
+    /// A board above the composer with the run's tasks, steps, helpers,
+    /// background jobs and changed files, each in its own section.
+    Board,
 }
 
 impl TodoStyle {
-    pub const ALL: [TodoStyle; 7] = [
+    pub const ALL: [TodoStyle; 8] = [
         TodoStyle::Island,
         TodoStyle::Chip,
         TodoStyle::Line,
@@ -44,6 +48,7 @@ impl TodoStyle {
         TodoStyle::Card,
         TodoStyle::Corner,
         TodoStyle::Drawer,
+        TodoStyle::Board,
     ];
 
     /// What the settings file calls it.
@@ -56,6 +61,7 @@ impl TodoStyle {
             TodoStyle::Card => "card",
             TodoStyle::Corner => "corner",
             TodoStyle::Drawer => "drawer",
+            TodoStyle::Board => "board",
         }
     }
 
@@ -68,6 +74,7 @@ impl TodoStyle {
             TodoStyle::Card => "Card",
             TodoStyle::Corner => "Corner",
             TodoStyle::Drawer => "Drawer",
+            TodoStyle::Board => "Board",
         }
     }
 
@@ -87,6 +94,9 @@ impl TodoStyle {
             TodoStyle::Card => "A card at the end of the conversation, above the composer.",
             TodoStyle::Corner => "A small widget in a corner; drag it to another one.",
             TodoStyle::Drawer => "A ring over the composer; the list rises from behind it.",
+            TodoStyle::Board => {
+                "A board above the composer with the tasks, steps, agents, jobs and changed files."
+            }
         }
     }
 
@@ -286,6 +296,55 @@ pub fn changes(before: &[TodoTask], after: &[TodoTask]) -> Vec<Change> {
         .collect()
 }
 
+/// One tool step of the running turn, as the board's Activity lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub title: String,
+    pub subject: String,
+    pub added: Option<usize>,
+    pub removed: Option<usize>,
+    pub status: ToolStatus,
+}
+
+/// The tool steps since the person's last message: how many there are and
+/// the last `limit`, oldest first. The `todo` tool and generative UI are
+/// left out: the board shows the list itself, and a surface is content.
+pub fn turn_steps(items: &[Item], limit: usize) -> (usize, Vec<Step>) {
+    let start = items
+        .iter()
+        .rposition(|item| matches!(item, Item::User { .. }))
+        .map_or(0, |at| at + 1);
+    let tools = || {
+        items[start..].iter().filter_map(|item| match item {
+            Item::Tool {
+                name,
+                args,
+                details,
+                status,
+                ..
+            } if name != "todo" && name != crate::genui::TOOL => {
+                Some((name, args, details, *status))
+            }
+            _ => None,
+        })
+    };
+    let total = tools().count();
+    let steps = tools()
+        .skip(total.saturating_sub(limit))
+        .map(|(name, args, details, status)| {
+            let summary = crate::tools::summarize(name, args, details);
+            Step {
+                title: summary.title,
+                subject: summary.subject,
+                added: summary.added,
+                removed: summary.removed,
+                status,
+            }
+        })
+        .collect();
+    (total, steps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +356,45 @@ mod tests {
             status: status.into(),
             note: None,
         }
+    }
+
+    fn tool(name: &str, path: &str, status: ToolStatus) -> Item {
+        Item::Tool {
+            call_id: String::new(),
+            name: name.into(),
+            args: json!({ "path": path }),
+            status,
+            output: String::new(),
+            images: Vec::new(),
+            details: json!({}),
+            duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn the_board_lists_the_last_steps_of_the_running_turn() {
+        let items = vec![
+            tool("read", "old.rs", ToolStatus::Done),
+            Item::User {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+            tool("read", "a.rs", ToolStatus::Done),
+            tool("todo", "", ToolStatus::Done),
+            tool("edit", "b.rs", ToolStatus::Failed),
+            tool("write", "c.rs", ToolStatus::Running),
+        ];
+        let (total, steps) = turn_steps(&items, 2);
+        assert_eq!(total, 3);
+        let shown: Vec<_> = steps
+            .iter()
+            .map(|s| (s.subject.as_str(), s.status))
+            .collect();
+        assert_eq!(
+            shown,
+            [("b.rs", ToolStatus::Failed), ("c.rs", ToolStatus::Running)]
+        );
+        assert_eq!(turn_steps(&items[..2], 5), (0, Vec::new()));
     }
 
     #[test]

@@ -1428,6 +1428,13 @@ impl SessionView {
                 this.live
                     .expect_reply(&text, shown, this.transcript.items.len(), idle);
             }
+            // A command that answered on its own started no conversation.
+            if reply
+                .as_ref()
+                .is_some_and(|data| data["disposition"] != "handled")
+            {
+                cx.emit(SessionEvent::Activity);
+            }
             if reply.is_some() {
                 this.live.reply_acknowledged();
             } else {

@@ -22,7 +22,7 @@ use gpui_kit::*;
 use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
 use super::session_details::{DetailsText, context_metrics, render_session_details};
-use super::{FileStrip, NARROW, TINY, file_thumbs, file_tile, image_tile, number_badge};
+use super::{COMPOSER_MAX, FileStrip, NARROW, TINY, file_thumbs, file_tile, image_tile, number_badge};
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
 use crate::features::session::{CONTEXT, SessionView, Stop};
@@ -1024,7 +1024,9 @@ impl SessionView {
         let main = v_flex()
             .w_full()
             .min_w_0()
-            .max_w(crate::features::session::chat_width::composer_max())
+            .when_some(super::super::chat_width::cap(COMPOSER_MAX, cx), |d, max| {
+                d.max_w(max)
+            })
             .when(crate::features::app_profile::flat(), |d| d.max_w_full()) // zanagsu: flat frame
             .gap_1p5()
             .children(self.render_history_picker(cx))

@@ -21,7 +21,7 @@ mod agents_dock;
 mod app_profile; // zanagsu: Ctrl+C to a terminal
 mod attachments;
 pub(crate) mod builtins;
-pub mod chat_width; // zanagsu: configurable conversation width
+pub mod chat_width;
 mod events;
 mod fork;
 pub mod helper_open; // zanagsu: a helper click opens a tab or the Agents window
@@ -40,6 +40,7 @@ mod rpc;
 mod state;
 mod subagent_chat; // zanagsu: a helper's thread as its own tab
 mod submit;
+pub mod thinking_view;
 pub mod todo_style;
 mod view;
 pub use view::todo_styles::{TodoBrief, tab_ring};
@@ -103,6 +104,10 @@ pub enum SessionEvent {
     /// [`SessionView::model_choices`]. Streaming
     /// output does not emit it, so the window need not redraw per token.
     ChromeChanged,
+    /// A message was sent to the agent (and taken), or its reply finished:
+    /// the tab moves to the front when tabs are ordered by activity.
+    /// Streaming output, failed sends and stopped turns don't emit it.
+    Activity,
     /// The session's Agents window was opened or closed.
     AgentsPanelChanged,
     /// A helper was picked in the composer's Helpers card: show its
@@ -145,7 +150,8 @@ pub enum SessionEvent {
     /// A shell tool drove a device (adb, simctl, Maestro…): the tray shows it
     /// as what the agent is doing with that device.
     DeviceCommand(gentle_core::devices::DeviceCommand),
-    /// The user asked for a page (`/web`): the window shows it in a card.
+    /// The user asked for a page (`/web`, a web link clicked in an answer):
+    /// the window shows it in a card.
     OpenWeb(String),
     /// A tool printed a local web app's URL: the window keeps it in its
     /// instance tray until the user looks.
@@ -159,12 +165,13 @@ pub enum SessionEvent {
     /// A second Ctrl+C on the idle agent: close its pane, as ⌘W does (its
     /// confirmations included).
     CloseRequested,
-    /// zanagsu: show this tab (a helper tab's strip picked `main`).
-    Reveal,
     /// The tab's folder is gone and the person chose a new conversation in
     /// the workspace's folder: the window moves the tab there
     /// ([`SessionView::change_cwd`]), leaving its saved one behind.
     NewInWorkspace,
+    /// A toast this tab raised was clicked: the window shows the tab (its
+    /// workspace, its tab, its pane).
+    Reveal,
 }
 
 /// What the window reads from a tab, to emit [`SessionEvent::ChromeChanged`]
@@ -567,10 +574,12 @@ impl SessionView {
             cx.observe_global::<crate::shared::themes::Themes>(|this, cx| this.redraw_diagrams(cx)),
             // Configuration › Appearance › Input style changed: draw in it.
             input_style::follow(cx),
+            // Configuration › Appearance › Conversation width changed.
+            chat_width::follow(cx),
             // Configuration › Appearance › Task list changed: show it so.
             todo_style::follow(cx),
-            // zanagsu: Configuration › Appearance › Chat width changed.
-            chat_width::follow(cx),
+            // Thinking shown or hidden (the effort card): every tab follows.
+            thinking_view::follow(cx),
             // A language chosen later: the composer and the two pickers keep
             // the prompt they were made with until they are given the new one.
             cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
@@ -1066,9 +1075,38 @@ impl SessionView {
         .detach();
     }
 
-    /// A toast in this tab's window, from code without one at hand.
+    /// A toast in this tab's window, from code without one at hand; a click
+    /// on it brings the person to this agent. A toast with its own click
+    /// (undo, retry) is pushed to the window directly instead.
     fn toast(&self, note: Notification, cx: &mut Context<Self>) {
+        self.toast_then(note, |_, _| {}, cx);
+    }
+
+    /// [`Self::toast`], and `then` runs on this tab after the click.
+    fn toast_then(
+        &self,
+        note: Notification,
+        then: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let note = Self::revealing(note, then, cx);
         self.in_window(cx, move |_, window, cx| window.push_notification(note, cx));
+    }
+
+    /// `note` with a click that shows this tab ([`SessionEvent::Reveal`]) and
+    /// runs `then` on it; once the tab is closed the click does nothing.
+    fn revealing(
+        note: Notification,
+        then: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Notification {
+        let tab = cx.entity().downgrade();
+        note.on_click(move |_, _, cx| {
+            let _ = tab.update(cx, |this, cx| {
+                cx.emit(SessionEvent::Reveal);
+                then(this, cx);
+            });
+        })
     }
 
     /// Whether this tab's window is frontmost and focused (false inside an

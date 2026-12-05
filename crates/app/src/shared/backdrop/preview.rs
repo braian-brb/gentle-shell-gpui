@@ -137,14 +137,14 @@ pub fn render(theme: &Theme) -> Option<Look> {
     let costs = timed(&engine, effects.as_mut(), shown);
     let average = costs.iter().sum::<Duration>() / costs.len().max(1) as u32;
     let worst = costs.iter().max().copied().unwrap_or_default();
-    let interval = pace(average, Duration::ZERO);
-    let fps = 1000. / interval.as_millis().max(1) as f64;
+    let rate = |motion: super::Motion| 1. / pace(average, motion.pace()).as_secs_f64();
+    let (fps, fluid) = (rate(super::Motion::Smooth), rate(super::Motion::Fluid));
     let _ = writeln!(
         report,
         "Moments: t = 2, 8, 20 and 45 s, left to right and top to bottom, each a 1280 x 800 window shown at half size.\n\
          Busiest frame: {} shapes, {} path points.\n\
          Frame cost: {:.1} ms on average, {:.1} ms at worst ({TIMED} frames).\n\
-         Runs at: {fps:.0} fps (77 is the most, one per refresh at 75 Hz; frames of 6 ms or less keep it).",
+         Runs at: {fps:.0} fps at Smooth (24 is the most; frames of 3 ms or less keep it) and {fluid:.0} fps at Fluid (60 is the most; 8 ms or less).",
         busiest.0,
         busiest.1,
         average.as_secs_f64() * 1000.,
@@ -864,7 +864,7 @@ mod tests {
         // The path's rectangle shows too.
         let [r, g, _, _] = pixel(&png, 550, 335);
         assert!(g > 200 && r < 60, "{r},{g}");
-        assert!(look.report.contains("Runs at: 77 fps"), "{}", look.report);
+        assert!(look.report.contains("Runs at: 24 fps"), "{}", look.report);
     }
 
     #[test]

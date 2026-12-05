@@ -64,6 +64,10 @@ pub struct WebSurface {
     hidden: bool,
     /// The native web view, created after the surface is first laid out.
     view: Option<native::NativeView>,
+    /// A headless window cannot host a system web view. Record the placement
+    /// calls at that boundary instead, including their visibility argument.
+    #[cfg(test)]
+    pub(crate) placements: Option<Rc<std::cell::Cell<(usize, bool)>>>,
     /// The view is being built (see `place`).
     creating: bool,
     failed: Option<String>,
@@ -82,6 +86,8 @@ pub struct WebSurface {
     keys: bool,
     /// Types them into the window while the native view lives.
     _keys: Option<Task<()>>,
+    #[cfg(target_os = "macos")]
+    pub(super) pane_leader: super::PaneLeaderSlot,
 }
 
 /// The size a page out of sight is laid out at (an agent's parked page).
@@ -98,6 +104,8 @@ impl WebSurface {
             covered: false,
             hidden: false,
             view: None,
+            #[cfg(test)]
+            placements: None,
             creating: false,
             failed: None,
             _pump: None,
@@ -106,6 +114,8 @@ impl WebSurface {
             escapes: None,
             keys: false,
             _keys: None,
+            #[cfg(target_os = "macos")]
+            pane_leader: Default::default(),
         }
     }
 
@@ -139,6 +149,16 @@ impl WebSurface {
     /// app otherwise. Takes effect on the next native view.
     pub fn relay_escape(&mut self, escapes: super::Escapes) {
         self.escapes = Some(escapes);
+    }
+
+    /// Bind (or rebind) the page's pane leader: the live native view, if
+    /// any, watches the page now; later views do when they are built.
+    #[cfg(target_os = "macos")]
+    pub(super) fn set_pane_leader(&mut self, leader: super::PaneLeader) {
+        *self.pane_leader.borrow_mut() = Some(leader);
+        if let Some(view) = self.view.as_mut() {
+            view.watch_pane_leader(self.pane_leader.clone());
+        }
     }
 
     /// The page has the keyboard (it was clicked).
@@ -288,6 +308,11 @@ impl WebSurface {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_covered(&self) -> bool {
+        self.covered
+    }
+
     /// Off screen: drop the native view, and the web process behind it,
     /// unless an agent drives the page (then it only hides). Showing it again
     /// builds a fresh view on the current URL.
@@ -317,8 +342,14 @@ impl WebSurface {
         if self.failed.is_some() || self.creating || self.hidden {
             return;
         }
+        let visible = !self.covered;
+        #[cfg(test)]
+        if let Some(placements) = &self.placements {
+            placements.set((placements.get().0 + 1, visible));
+            return;
+        }
         if let Some(view) = &mut self.view {
-            view.place(window, bounds, !self.covered);
+            view.place(window, bounds, visible);
             return;
         }
         self.build(bounds, true, window, cx);
@@ -386,6 +417,10 @@ impl WebSurface {
                     }
                     match view {
                         Ok(mut view) => {
+                            #[cfg(target_os = "macos")]
+                            if surface.pane_leader.borrow().is_some() {
+                                view.watch_pane_leader(surface.pane_leader.clone());
+                            }
                             // The page moved on while the view was starting.
                             if surface.url != url {
                                 view.load_url(&surface.url);
@@ -419,19 +454,28 @@ impl Render for WebSurface {
         }
         let this = cx.entity();
         let note = self.failed.clone();
+        let built = self.view.is_some();
+        #[cfg(test)]
+        let built = built || self.placements.is_some();
+        let place = move |bounds, window: &mut Window, cx: &mut App| {
+            this.update(cx, |surface, cx| surface.place(bounds, window, cx));
+        };
+        let placement = if built {
+            // Paint after the workspace's coverage pass: the last frame of a
+            // dismissed tooltip or dialog must itself reveal this live view.
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| place(bounds, window, cx),
+            )
+        } else {
+            // Start the initial build during layout as before. Its completion
+            // (or a host error) notifies the element to render the result.
+            canvas(place, |_, _, _, _| {})
+        };
         div()
             .size_full()
             .relative()
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        this.update(cx, |surface, cx| surface.place(bounds, window, cx));
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(placement.absolute().inset_0())
             .when_some(note, |d, note| {
                 d.child(
                     div()
