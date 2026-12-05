@@ -1000,6 +1000,7 @@
   "session.events.no_template": "No hay ninguna plantilla de UI llamada",
   "session.events.no_templates": "no hay ninguna guardada",
   "session.lifecycle.reload_models": "Se guardó un inicio de sesión nuevo; esta pestaña recarga sus modelos cuando termina el turno actual.",
+  "session.lifecycle.bridge_updated": "Puente actualizado: se reconecta al terminar el turno.",
   "session.lifecycle.updated": "Gentle Shell se actualizó; esta pestaña pasa a esa versión cuando termina el turno actual.",
   "session.lifecycle.reload": "Gentle Shell se recarga en esta pestaña cuando termina el turno actual.",
   "session.lifecycle.mode_not_saved": "No se pudo guardar el modo de permisos:",

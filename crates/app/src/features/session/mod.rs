@@ -371,6 +371,9 @@ pub struct SessionView {
     drop_over: bool,
     focus_handle: FocusHandle,
     _io: Task<()>,
+    /// zanagsu: a follow tab's watch on its bridge binary (a rebuild
+    /// reconnects it to the same pane on the new one); `None` until started.
+    bridge_watch: Option<Task<()>>,
     /// Reads the resumed session file while the backend starts; a restart
     /// drops it with the read.
     _preload: Task<()>,
@@ -653,6 +656,7 @@ impl SessionView {
             kept_rx: None,
             parked_draft: String::new(),
             _io: Task::ready(()),
+            bridge_watch: None,
             _preload: Task::ready(()),
             _provisional: Task::ready(()),
             _after_setup: Task::ready(()),
