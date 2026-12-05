@@ -20,6 +20,27 @@ fn main() {
         println!("cargo:rerun-if-changed={f}");
         std::fs::read(f).unwrap_or_default().hash(&mut h);
     }
+    // The vendored crates (gpui-pre-wgpu: the renderer) are built into this
+    // dylib but change neither Cargo.lock nor the files above: without them a
+    // renderer change mounted the new app over the old libhot_deps.so.
+    println!("cargo:rerun-if-changed=../../vendor");
+    let mut vendored = Vec::new();
+    let mut dirs = vec![std::path::PathBuf::from("../../vendor")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                vendored.push(path);
+            }
+        }
+    }
+    vendored.sort();
+    for path in vendored {
+        path.hash(&mut h);
+        std::fs::read(&path).unwrap_or_default().hash(&mut h);
+    }
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let version = std::process::Command::new(rustc)
         .arg("-vV")
