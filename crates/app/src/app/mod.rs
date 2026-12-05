@@ -124,6 +124,7 @@ fn init_ui(cx: &mut App) -> Vec<String> {
     crate::platform::icons::set_dock_icon();
     app_update::init(cx);
     crate::features::hydration::init(cx);
+    crate::features::cola::init(cx);
     crate::shared::kisses::init(cx);
     crate::shared::panel_borders::init(cx);
     crate::features::genui::mode::init(cx);

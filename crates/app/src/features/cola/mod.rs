@@ -2,6 +2,10 @@
 //! `~/Dev/zanagsu.dots/claude/integra/cola.sh json` on the background
 //! executor every 2 s and shows the batches in flight, what waits, the last
 //! results and each repo's live build. A failed read shows "unavailable".
+//!
+//! The read lives in the app-wide [`ColaEstado`] global (one poll per
+//! process, from startup), so the rail dot shows before the panel is ever
+//! opened; every window and panel observes that same global.
 
 use std::time::Duration;
 
@@ -17,7 +21,7 @@ use crate::shared::{language, ui};
 const POLL: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Vivo {
     pub estado: Option<String>,
     pub sha: Option<String>,
@@ -25,7 +29,7 @@ pub struct Vivo {
     pub pronto: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Repo {
     pub repo: String,
     pub paso: Option<String>,
@@ -34,7 +38,7 @@ pub struct Repo {
     pub vivo: Vivo,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Pedido {
     #[serde(default)]
     pub repo: String,
@@ -48,7 +52,7 @@ pub struct Pedido {
     pub t: i64,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Estado {
     #[serde(default)]
     pub repos: Vec<Repo>,
@@ -58,6 +62,56 @@ pub struct Estado {
     pub en_curso: Vec<Pedido>,
     #[serde(default)]
     pub hecho: Vec<Pedido>,
+}
+
+/// The queue as last read, shared by every window: the rail dot and the panel.
+#[derive(Default)]
+pub struct ColaEstado {
+    estado: Option<Estado>,
+    /// Whether at least one read finished (before that: "loading").
+    leido: bool,
+    _poll: Option<Task<()>>,
+}
+
+impl Global for ColaEstado {}
+
+impl ColaEstado {
+    /// Something is in flight: the rail icon shows a dot.
+    pub fn en_curso(&self) -> bool {
+        self.estado
+            .as_ref()
+            .is_some_and(|e| !e.en_curso.is_empty() || e.repos.iter().any(|r| r.paso.is_some()))
+    }
+
+    /// Whether the queue has something in flight (false before [`init`]).
+    pub fn busy(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(Self::en_curso)
+    }
+}
+
+/// Starts the one poll of the process. Observers are told only when the
+/// read changes, so an idle queue redraws nothing.
+pub fn init(cx: &mut App) {
+    if cx.has_global::<ColaEstado>() {
+        return;
+    }
+    cx.set_global(ColaEstado::default());
+    let poll = cx.spawn(async move |cx| {
+        loop {
+            let estado = cx.background_executor().spawn(async { leer() }).await;
+            cx.update(|cx| {
+                let actual = cx.global::<ColaEstado>();
+                if !actual.leido || actual.estado != estado {
+                    cx.update_global::<ColaEstado, _>(|g, _| {
+                        g.estado = estado;
+                        g.leido = true;
+                    });
+                }
+            });
+            cx.background_executor().timer(POLL).await;
+        }
+    });
+    cx.global_mut::<ColaEstado>()._poll = Some(poll);
 }
 
 fn leer() -> Option<Estado> {
@@ -106,10 +160,7 @@ fn recortar(s: &str, n: usize) -> String {
 pub struct Close;
 
 pub struct ColaPanel {
-    estado: Option<Estado>,
-    /// Whether at least one read finished (before that: "loading").
-    leido: bool,
-    _poll: Task<()>,
+    _cola: Subscription,
     _tick: Task<()>,
 }
 
@@ -117,29 +168,15 @@ impl EventEmitter<Close> for ColaPanel {}
 
 impl ColaPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                let estado = cx.background_executor().spawn(async { leer() }).await;
-                if this
-                    .update(cx, |this, cx| {
-                        this.estado = estado;
-                        this.leido = true;
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-                cx.background_executor().timer(POLL).await;
-            }
-        });
+        init(cx);
+        let cola = cx.observe_global::<ColaEstado>(|_, cx| cx.notify());
         // Elapsed times move every second between reads.
         let tick = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
                 if this
-                    .update(cx, |this, cx| {
-                        if this.en_curso() {
+                    .update(cx, |_, cx| {
+                        if ColaEstado::busy(cx) {
                             cx.notify();
                         }
                     })
@@ -150,18 +187,9 @@ impl ColaPanel {
             }
         });
         Self {
-            estado: None,
-            leido: false,
-            _poll: poll,
+            _cola: cola,
             _tick: tick,
         }
-    }
-
-    /// Something is in flight: the rail icon shows a dot.
-    pub fn en_curso(&self) -> bool {
-        self.estado
-            .as_ref()
-            .is_some_and(|e| !e.en_curso.is_empty() || e.repos.iter().any(|r| r.paso.is_some()))
     }
 
     fn seccion(titulo: impl Into<SharedString>) -> Div {
@@ -202,9 +230,10 @@ impl ColaPanel {
             )
     }
 
-    fn cuerpo(&self, cx: &App) -> AnyElement {
-        let Some(e) = &self.estado else {
-            let key = if self.leido {
+    fn cuerpo(cx: &App) -> AnyElement {
+        let cola = cx.try_global::<ColaEstado>();
+        let Some(e) = cola.and_then(|c| c.estado.as_ref()) else {
+            let key = if cola.is_some_and(|c| c.leido) {
                 "cola.unavailable"
             } else {
                 "cola.loading"
@@ -415,7 +444,7 @@ impl Render for ColaPanel {
                             .text_color(ui::fg())
                             .child(title),
                     )
-                    .when(self.en_curso(), |d| {
+                    .when(ColaEstado::busy(cx), |d| {
                         d.child(ui::pulse(
                             div()
                                 .flex_shrink_0()
@@ -439,7 +468,7 @@ impl Render for ColaPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(self.cuerpo(cx)),
+                    .child(Self::cuerpo(cx)),
             )
     }
 }
