@@ -166,6 +166,8 @@ pub struct Follow {
     /// (`"effort": "high"`), and the level last told to the app.
     effort: Option<String>,
     reported_effort: Option<String>,
+    /// zanagsu: when `tick` last read the effort off the pane's footer.
+    effort_read: Option<Instant>,
     /// zanagsu: an abort in course: when the last Esc went and how many went.
     /// The turn ends on the transcript's `[Request interrupted` record, not
     /// on the Esc itself (the pane's state stays `working` a while).
@@ -277,6 +279,7 @@ impl Follow {
             deferred_model: None,
             effort: None,
             reported_effort: None,
+            effort_read: None,
             stopping: None,
             turn_took: None,
             turn_seen: false,
@@ -760,22 +763,69 @@ impl Follow {
         Ok(())
     }
 
-    /// zanagsu: `/effort <level>` typed in the pane.
+    /// zanagsu: the effort set with keys in the pane: alt+n / alt+shift+n
+    /// (the user's binpatch `effort-keys`: low→…→max→low, at once, no record
+    /// and the draft untouched), the shortest way round, one press at a time
+    /// and each waited on until the footer moves. Nothing is typed.
     fn set_effort(&mut self, command: &Value, id: Value, out: &mut impl Write) -> Result<()> {
         let level = command["level"].as_str().unwrap_or_default();
-        if !EFFORT_LEVELS.contains(&level) {
-            return self.fail_error(
-                out,
-                id,
-                "set_thinking_level",
-                &format!("Claude Code has no effort level {level:?}"),
-            );
+        match self.press_effort(level) {
+            Ok(()) => {
+                self.effort = Some(level.to_string());
+                self.respond(out, id, "set_thinking_level", Value::Null, true)
+            }
+            Err(message) => self.fail_error(out, id, "set_thinking_level", &message),
         }
-        if let Err(error) = self.host.send(self.pane, &format!("/effort {level}"), true) {
-            return self.fail_error(out, id, "set_thinking_level", &format!("{error:#}"));
+    }
+
+    fn press_effort(&mut self, level: &str) -> std::result::Result<(), String> {
+        let Some(target) = EFFORT_LEVELS.iter().position(|known| *known == level) else {
+            return Err(format!("Claude Code has no effort level {level:?}"));
+        };
+        if self.pane_waits() {
+            return Err("the pane waits on an answer; answer it first".to_string());
         }
-        self.effort = Some(level.to_string());
-        self.respond(out, id, "set_thinking_level", Value::Null, true)
+        let Some(screen) = self.host.screen(self.pane) else {
+            return Err("the pane's screen could not be read".to_string());
+        };
+        let Some(start) = footer_effort(&screen) else {
+            return Err("Claude Code's footer shows no effort; nothing was pressed".to_string());
+        };
+        let n = EFFORT_LEVELS.len();
+        let from = EFFORT_LEVELS.iter().position(|known| *known == start).unwrap_or(0);
+        let up = (target + n - from) % n;
+        let key = if up <= n - up { "alt+n" } else { "alt+shift+n" };
+        let mut current = start;
+        for _ in 0..up.min(n - up) {
+            self.host
+                .keys(self.pane, &[key])
+                .map_err(|error| format!("{error:#}"))?;
+            let moved = (0..PERMISSION_POLLS).find_map(|_| {
+                std::thread::sleep(PERMISSION_GAP);
+                self.host
+                    .screen(self.pane)
+                    .and_then(|s| footer_effort(&s))
+                    .filter(|effort| *effort != current)
+            });
+            current =
+                moved.ok_or_else(|| format!("Claude Code's footer stayed on `{current}` after {key}"))?;
+        }
+        if current != level {
+            return Err(format!("Claude Code's footer shows `{current}`, not `{level}`"));
+        }
+        Ok(())
+    }
+
+    /// zanagsu: the pane waits on an answer (an ask, a question, or the
+    /// host's `ask` state): keys pressed there would answer it.
+    fn pane_waits(&self) -> bool {
+        let pane_asks = self
+            .host
+            .list()
+            .ok()
+            .and_then(|panes| panes.into_iter().find(|info| info.id == self.pane))
+            .is_some_and(|info| info.state.as_deref() == Some("ask"));
+        self.ask.is_some() || self.question.is_some() || self.question_wait.is_some() || pane_asks
     }
 
     /// zanagsu: the pane's effort: its last assistant record's, else the one
@@ -908,13 +958,14 @@ impl Follow {
         self.write_widget(out, &event)
     }
 
-    /// zanagsu: `set_permission_mode` for a followed pane: shift+tab, one at a
+    /// zanagsu: `set_permission_mode` for a followed pane: alt+m (the user's
+    /// `chat:cycleMode`; shift+tab raises the effort in this setup), one at a
     /// time and each waited on until the footer moves, until Claude Code's
     /// footer shows the asked mode (`PERMISSION_TRIES` presses at most). The
     /// answer, plus the `permission_mode_changed` data to send after it when
     /// the mode moved. An error, with no key pressed, for a mode the pane does
-    /// not take, a pane that waits on an answer (shift+tab in a permission
-    /// dialog approves it) or a screen that cannot be read; `not_reached` for a
+    /// not take, a pane that waits on an answer (a key in a permission
+    /// dialog may answer it) or a screen that cannot be read; `not_reached` for a
     /// footer that did not move or went all the way round back to the start.
     fn set_permission_mode(
         &mut self,
@@ -928,17 +979,7 @@ impl Follow {
                 format!("this tab does not take permission mode `{wire}`"),
             ));
         };
-        let pane_asks = self
-            .host
-            .list()
-            .ok()
-            .and_then(|panes| panes.into_iter().find(|info| info.id == self.pane))
-            .is_some_and(|info| info.state.as_deref() == Some("ask"));
-        if self.ask.is_some()
-            || self.question.is_some()
-            || self.question_wait.is_some()
-            || pane_asks
-        {
+        if self.pane_waits() {
             return Err(fail(
                 "busy",
                 "the pane waits on an answer; answer it first".to_string(),
@@ -958,11 +999,11 @@ impl Follow {
                 return Err(fail(
                     "not_reached",
                     format!(
-                        "Claude Code's footer did not show `{target}` after {PERMISSION_TRIES} shift+tab"
+                        "Claude Code's footer did not show `{target}` after {PERMISSION_TRIES} alt+m"
                     ),
                 ));
             }
-            if let Err(error) = self.host.keys(self.pane, &["shift+tab"]) {
+            if let Err(error) = self.host.keys(self.pane, &["alt+m"]) {
                 return Err(fail("host_error", format!("{error:#}")));
             }
             presses += 1;
@@ -976,7 +1017,7 @@ impl Follow {
             let Some(next) = moved else {
                 return Err(fail(
                     "not_reached",
-                    format!("Claude Code's footer stayed on `{current}` after shift+tab"),
+                    format!("Claude Code's footer stayed on `{current}` after alt+m"),
                 ));
             };
             current = next;
@@ -984,7 +1025,7 @@ impl Follow {
                 return Err(fail(
                     "not_reached",
                     format!(
-                        "Claude Code's shift+tab went round back to `{start}` without `{target}`"
+                        "Claude Code's alt+m went round back to `{start}` without `{target}`"
                     ),
                 ));
             }
@@ -1217,6 +1258,19 @@ impl Follow {
     /// switch dialog to confirm, and an abort whose interrupt record has not
     /// come.
     fn tick(&mut self, out: &mut impl Write) -> Result<()> {
+        // zanagsu: an effort changed with keys in the pane writes no record:
+        // its footer, read once a second, says so and wins over the last one.
+        if self
+            .effort_read
+            .is_none_or(|read| read.elapsed() >= EFFORT_READ_EVERY)
+        {
+            self.effort_read = Some(Instant::now());
+            if let Some(effort) = self.host.screen(self.pane).as_deref().and_then(footer_effort)
+                && self.effort.as_deref() != Some(effort)
+            {
+                self.effort = Some(effort.to_string());
+            }
+        }
         // zanagsu: an `effortLevel` changed in the settings moves the chip.
         self.report_effort(out)?;
         // zanagsu: the record replaced the live block, or it is late: the
@@ -2605,6 +2659,35 @@ pub(crate) fn withdraw_ask(ask: &mut Option<(String, Ask)>, out: &mut impl Write
     Ok(())
 }
 
+/// zanagsu: the footer's last lines with text, past the input line and the
+/// rules around it (bottom first).
+fn footer_lines(screen: &str) -> Vec<&str> {
+    let is_rule = |line: &str| line.chars().all(|c| matches!(c, '─' | '━' | '═' | '-'));
+    screen
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with(['›', '>']) && !is_rule(line))
+        .take(3)
+        .collect()
+}
+
+/// zanagsu: the effort the `gsr-bar` footer shows at the end of the model's
+/// line (`claude-opus-5-5 · low`), `None` when it shows none. Only the
+/// footer, as `footer_mode`: the chat or the draft may quote a level.
+fn footer_effort(screen: &str) -> Option<&'static str> {
+    footer_lines(screen).into_iter().find_map(|line| {
+        EFFORT_LEVELS.iter().copied().find(|level| {
+            line.match_indices(&format!("· {level}")).any(|(at, found)| {
+                line[at + found.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_alphanumeric())
+            })
+        })
+    })
+}
+
 /// zanagsu: the permission mode Claude Code's footer shows, as its own name
 /// (`default` when it names none).
 fn footer_mode(screen: &str) -> &'static str {
@@ -2614,15 +2697,8 @@ fn footer_mode(screen: &str) -> &'static str {
     // `│ PLAN` / `│ ACCEPT EDITS` / `│ BYPASS` / `│ DON'T ASK` (nothing in
     // default); plain Claude Code, its `⏵⏵ … on` pill at the line's start
     // (`⏸ plan mode on` for plan).
-    let is_rule = |line: &str| line.chars().all(|c| matches!(c, '─' | '━' | '═' | '-'));
-    let footer: Vec<&str> = screen
-        .lines()
-        .rev()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with(['›', '>']) && !is_rule(line))
-        .take(3)
-        .collect();
-    let has = |bar: &str, pill: &str| {
+    let footer = footer_lines(screen);
+    let has =|bar: &str, pill: &str| {
         footer.iter().any(|line| {
             line.contains(&format!("│ {bar}"))
                 || (line.starts_with(['⏵', '⏸']) && line.to_lowercase().contains(pill))
@@ -2643,9 +2719,11 @@ fn footer_mode(screen: &str) -> &'static str {
     }
 }
 
-/// zanagsu: at most how many shift+tab `set_permission_mode` presses, and how
+/// zanagsu: at most how many alt+m `set_permission_mode` presses, and how
 /// it waits on the footer after each: read every `PERMISSION_GAP`,
 /// `PERMISSION_POLLS` times (~1 s).
+/// zanagsu: how often `tick` reads the effort off the pane's footer.
+const EFFORT_READ_EVERY: Duration = Duration::from_secs(1);
 const PERMISSION_TRIES: usize = 8;
 const PERMISSION_POLLS: usize = 20;
 #[cfg(not(test))]
@@ -4395,6 +4473,20 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("keys {pane} {keys:?}"));
+            // zanagsu: alt+n / alt+shift+n move the footer's effort.
+            let mut screen = self.screen.lock().unwrap();
+            for key in keys {
+                let step = match *key {
+                    "alt+n" => 1,
+                    "alt+shift+n" => EFFORT_LEVELS.len() - 1,
+                    _ => continue,
+                };
+                if let Some(now) = footer_effort(&screen) {
+                    let ix = EFFORT_LEVELS.iter().position(|l| *l == now).unwrap();
+                    let next = EFFORT_LEVELS[(ix + step) % EFFORT_LEVELS.len()];
+                    *screen = screen.replace(&format!("· {now}"), &format!("· {next}"));
+                }
+            }
             Ok(())
         }
         fn answer(&self, pane: u64, choice: Option<&str>, text: Option<&str>) -> Result<()> {
@@ -6479,7 +6571,11 @@ mod tests {
     }
     #[test]
     fn the_pane_effort_reaches_the_tab_and_its_level_is_typed_as_effort() {
-        let (mut follow, calls) = follow(FakeHost::default());
+        let host = FakeHost::default();
+        let screen = host.screen.clone();
+        *screen.lock().unwrap() =
+            "› draft\n main ±1 │ BYPASS        claude-opus-5-5 · xhigh │ $0.000".to_string();
+        let (mut follow, calls) = follow(host);
         let mut out = Vec::new();
         // Pane to tab: an assistant record carries Claude Code's effort.
         follow
@@ -6494,7 +6590,7 @@ mod tests {
         let changed = of_type(&events, "thinking_level_changed");
         assert_eq!(changed.last().unwrap()["level"], "xhigh", "{events:?}");
 
-        // Tab to pane: the level is typed as `/effort`.
+        // Tab to pane: alt+n the shortest way round, nothing typed.
         calls.lock().unwrap().clear();
         let mut out = Vec::new();
         follow
@@ -6505,9 +6601,16 @@ mod tests {
             .unwrap();
         assert_eq!(
             calls.lock().unwrap().clone(),
-            vec!["send 7 /effort low true"]
+            vec![r#"keys 7 ["alt+n"]"#, r#"keys 7 ["alt+n"]"#]
         );
         assert_eq!(follow.state_object()["thinkingLevel"], "low");
+        // Pane to tab: alt+n in the pane moves the footer, and tick reads it.
+        *screen.lock().unwrap() =
+            "› draft\n main ±1 │ BYPASS        claude-opus-5-5 · medium │ $0.000".to_string();
+        follow.effort_read = None;
+        let mut out = Vec::new();
+        follow.tick(&mut out).unwrap();
+        assert_eq!(follow.state_object()["thinkingLevel"], "medium");
         let mut out = Vec::new();
         follow
             .command(
