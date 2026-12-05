@@ -833,7 +833,7 @@ impl Follow {
     fn thinking_level(&self) -> String {
         self.effort
             .clone()
-            .or_else(settings_effort)
+            .or_else(|| settings_effort(&self.model))
             .unwrap_or_else(|| "high".to_string())
     }
 
@@ -2498,22 +2498,31 @@ fn settings_model_1m() -> bool {
     settings_facts().0
 }
 
-/// zanagsu: the `effortLevel` Claude Code's settings keep.
-fn settings_effort() -> Option<String> {
-    settings_facts().1
+/// zanagsu: the `effortLevel` Claude Code's settings keep for `model`: the
+/// one under `modelSettings.<model>` (what Claude Code opens that model on),
+/// else the top-level one.
+fn settings_effort(model: &str) -> Option<String> {
+    let (_, effort, per_model) = settings_facts();
+    let base = model.trim_end_matches("[1m]");
+    per_model
+        .into_iter()
+        .find(|(id, _)| id.trim_end_matches("[1m]") == base)
+        .map(|(_, effort)| effort)
+        .or(effort)
 }
 
 /// zanagsu: what the settings say of the `[1m]` model and the effort.
-fn settings_facts() -> (bool, Option<String>) {
+fn settings_facts() -> (bool, Option<String>, Vec<(String, String)>) {
     // zanagsu #2: asked on every tick (`sync_tower`, each 250 ms, also with
     // the tab hidden): the file is read and parsed again only when its
     // modification time or size changed. #53: and it is `stat`ed at most
     // every `SETTINGS_LOOK`.
     type Stamp = Option<(PathBuf, std::time::SystemTime, u64)>;
-    static SEEN: std::sync::Mutex<Option<(Stamp, (bool, Option<String>), Instant)>> =
+    type Facts = (bool, Option<String>, Vec<(String, String)>);
+    static SEEN: std::sync::Mutex<Option<(Stamp, Facts, Instant)>> =
         std::sync::Mutex::new(None);
     let Ok(mut seen) = SEEN.lock() else {
-        return (false, None);
+        return (false, None, Vec::new());
     };
     if let Some((_, answer, looked)) = seen.as_ref()
         && looked.elapsed() < SETTINGS_LOOK
@@ -2538,6 +2547,12 @@ fn settings_facts() -> (bool, Option<String>) {
             .as_str()
             .is_some_and(|model| model.ends_with("[1m]")),
         settings["effortLevel"].as_str().map(str::to_string),
+        settings["modelSettings"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, set)| Some((id.clone(), set["effortLevel"].as_str()?.to_string())))
+            .collect(),
     );
     *seen = Some((stamp, answer.clone(), Instant::now()));
     answer
