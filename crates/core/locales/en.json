@@ -3294,7 +3294,6 @@
   "session.view.follow_connecting": "Connecting to {agent} in zterm pane {pane}…",
   "session.view.follow_failed": "Could not follow zterm pane {}",
   "session.view.follow_stopped": "Stopped following zterm pane {}",
-  "session.view.follow_waiting": "Waiting for the first message in zterm pane {}…",
   "session.view.direct_starting": "Starting Claude Code…",
   "session.view.direct_could_not_start": "Could not start Claude Code",
   "session.view.direct_stopped": "Claude Code stopped",

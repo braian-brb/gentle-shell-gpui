@@ -1239,15 +1239,7 @@ impl SessionView {
                 };
                 return Some(self.waiting_line("starting", label.into()));
             }
-            // zanagsu: a follow tab whose pane has said nothing yet (or whose
-            // conversation is still on its way) says what it waits for,
-            // instead of the bare hero.
-            BackendStatus::Ready(_) => {
-                let follow = self.follow.as_ref().filter(|_| self.hero_shown())?;
-                let label = language::text(cx, "session.view.follow_waiting")
-                    .replace("{}", &follow.pane.to_string());
-                return Some(self.waiting_line("waiting", label.into()));
-            }
+            BackendStatus::Ready(_) => return None,
             BackendStatus::FolderMissing => return Some(self.render_folder_missing(cx)),
             BackendStatus::Failed(error) => (failed, error.clone()),
             BackendStatus::Exited(code) => {
