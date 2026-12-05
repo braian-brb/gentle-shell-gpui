@@ -79,7 +79,7 @@ pub(super) fn frame_delay(
         return None;
     }
     Some(match motion {
-        Motion::Smooth => MARCH_SMOOTH,
+        Motion::Fluid | Motion::Smooth => MARCH_SMOOTH,
         _ => MARCH_CALM,
     })
 }

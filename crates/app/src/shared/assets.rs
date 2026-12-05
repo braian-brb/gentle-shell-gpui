@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 
+use gentle_core::provider_brand::Brand;
+
 use gpui_kit::{AssetSource, Result, SharedString};
 
 gpui_kit::assets::icon_assets!(
@@ -293,6 +295,56 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
+/// The providers' and model makers' marks (`assets/providers`, from
+/// LobeHub's icons, MIT): one per [`Brand`], in color where the mark has
+/// one; a mono mark takes the text color.
+macro_rules! provider_icons {
+    ($($brand:ident => $file:literal, $color:literal;)*) => {
+        const PROVIDER_FILES: &[(&str, &[u8])] = &[$((
+            concat!("providers/", $file, ".svg"),
+            include_bytes!(concat!("../../assets/providers/", $file, ".svg")),
+        ),)*];
+
+        /// The asset path of `brand`'s mark, and whether it is in color.
+        pub fn provider_icon(brand: Brand) -> (&'static str, bool) {
+            match brand {
+                $(Brand::$brand => (concat!("providers/", $file, ".svg"), $color),)*
+            }
+        }
+    };
+}
+
+provider_icons! {
+    Anthropic => "claude-color", true;
+    OpenAi => "openai", false;
+    Gemini => "gemini-color", true;
+    Vertex => "vertexai-color", true;
+    Bedrock => "bedrock-color", true;
+    Azure => "azure-color", true;
+    Nvidia => "nvidia-color", true;
+    DeepSeek => "deepseek-color", true;
+    Copilot => "githubcopilot", false;
+    Xai => "xai", false;
+    Groq => "groq", false;
+    Cerebras => "cerebras-color", true;
+    OpenRouter => "openrouter", false;
+    Vercel => "vercel", false;
+    Zai => "zai", false;
+    Mistral => "mistral-color", true;
+    MiniMax => "minimax-color", true;
+    Kimi => "kimi", false;
+    HuggingFace => "huggingface-color", true;
+    Fireworks => "fireworks", false;
+    Together => "together-color", true;
+    Baseten => "baseten", false;
+    OpenCode => "opencode", false;
+    Meta => "meta-color", true;
+    Cloudflare => "cloudflare-color", true;
+    Qwen => "qwen-color", true;
+    Xiaomi => "xiaomimimo", false;
+    Ling => "ling-color", true;
+}
+
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -303,6 +355,9 @@ impl AssetSource for AppAssets {
         if let Some(bytes) = DiagramIcons.load(path)? {
             return Ok(Some(bytes));
         }
+        if let Some((_, bytes)) = PROVIDER_FILES.iter().find(|(file, _)| *file == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         gpui_kit::assets::Assets.load(path)
     }
 
@@ -310,6 +365,12 @@ impl AssetSource for AppAssets {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
         paths.extend(DiagramIcons.list(path)?);
+        paths.extend(
+            PROVIDER_FILES
+                .iter()
+                .filter(|(file, _)| file.starts_with(path))
+                .map(|(file, _)| SharedString::from(*file)),
+        );
         paths.sort();
         paths.dedup();
         Ok(paths)

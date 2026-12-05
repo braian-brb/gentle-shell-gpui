@@ -1,7 +1,7 @@
 //! Render: the search field, category chips, grouped rows and key hints.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
@@ -198,7 +198,7 @@ impl PaletteView {
                         .when(selected, |d| d.visible())
                         .group_hover("palette-row", |s| s.visible())
                         .child(
-                            Button::new(("ws-rename", index))
+                            ActionButton::new(("ws-rename", index))
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Pencil))
@@ -210,7 +210,7 @@ impl PaletteView {
                         )
                         .when(deletable, |d| {
                             d.child(
-                                Button::new(("ws-delete", index))
+                                ActionButton::new(("ws-delete", index))
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
@@ -357,7 +357,7 @@ impl Render for PaletteView {
                             .child(Input::new(&self.query).appearance(false)),
                     )
                     .child(
-                        Button::new("palette-close")
+                        ActionButton::new("palette-close")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))

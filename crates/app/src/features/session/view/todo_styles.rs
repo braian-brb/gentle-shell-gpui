@@ -1,6 +1,7 @@
 //! The task list's other looks (Configuration › Appearance › Task list):
 //! a chip by the composer, a progress line, a side panel, a card above the
 //! composer, a corner widget and a drawer rising from behind the composer.
+//! The board is `todo_board`.
 //! The island (the default) is `todo_island`; every look shares its rows,
 //! its fold state and its morph.
 
@@ -84,7 +85,7 @@ impl Render for TodoCornerDrag {
     }
 }
 
-fn tone(progress: Progress) -> Hsla {
+pub(super) fn tone(progress: Progress) -> Hsla {
     if progress.finished() {
         ui::success()
     } else if progress.blocked > 0 {
@@ -273,7 +274,7 @@ fn compact_task_row(task: &TodoTask) -> AnyElement {
 }
 
 /// A thin bar filled to the list's progress.
-fn progress_bar(progress: Progress) -> Div {
+pub(super) fn progress_bar(progress: Progress) -> Div {
     div()
         .h(px(4.))
         .w_full()
@@ -348,6 +349,12 @@ impl SessionView {
         todo_style::style(cx) == TodoStyle::Panel
     }
 
+    /// The list is unfolded.
+    #[cfg(test)]
+    pub(crate) fn todo_open(&self) -> bool {
+        self.todo.open
+    }
+
     /// The list's progress and lines for the tab, while it has tasks.
     pub fn todo_brief(&self, cx: &App) -> Option<TodoBrief> {
         if self.todo.tasks.is_empty() {
@@ -374,11 +381,7 @@ impl SessionView {
 
     /// A new list from the agent: show it, draw in what just finished and,
     /// with Task notices on, announce what finished or blocked.
-    pub(in crate::features::session) fn apply_todo(
-        &mut self,
-        tasks: Vec<TodoTask>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn apply_todo(&mut self, tasks: Vec<TodoTask>, cx: &mut Context<Self>) {
         let changes = self.todo.apply(tasks);
         if self.todo.drawing() {
             self.repaint_for(super::super::state::TODO_FRESH, cx);
@@ -391,7 +394,6 @@ impl SessionView {
         let blocked = language::text(cx, "session.todo.blocked.prefix");
         let waiting = language::text(cx, "session.todo.waiting");
         for change in changes {
-            let weak = cx.entity().downgrade();
             let note = match change {
                 Change::Done(title) => {
                     Notification::success(title).title(format!("{done} {}", progress.label()))
@@ -402,15 +404,16 @@ impl SessionView {
                         // It waits on you: it stays until you look.
                         .autohide(false)
                 }
-            }
-            .on_click(move |_, _, cx| {
-                let _ = weak.update(cx, |this, cx| {
+            };
+            self.toast_then(
+                note,
+                |this, cx| {
                     if !this.todo.open {
                         this.toggle_todo(cx);
                     }
-                });
-            });
-            self.toast(note, cx);
+                },
+                cx,
+            );
         }
     }
 
@@ -581,7 +584,7 @@ impl SessionView {
                 .child(
                     v_flex()
                         .w_full()
-                        .max_w(crate::features::session::chat_width::composer_max())
+                        .when_some(super::super::chat_width::cap(720., cx), |d, max| d.max_w(max))
                         .overflow_hidden()
                         .rounded_xl()
                         .bg(ui::popover_bg())
@@ -856,7 +859,12 @@ impl SessionView {
     }
 
     /// "Show 3 more" / "Show less" under a panel section.
-    fn panel_more(&self, hidden: usize, all: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn panel_more(
+        &self,
+        hidden: usize,
+        all: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let more = if all {
             language::text(cx, "session.todo.show_less")
         } else {
@@ -914,7 +922,9 @@ impl SessionView {
             v_flex()
                 .debug_selector(|| "todo-card".into())
                 .w_full()
-                .max_w(crate::features::session::chat_width::composer_max())
+                .when_some(super::super::chat_width::cap(720., cx), |d, max| {
+                    d.max_w(max)
+                })
                 .mb_2()
                 .p_3()
                 .gap_2()

@@ -1,5 +1,6 @@
 //! The Agents panel: Gentle Agents subagents for this session, Tern-style.
 
+use crate::shared::button::ActionButton;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -7,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::App;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -174,7 +174,7 @@ impl<'a> Helper<'a> {
 
     /// The model Gentle Shell routed this helper to; the legacy widget does
     /// not carry one.
-    fn model(&self) -> Option<&str> {
+    pub(super) fn model(&self) -> Option<&str> {
         match self {
             Self::Structured(agent, _) => agent.model.as_deref(),
             Self::Legacy(_) => None,
@@ -820,7 +820,7 @@ pub(super) fn job_row(
         .when(cancel && row.is_running(), |d| {
             let (id, view) = (row.id.clone(), view.clone());
             d.child(
-                Button::new(SharedString::from(format!("job-cancel-{id}")))
+                ActionButton::new(SharedString::from(format!("job-cancel-{id}")))
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::OctagonX))
@@ -1446,56 +1446,42 @@ impl SessionView {
                     .child(count.to_string()),
             )
             .child(
-                Button::new("agents-close")
+                ActionButton::new("agents-close")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
                     .on_click(cx.listener(|this, _, _, cx| this.close_agents(cx))),
             );
 
-        let tab_button = |id: &'static str, label: String, tab: AgentsTab| {
-            let active = self.agents_panel.tab == tab;
-            div()
-                .id(id)
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .text_sm()
-                .cursor_pointer()
-                .when(active, |d| d.bg(ui::raised()).text_color(ui::fg()))
-                .when(!active, |d| {
-                    d.text_color(ui::muted()).hover(|d| d.text_color(ui::fg()))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.agents_panel.tab = tab;
-                    if tab == AgentsTab::Chat {
+        // zanagsu: a Chat tab (the helper's thread read as a conversation).
+        const TABS: [AgentsTab; 4] = [
+            AgentsTab::Agents,
+            AgentsTab::Chat,
+            AgentsTab::Activity,
+            AgentsTab::Jobs,
+        ];
+        let view = cx.entity().downgrade();
+        let tabs = ui::segmented(
+            "agents-tab",
+            &[
+                tab_agents,
+                language::text(cx, "session.agents.tab.chat"),
+                tab_activity,
+                tab_jobs,
+            ],
+            TABS.iter().position(|t| *t == self.agents_panel.tab),
+            move |ix, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.agents_panel.tab = TABS[*ix];
+                    if this.agents_panel.tab == AgentsTab::Chat {
                         this.agents_panel.follow_chat();
                     }
                     this.sync_subagent_thread(cx);
                     cx.notify();
-                }))
-                .child(label)
-        };
-        let tabs = h_flex()
-            .self_start()
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded_lg()
-            .bg(ui::well())
-            .border_1()
-            .border_color(ui::border())
-            .child(tab_button("agents-tab", tab_agents, AgentsTab::Agents))
-            .child(tab_button(
-                "chat-tab",
-                language::text(cx, "session.agents.tab.chat"),
-                AgentsTab::Chat,
-            ))
-            .child(tab_button(
-                "activity-tab",
-                tab_activity,
-                AgentsTab::Activity,
-            ))
-            .child(tab_button("jobs-tab", tab_jobs, AgentsTab::Jobs));
+                });
+            },
+        )
+        .self_start();
 
         let no_subagents = || empty_state(IconName::Bot, no_subagents_text.clone());
         let left_body = match tab {
@@ -1592,7 +1578,7 @@ impl SessionView {
                     });
                     if rpc {
                         d.child(
-                            Button::new("agents-stop")
+                            ActionButton::new("agents-stop")
                                 .danger()
                                 .outline()
                                 .small()
@@ -1605,7 +1591,7 @@ impl SessionView {
                         )
                     } else {
                         d.child(
-                            Button::new("agents-stop")
+                            ActionButton::new("agents-stop")
                                 .danger()
                                 .outline()
                                 .small()
@@ -1621,8 +1607,7 @@ impl SessionView {
             )
             .when(!on_jobs, |d| {
                 d.child(
-                    Button::new("agents-filter")
-                        .ghost()
+                    ActionButton::new("agents-filter")
                         .small()
                         .icon(Icon::new(IconName::Funnel))
                         .label(filter_text)
@@ -1635,15 +1620,14 @@ impl SessionView {
             })
             .child(div().flex_1())
             .child(
-                Button::new("agents-footer-close")
-                    .ghost()
+                ActionButton::new("agents-footer-close")
                     .small()
                     .label(close_text)
                     .on_click(cx.listener(|this, _, _, cx| this.close_agents(cx))),
             )
             .when(!on_jobs, |d| {
                 d.child(
-                    Button::new("agents-transcript")
+                    ActionButton::new("agents-transcript")
                         .primary()
                         .small()
                         .icon(Icon::new(if tab == AgentsTab::Agents {

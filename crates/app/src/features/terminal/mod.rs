@@ -218,6 +218,7 @@ fn spawn_pty(
     size: WindowSize,
     // zanagsu: a program instead of the login shell (`zterm pane-attach`).
     command: Option<Vec<String>>,
+    backend: Option<Vec<String>>,
 ) -> anyhow::Result<(EventLoopSender, Option<ShellIdle>, Option<u32>)> {
     // Where the project's agents run, the backend's login shell in the
     // project folder; there the folder is the backend's, so the PTY starts
@@ -232,7 +233,7 @@ fn spawn_pty(
             },
             None,
         ),
-        None => match crate::features::backend::terminal(cwd) {
+        None => match backend {
             Some(argv) => (
                 tty::Shell::new(argv[0].clone(), argv[1..].to_vec()),
                 dirs::home_dir().unwrap_or_else(std::env::temp_dir),
@@ -253,11 +254,22 @@ fn spawn_pty(
             }
         },
     };
-    let env = HashMap::from([
+    let mut env = HashMap::from([
         ("TERM".to_string(), "xterm-256color".to_string()),
         ("COLORTERM".to_string(), "truecolor".to_string()),
         ("TERM_PROGRAM".to_string(), "GentleShell".to_string()),
     ]);
+    if local.is_some()
+        && let Some(bin) = crate::platform::shims::terminal_bin()
+    {
+        let inherited = std::env::var_os("PATH");
+        let entries = inherited.iter().flat_map(std::env::split_paths);
+        if let Ok(path) = std::env::join_paths(entries.chain([bin]))
+            && let Ok(path) = path.into_string()
+        {
+            env.insert("PATH".into(), path);
+        }
+    }
     // Windows has extra fields (`escape_args`): the update fills them.
     #[allow(clippy::needless_update)]
     #[cfg_attr(not(windows), allow(unused_mut))]
@@ -312,9 +324,32 @@ impl TerminalView {
         Self::with_command(cwd, Some(argv), window, cx)
     }
 
+    /// The floating shell runs on this computer, independently of where
+    /// the workspace runs its agents and terminal panes.
+    pub fn new_local(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_shell(cwd, None, None, window, cx)
+    }
+
+    /// zanagsu: `command` runs instead of a shell; without one, the
+    /// workspace's backend shell (or the local login shell).
     fn with_command(
         cwd: PathBuf,
         command: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let backend = if command.is_none() {
+            crate::features::backend::terminal(&cwd)
+        } else {
+            None
+        };
+        Self::with_shell(cwd, command, backend, window, cx)
+    }
+
+    fn with_shell(
+        cwd: PathBuf,
+        command: Option<Vec<String>>,
+        backend: Option<Vec<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -341,6 +376,7 @@ impl TerminalView {
             listener,
             geometry.window_size(),
             command,
+            backend,
         ) {
             Ok((sender, shell_idle, pid)) => (Some(sender), shell_idle, None, pid),
             Err(err) => (
@@ -483,6 +519,10 @@ impl TerminalView {
             _reader: reader,
             pid,
         }
+    }
+
+    pub(crate) fn has_pty(&self) -> bool {
+        self.pty.is_some()
     }
 
     /// Whether a command runs at the shell's prompt, which closing the
@@ -1313,6 +1353,7 @@ impl Render for TerminalView {
 
         div()
             .id("terminal")
+            .debug_selector(|| "terminal-input".into())
             .key_context(keys::CONTEXT)
             .track_focus(&self.focus_handle)
             .relative()
@@ -1335,6 +1376,7 @@ impl Render for TerminalView {
             .when_some(self.error.clone(), |this, error| {
                 this.child(
                     div()
+                        .debug_selector(|| "terminal-spawn-error".into())
                         .absolute()
                         .top(rems(PADDING / 16.))
                         .left(rems(PADDING / 16.))

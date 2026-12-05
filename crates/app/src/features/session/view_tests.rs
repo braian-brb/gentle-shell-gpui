@@ -6617,6 +6617,98 @@ fn a_path_the_agent_just_wrote_shows_in_its_answer(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// At full width the conversation and the composer take the pane's room
+/// instead of the reading column's; back at reading width they narrow again.
+#[gpui::test]
+fn full_width_gives_the_conversation_the_pane(cx: &mut TestAppContext) {
+    use gentle_core::chat_width::ChatWidth;
+    use gentle_core::transcript::{Block, Item};
+
+    let (view, cx) = rooted_tab(cx);
+    cx.simulate_resize(gpui_kit::size(px(1600.), px(900.)));
+    view.update_in(cx, |view, _, cx| {
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![Block::Text("a long answer ".repeat(80))],
+            streaming: false,
+            error: None,
+        });
+        view.transcript.touch_all();
+        view.sync_view(cx);
+    });
+    let widths = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let answer = cx
+            .debug_bounds("answer-0-0")
+            .expect("the answer")
+            .size
+            .width;
+        let pane = cx
+            .debug_bounds(super::view::DROP_TARGET)
+            .expect("the tab")
+            .size
+            .width;
+        (answer, pane)
+    };
+    let (reading, pane) = widths(cx);
+    assert!(reading <= px(760.), "the reading column: {reading:?}");
+
+    cx.update(|_, cx| super::chat_width::set_test_width(ChatWidth::Full, cx));
+    let (full, _) = widths(cx);
+    assert!(
+        full > px(1400.) && full < pane,
+        "the pane less its margins: {full:?}"
+    );
+
+    cx.update(|_, cx| super::chat_width::set_test_width(ChatWidth::Reading, cx));
+    assert_eq!(widths(cx).0, reading);
+}
+
+/// Hidden, thinking leaves no header in the conversation, the answer stays,
+/// and the choice applies at once to what is already shown.
+#[gpui::test]
+fn hidden_thinking_leaves_only_the_answer(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item};
+
+    let (view, cx) = rooted_tab(cx);
+    view.update_in(cx, |view, _, cx| {
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![
+                Block::Thinking("plan it".into()),
+                Block::Text("the answer".into()),
+            ],
+            streaming: false,
+            error: None,
+        });
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![Block::Thinking("only a thought".into()), Block::ToolCall],
+            streaming: false,
+            error: None,
+        });
+        view.transcript.touch_all();
+        view.sync_view(cx);
+    });
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+    };
+    redraw(cx);
+    assert!(drawn(cx, "thinking-0-0") && drawn(cx, "thinking-1-0"));
+
+    cx.update(|_, cx| super::thinking_view::set_test_shown(false, cx));
+    redraw(cx);
+    assert!(!drawn(cx, "thinking-0-0") && !drawn(cx, "thinking-1-0"));
+    assert!(drawn(cx, "answer-0-1"), "the answer stays");
+
+    cx.update(|_, cx| super::thinking_view::set_test_shown(true, cx));
+    redraw(cx);
+    assert!(drawn(cx, "thinking-0-0"));
+}
+
 /// Text selected in an answer copies with the shortcut, even with the
 /// composer focused, and with Copy from its right-click menu; either way a
 /// toast says it reached the clipboard.
@@ -6679,6 +6771,108 @@ fn copying_an_answer_selection_says_so(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(clipboard(cx).as_deref(), Some("the parser is fixed"));
     assert_eq!(warnings(cx), 2);
+}
+
+/// A link in an answer copies its address from its right-click menu, with
+/// nothing selected and without opening it. A click opens a web page where
+/// "Open pages" says: in a card of the app (the window is asked for it, the
+/// system's browser is not), or in the browser outside it.
+#[gpui::test]
+fn a_link_in_an_answer_copies_its_address(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item};
+
+    let (view, cx) = rooted_tab(cx);
+    view.update_in(cx, |view, _, cx| {
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![Block::Text(
+                "[Read the guide](https://example.com/guide) first".into(),
+            )],
+            streaming: false,
+            error: None,
+        });
+        view.sync_view(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let answer = cx.debug_bounds("answer-0-0").expect("the answer is drawn");
+    let link = point(answer.left() + px(12.), answer.top() + px(8.));
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+
+    cx.simulate_mouse_down(link, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(link, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("https://example.com/guide"));
+    assert_eq!(cx.opened_url(), None, "the menu doesn't open the link");
+    assert!(view.read_with(cx, |view, _| view.live.link_menu.is_none()));
+
+    let pages = Rc::new(RefCell::new(Vec::new()));
+    let opened = pages.clone();
+    let _subscription = cx.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &super::SessionEvent, _| {
+            if let super::SessionEvent::OpenWeb(url) = event {
+                opened.borrow_mut().push(url.clone());
+            }
+        })
+    });
+    cx.simulate_click(link, Modifiers::none());
+    assert_eq!(
+        cx.opened_url(),
+        None,
+        "Inside the app must not launch the OS browser"
+    );
+    assert_eq!(*pages.borrow(), ["https://example.com/guide"]);
+
+    cx.update(|_, cx| {
+        crate::features::browser::external::set_test_agent_pages(
+            gentle_core::web_browsers::AgentPages::Browser,
+            cx,
+        );
+    });
+    cx.simulate_click(link, Modifiers::none());
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/guide")
+    );
+    assert_eq!(
+        pages.borrow().len(),
+        1,
+        "no card for a page that goes outside"
+    );
+}
+
+/// A link that isn't a web page (an address to write to) opens as the
+/// system does, whatever "Open pages" says.
+#[gpui::test]
+fn a_link_that_is_not_a_web_page_opens_as_the_system_does(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item};
+
+    let (view, cx) = rooted_tab(cx);
+    view.update_in(cx, |view, _, cx| {
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![Block::Text(
+                "[Write to us](mailto:hello@example.com) first".into(),
+            )],
+            streaming: false,
+            error: None,
+        });
+        view.sync_view(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let answer = cx.debug_bounds("answer-0-0").expect("the answer is drawn");
+    let link = point(answer.left() + px(12.), answer.top() + px(8.));
+    cx.simulate_click(link, Modifiers::none());
+    assert_eq!(cx.opened_url().as_deref(), Some("mailto:hello@example.com"));
 }
 
 /// A path in an answer keeps its own right-click menu while text is

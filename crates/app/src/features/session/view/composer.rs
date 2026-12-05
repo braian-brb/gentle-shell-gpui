@@ -1024,7 +1024,9 @@ impl SessionView {
         let main = v_flex()
             .w_full()
             .min_w_0()
-            .max_w(crate::features::session::chat_width::composer_max())
+            .when_some(super::super::chat_width::cap(COMPOSER_MAX, cx), |d, max| {
+                d.max_w(max)
+            })
             .when(crate::features::app_profile::flat(), |d| d.max_w_full()) // zanagsu: flat frame
             .gap_1p5()
             .children(self.render_history_picker(cx))

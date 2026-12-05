@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod backdrop;
 pub mod banner;
+pub mod button;
 pub mod data_dir;
 #[cfg(test)]
 mod design_tokens;

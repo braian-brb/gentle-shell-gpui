@@ -1,15 +1,15 @@
 //! Gentle Tower: whether the Gentle Shell the app runs has Tower's web app,
 //! and building it when its release shipped without it (`setup::tower`).
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::layout::{row, section};
+use super::layout::{Tone, actions, note, row, section_described};
 use crate::features::setup::Words;
 use crate::features::setup::tower::{self, TowerStatus};
 use crate::shared::{language, ui};
@@ -97,15 +97,10 @@ impl SettingsView {
     }
 
     pub(super) fn tower_section(&self, cx: &mut Context<Self>) -> Div {
-        let section = section(IconName::Building2, "Gentle Tower").child(
-            div()
-                .pb_2()
-                .text_xs()
-                .text_color(ui::muted())
-                .child(language::text(
-                    cx,
-                    "settings.integrations.tower.description",
-                )),
+        let section = section_described(
+            IconName::Building2,
+            "Gentle Tower",
+            language::text(cx, "settings.integrations.tower.description"),
         );
         let Some(status) = &self.tower.status else {
             return section.child(
@@ -145,25 +140,12 @@ impl SettingsView {
                 ))
             })
             .child(
-                h_flex()
-                    .pt_3()
-                    .gap_2()
-                    .flex_wrap()
-                    .when(status.package.is_some() && !status.built, |d| {
-                        d.child(
-                            Button::new("tower-enable")
-                                .small()
-                                .primary()
-                                .icon(Icon::new(IconName::ArrowDown))
-                                .label(language::text(cx, "settings.integrations.tower.enable"))
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.enable_tower(cx))),
-                        )
-                    })
+                actions()
+                    .mt_3()
                     .child(
-                        Button::new("tower-refresh")
+                        ActionButton::new("tower-refresh")
                             .small()
-                            .ghost()
+                            .secondary()
                             .icon(Icon::new(IconName::RefreshCw))
                             .label(language::text(
                                 cx,
@@ -171,7 +153,18 @@ impl SettingsView {
                             ))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_tower(cx))),
-                    ),
+                    )
+                    .when(status.package.is_some() && !status.built, |d| {
+                        d.child(
+                            ActionButton::new("tower-enable")
+                                .small()
+                                .primary()
+                                .icon(Icon::new(IconName::ArrowDown))
+                                .label(language::text(cx, "settings.integrations.tower.enable"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.enable_tower(cx))),
+                        )
+                    }),
             )
             .when(busy, |d| {
                 d.child(
@@ -198,9 +191,7 @@ impl SettingsView {
                 d.child(
                     div()
                         .pt_2()
-                        .text_xs()
-                        .text_color(if ok { ui::success() } else { ui::danger() })
-                        .child(text),
+                        .child(note(if ok { Tone::Success } else { Tone::Danger }, text)),
                 )
             })
     }

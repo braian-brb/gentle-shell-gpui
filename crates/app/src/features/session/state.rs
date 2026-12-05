@@ -336,6 +336,10 @@ pub(super) struct TodoIsland {
     pub(super) panel_all: bool,
     /// The panel's Tasks card lists a long list whole.
     pub(super) panel_all_tasks: bool,
+    /// The board shows only its header.
+    pub(super) board_folded: bool,
+    /// The board's sections folded to their header, one bit each.
+    pub(super) board_shut: u8,
 }
 
 impl Default for TodoIsland {
@@ -353,6 +357,8 @@ impl Default for TodoIsland {
             folded_outside_at: None,
             panel_all: false,
             panel_all_tasks: false,
+            board_folded: false,
+            board_shut: 0,
         }
     }
 }

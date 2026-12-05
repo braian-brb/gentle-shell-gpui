@@ -1,9 +1,9 @@
 //! Extension dialogs (`select`, `confirm`, `input`, `editor`): the card over
 //! the composer and its keyboard handling.
 
+use crate::shared::button::ActionButton;
 use gentle_core::questionnaire::{self, Step};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -180,10 +180,9 @@ impl SessionView {
                         let primary = !primary_used;
                         primary_used = true;
                         actions = actions.child(
-                            Button::new(("dialog-action", i))
+                            ActionButton::new(("dialog-action", i))
                                 .small()
                                 .when(primary, |b| b.primary())
-                                .when(!primary, |b| b.ghost())
                                 .selected(selected)
                                 .label(option.clone())
                                 .on_click(choose),
@@ -248,7 +247,7 @@ impl SessionView {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("confirm-yes")
+                                ActionButton::new("confirm-yes")
                                     .primary()
                                     .small()
                                     .icon(Icon::new(IconName::Check))
@@ -258,8 +257,7 @@ impl SessionView {
                                     })),
                             )
                             .child(
-                                Button::new("confirm-no")
-                                    .ghost()
+                                ActionButton::new("confirm-no")
                                     .small()
                                     .label(language::text(cx, "session.dialogs.no"))
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -303,7 +301,7 @@ impl SessionView {
                     )
                     .child(
                         h_flex().justify_end().child(
-                            Button::new("dialog-submit")
+                            ActionButton::new("dialog-submit")
                                 .primary()
                                 .small()
                                 .label(language::text(cx, "session.dialogs.submit"))
@@ -348,8 +346,7 @@ impl SessionView {
                 this.child(ui::chip(format!("{waiting} {more_waiting}"), ui::warning()))
             })
             .child(
-                Button::new("dialog-cancel")
-                    .ghost()
+                ActionButton::new("dialog-cancel")
                     .xsmall()
                     .label(language::text(cx, "session.dialogs.cancel"))
                     .on_click(cx.listener(|this, _, window, cx| {
