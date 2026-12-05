@@ -88,6 +88,8 @@ pub(crate) enum Incoming {
     State(Box<PaneEvent>),
     /// Our stdin closed: the app is done with this tab.
     Closed,
+    /// zanagsu: the next-prompt guess for the turn counted by `.0`.
+    Suggestion(u64, String),
 }
 
 pub fn run(options: Options) -> Result<()> {
@@ -208,6 +210,12 @@ pub struct Follow {
     /// labels as one dialog, which answered only that one.
     question_wait: Option<(Ask, Instant)>,
     last_text: String,
+    /// zanagsu: the person's last prompt, for the next-prompt guess.
+    last_prompt: String,
+    /// zanagsu: turns begun; a guess for an older one is dropped.
+    suggestion_turn: u64,
+    /// zanagsu: the history was seeded: turns that end now are live.
+    live: bool,
     /// zanagsu: the token use the last assistant message reported (Pi's
     /// shape), for the context ring: what the conversation costs the window.
     usage_last: Value,
@@ -294,6 +302,9 @@ impl Follow {
             permission_mode: None,
             question_wait: None,
             last_text: String::new(),
+            last_prompt: String::new(),
+            suggestion_turn: 0,
+            live: false,
             usage_last: Value::Null,
             sums: (0, 0, 0, 0),
             summed: HashSet::new(),
@@ -328,6 +339,7 @@ impl Follow {
         let stdout = std::io::stdout();
         let mut out = stdout.lock();
         self.seed_from_list(&mut out)?;
+        self.live = true;
         loop {
             let got = receiver.recv_timeout(self.poll());
             self.quiet_rounds = match got {
@@ -344,6 +356,12 @@ impl Follow {
                         break;
                     }
                     self.on_event(&event, &mut out)?
+                }
+                Ok(Incoming::Suggestion(turn, text)) => {
+                    if turn == self.suggestion_turn {
+                        let event = json!({"type": "prompt_suggestion", "suggestion": text});
+                        self.write(&mut out, &event)?;
+                    }
                 }
                 Ok(Incoming::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -560,9 +578,36 @@ impl Follow {
                     self.last_text = text;
                 }
             }
+            match event["type"].as_str() {
+                Some("message_start") if event["message"]["role"] == "user" => {
+                    let text = text_of(&event["message"]["content"]);
+                    if !text.trim().is_empty() {
+                        self.last_prompt = text;
+                    }
+                }
+                Some("agent_start") => self.suggestion_turn += 1,
+                Some("agent_settled") if event["aborted"] != true => self.suggest(),
+                _ => {}
+            }
             self.write_at(out, event, stamp)?;
         }
         Ok(())
+    }
+
+    /// zanagsu: guess the next prompt off the loop (`suggest::guess`); it
+    /// comes back as `Incoming::Suggestion`. Only a turn ended live asks: a
+    /// history replayed on opening the tab does not.
+    fn suggest(&self) {
+        if !self.live || self.last_prompt.is_empty() || self.last_text.is_empty() {
+            return;
+        }
+        let (turn, sender) = (self.suggestion_turn, self.sender.clone());
+        let (prompt, answer) = (self.last_prompt.clone(), self.last_text.clone());
+        std::thread::spawn(move || {
+            if let Some(text) = crate::suggest::guess(&prompt, &answer) {
+                let _ = sender.send(Incoming::Suggestion(turn, text));
+            }
+        });
     }
 
     fn respond(
