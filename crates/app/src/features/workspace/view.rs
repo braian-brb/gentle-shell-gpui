@@ -865,7 +865,7 @@ impl Workspace {
         let Some(pane) = self.panes.get(&id) else {
             return div().into_any_element();
         };
-        let tiled = tab.state.len() > 1 && self.zoom.is_none(); // zanagsu: no grip alone
+        let tiled = tab.state.len() > 1 && tab.state.zoomed_pane().is_none(); // zanagsu: no grip alone
         // Pane mode's selection on a card takes the highlight.
         let focused = tiled && tab.focused() == Some(id) && self.pane_mode_card(cx).is_none();
         let title = pane.title.clone();
@@ -1046,10 +1046,6 @@ impl Workspace {
             Some(tab) => match tab.built_tree() {
                 Some(tree) => {
                     if let Some(id) = tab.state.zoomed_pane() {
-                        return self.render_pane(tab, id, window, cx);
-                    }
-                    // zanagsu: Alt+A fills the tab with one pane alone.
-                    if let Some(id) = self.zoom.filter(|id| tree.contains(id)) {
                         return self.render_pane(tab, id, window, cx);
                     }
                     let mut path = Vec::new();
@@ -1332,7 +1328,6 @@ pub(super) mod tests {
                         _title_poll: gpui_kit::Task::ready(()),
                         _lifecycle: Vec::new(),
                         shell_check: Default::default(),
-                        zoom: None,       // zanagsu
                         next_agent: None, // zanagsu
                         notices: cx.new(|_| Notices::default()),
                         renaming: None,
@@ -2165,7 +2160,6 @@ pub(super) mod tests {
                             right_sidebar_focus: cx.focus_handle(),
                             web_covered: false,
                             window_hidden: false,
-                            zoom: None,                     // zanagsu
                             next_agent: None,               // zanagsu
                             zterm_link: Default::default(), // zanagsu
                             shell_check: Default::default(),

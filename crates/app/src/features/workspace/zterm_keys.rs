@@ -439,15 +439,9 @@ impl Workspace {
         let Some(space) = self.space() else {
             return;
         };
-        // What fills the tab now: the pane Alt+A filled it with while it is
-        // still in the shown tab (`zoom` is one for the window, it may be a
-        // pane of another workspace), else the focused one.
-        let shown = self.tab().and_then(|t| t.built_tree()).map(|t| t.leaves());
-        let front = self
-            .zoom
-            .filter(|id| shown.as_ref().is_some_and(|l| l.contains(id)))
-            .or_else(|| self.focused_pane())
-            .filter(|id| self.panes.contains_key(id));
+        // What fills the tab now: the focused pane (the zoomed one is the
+        // focused one, upstream's `zoomed_pane`).
+        let front = self.focused_pane().filter(|id| self.panes.contains_key(id));
         let Some((kind, cwd)) = front.and_then(|id| {
             let pane = self.panes.get(&id)?;
             Some((pane.item.kind, self.live_cwd(pane, cx)))
@@ -496,8 +490,9 @@ impl Workspace {
                 self.next_agent = None;
             }
         }
-        // The one we went to, alone on screen.
-        self.zoom = self.focused_pane();
+        // The one we went to, alone on screen (upstream's per-tab zoom; the
+        // focus move above cleared it).
+        self.set_tab_zoom(true);
         cx.notify();
     }
 

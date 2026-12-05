@@ -1453,7 +1453,6 @@ pub(super) mod tests {
                         _title_poll: Task::ready(()),
                         _lifecycle: Vec::new(),
                         shell_check: Default::default(),
-                        zoom: None,       // zanagsu
                         next_agent: None, // zanagsu
                         notices: cx.new(|_| Notices::default()),
                         renaming: None,

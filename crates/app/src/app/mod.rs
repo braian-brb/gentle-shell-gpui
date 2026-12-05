@@ -133,6 +133,7 @@ fn init_ui(cx: &mut App) -> Vec<String> {
     crate::features::session::input_style::init(cx);
     crate::shared::language::init(cx);
     crate::features::session::todo_style::init(cx);
+    crate::features::session::thinking_view::init(cx);
     crate::features::session::chat_width::init(cx); // zanagsu
     crate::features::session::helper_open::init(cx);
     crate::shared::vim_keys::init(cx);
@@ -237,7 +238,8 @@ pub fn gentle_hot_mount(window: &mut Window, cx: &mut App) -> AnyView {
         }
     });
     MOUNTED.with(|m| *m.borrow_mut() = Some((workspace.downgrade(), task)));
-    let view = workspace.clone();
+    // the backdrop wraps the workspace here too (upstream draws it from backdrop::Shell, not the workspace's render)
+    let view = cx.new(|_| crate::shared::backdrop::Shell::new(workspace.clone()));
     window.replace_root(cx, |window, cx| gpui_kit::base::Root::new(view, window, cx));
     // The e2e tests mark each mount in the title: read at mount from the file
     // GENTLE_HOT_MARK_FILE names (one build serves every mark), then the id
