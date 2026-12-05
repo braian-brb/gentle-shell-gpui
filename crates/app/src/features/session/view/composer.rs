@@ -22,9 +22,7 @@ use gpui_kit::*;
 use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
 use super::session_details::{DetailsText, context_metrics, render_session_details};
-use super::{
-    FileStrip, NARROW, TINY, file_thumbs, file_tile, image_tile, number_badge,
-};
+use super::{FileStrip, NARROW, TINY, file_thumbs, file_tile, image_tile, number_badge};
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
 use crate::features::session::{CONTEXT, SessionView, Stop};

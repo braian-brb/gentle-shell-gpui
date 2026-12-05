@@ -21,10 +21,11 @@ pub enum LayoutTool {
     Sessions,
     Providers,
     Configuration,
+    Cola,
 }
 
 impl LayoutTool {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Files,
         Self::Git,
         Self::History,
@@ -38,6 +39,7 @@ impl LayoutTool {
         Self::Sessions,
         Self::Providers,
         Self::Configuration,
+        Self::Cola,
     ];
     /// The text key of its name, in the interface language (`language::text`).
     pub fn label_key(self) -> &'static str {
@@ -55,6 +57,7 @@ impl LayoutTool {
             Self::Sessions => "settings.appearance.layout.tool.sessions",
             Self::Providers => "settings.appearance.layout.tool.providers",
             Self::Configuration => "settings.appearance.layout.tool.configuration",
+            Self::Cola => "settings.appearance.layout.tool.cola",
         }
     }
     pub fn icon(self) -> IconName {
@@ -72,12 +75,13 @@ impl LayoutTool {
             Self::Sessions => IconName::RotateCcwClock,
             Self::Providers => IconName::KeyRound,
             Self::Configuration => IconName::Settings,
+            Self::Cola => IconName::GitMerge,
         }
     }
     pub fn docked(self) -> bool {
         matches!(
             self,
-            Self::Files | Self::Git | Self::History | Self::Engram | Self::Agents
+            Self::Files | Self::Git | Self::History | Self::Engram | Self::Agents | Self::Cola
         )
     }
 
@@ -534,6 +538,7 @@ mod tests {
                 LayoutTool::History,
                 LayoutTool::Engram,
                 LayoutTool::Agents,
+                LayoutTool::Cola,
             ]
         );
         let mut profiles = LayoutProfiles::default();

@@ -213,9 +213,7 @@ fn watch_trigger(cx: &mut App) {
             let present = std::fs::metadata(&trigger).is_ok();
             cx.update(|cx| {
                 let running = recording(cx).map(Path::to_path_buf);
-                let ours = cx
-                    .try_global::<TriggerStarted>()
-                    .and_then(|t| t.0.clone());
+                let ours = cx.try_global::<TriggerStarted>().and_then(|t| t.0.clone());
                 if present && running.is_none() {
                     match start_recording(cx) {
                         Ok(path) => {
