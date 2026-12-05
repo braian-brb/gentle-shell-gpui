@@ -165,8 +165,6 @@ pub enum SessionEvent {
     /// A second Ctrl+C on the idle agent: close its pane, as ⌘W does (its
     /// confirmations included).
     CloseRequested,
-    /// zanagsu: show this tab (a helper tab's strip picked `main`).
-    Reveal,
     /// The tab's folder is gone and the person chose a new conversation in
     /// the workspace's folder: the window moves the tab there
     /// ([`SessionView::change_cwd`]), leaving its saved one behind.

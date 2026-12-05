@@ -117,6 +117,8 @@ const USER_SLACK: usize = 2;
 /// Pane widths below which the composer sheds secondary chrome.
 const NARROW: f32 = 520.;
 const TINY: f32 = 420.;
+/// The composer's widest width (rem-scaled, as `NARROW`).
+const COMPOSER_MAX: f32 = 720.;
 
 /// The space between the pane's sides and the composer: less in a narrow
 /// pane.

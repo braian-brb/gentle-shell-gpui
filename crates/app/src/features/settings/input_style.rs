@@ -85,57 +85,5 @@ impl SettingsView {
                 }),
             ),
         )
-        .child(self.chat_width_row(cx)) // zanagsu
-    }
-}
-
-// zanagsu: Chat width, on its own row of the Composer section.
-impl SettingsView {
-    fn chat_width_row(&self, cx: &mut Context<Self>) -> Div {
-        use crate::features::session::chat_width;
-        let current = chat_width::width();
-        let labels: Vec<String> = chat_width::CHOICES
-            .iter()
-            .map(|w| match w {
-                Some(w) => format!("{}", *w as u32),
-                None => language::text(cx, "settings.appearance.composer.chat_width_full"),
-            })
-            .collect();
-        h_flex()
-            .pt_3()
-            .gap_3()
-            .items_center()
-            .child(
-                div()
-                    .w(rems(120. / 16.))
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(ui::muted())
-                    .child(language::text(
-                        cx,
-                        "settings.appearance.composer.chat_width",
-                    )),
-            )
-            .child(ui::segmented(
-                "chat-width",
-                &labels,
-                chat_width::CHOICES.iter().position(|w| *w == current),
-                cx.listener(|_, index: &usize, _, cx| {
-                    chat_width::set_width(chat_width::CHOICES[*index], cx);
-                    cx.notify();
-                }),
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(ui::faint())
-                    .child(language::text(
-                        cx,
-                        "settings.appearance.composer.chat_width_hint",
-                    )),
-            )
     }
 }

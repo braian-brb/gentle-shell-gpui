@@ -280,10 +280,10 @@ mod tests {
         ];
         // The run spans its steps; the thoughts before and after show.
         for ix in 1..4 {
-            assert_eq!(step_run(&items, ix), Some(1..4));
+            assert_eq!(step_run(&items, ix, true), Some(1..4));
         }
-        assert_eq!(step_run(&items, 0), None);
-        assert_eq!(step_run(&items, 4), None);
+        assert_eq!(step_run(&items, 0, true), None);
+        assert_eq!(step_run(&items, 4, true), None);
         // A thought still streaming breaks it.
         let live = Item::Assistant {
             blocks: vec![Block::Thinking("hmm".into())],
@@ -291,7 +291,7 @@ mod tests {
             error: None,
         };
         let items = [done("Read"), live, done("Bash")];
-        assert_eq!(step_run(&items, 0), None);
+        assert_eq!(step_run(&items, 0, true), None);
     }
 
     #[test]

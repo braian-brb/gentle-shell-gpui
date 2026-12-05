@@ -600,7 +600,7 @@ impl Transcript {
             .rev()
             .find(|ix| {
                 matches!(self.items[*ix], Item::Assistant { .. })
-                    && assistant_visible(&self.items[*ix])
+                    && assistant_visible(&self.items[*ix], false)
             })
             .unwrap_or(last);
         self.turn_ends.insert(anchor, TurnEnd { at_ms, took_ms });
