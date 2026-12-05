@@ -55,6 +55,8 @@ mod badge;
 mod browser_pane;
 mod closed;
 mod commands;
+#[cfg(unix)]
+mod ctl; // zanagsu: control socket (`gentle-shell-gpui ctl`)
 mod follow_cwd; // zanagsu: the Files sidebar follows the focused terminal
 mod hot_reload;
 mod floating_terminal;
@@ -1001,6 +1003,8 @@ impl Workspace {
             })
             .detach();
         }
+        #[cfg(unix)]
+        ctl::start(window, cx);
         this
     }
 
