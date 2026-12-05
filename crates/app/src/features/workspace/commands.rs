@@ -53,7 +53,7 @@ impl Workspace {
                     .new_pane(kind, root.clone(), None, None, window, cx)
                     .ok_or("Could not open the requested pane.")?;
                 self.show_folder(root, window, cx);
-                self.push_pane_tab(pane, window, cx);
+                self.push_pane_tab(pane, true, window, cx);
                 window.activate_window();
                 cx.activate(true);
                 format!("Opened tab in '{}'", self.spaces[self.current].name)

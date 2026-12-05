@@ -36,7 +36,7 @@ impl Workspace {
         if let Some((focused, axis)) = target {
             self.split_built_pane(focused, pane, axis, false, window, cx);
         } else {
-            self.push_pane_tab(pane, window, cx);
+            self.push_pane_tab(pane, true, window, cx);
         }
         self.tile_stages(window, cx);
     }

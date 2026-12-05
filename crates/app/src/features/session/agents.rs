@@ -10,6 +10,7 @@ use gpui_kit::App;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 

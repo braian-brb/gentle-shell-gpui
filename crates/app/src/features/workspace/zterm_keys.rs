@@ -367,7 +367,7 @@ impl Workspace {
         }
         let t = space.active;
         let leaf = space.tabs.get(t).and_then(|tab| match &tab.state {
-            TabState::Built { tree, focused } => {
+            TabState::Built { tree, focused, .. } => {
                 let leaves = tree.leaves();
                 (leaves.len() > 1)
                     .then(|| leaves.iter().position(|p| p == focused))
@@ -394,7 +394,7 @@ impl Workspace {
         };
         // A built pane: reveal it (switches workspace and tab as needed).
         let pane = match &self.spaces[s].tabs[t].state {
-            TabState::Built { tree, focused } => match leaf {
+            TabState::Built { tree, focused, .. } => match leaf {
                 Some(l) => tree.leaves().get(l).copied(),
                 None => Some(*focused),
             },

@@ -3,8 +3,8 @@
 //! sandboxed in [`scene`]. The panes are glass, so it shows through them at
 //! the window's transparency.
 //!
-//! The scene moves only while the window is focused and used (input in the
-//! last [`IDLE`]), and holds still with reduced motion or a speed of 0. With the decorations hidden
+//! The scene moves only while the window is focused, and holds still with
+//! reduced motion or a speed of 0. With the decorations hidden
 //! ([`ThemeDecorations`]) nothing draws and no scene runs.
 
 mod effects;
@@ -251,27 +251,6 @@ struct PowerNow(Power);
 
 impl Global for PowerNow {}
 
-/// The last mouse or key input in a window, for [`IDLE`].
-struct LastInput(Instant);
-
-impl Global for LastInput {}
-
-/// With no input for this long the scene holds still: repainting the whole
-/// window every refresh kept the iGPU (Radeon 610M) at 100 % while nobody
-/// used it.
-const IDLE: Duration = Duration::from_secs(60);
-
-/// Note input; coming back from [`IDLE`], redraw at once so the scene restarts.
-fn note_input(window: &mut Window, cx: &mut App) {
-    let idle = cx
-        .try_global::<LastInput>()
-        .is_some_and(|last| last.0.elapsed() >= IDLE);
-    cx.set_global(LastInput(Instant::now()));
-    if idle {
-        window.refresh();
-    }
-}
-
 /// How often the power state is read again.
 const POWER_POLL: Duration = Duration::from_secs(20);
 
@@ -500,18 +479,10 @@ fn layer(idle: bool, window: &mut Window, cx: &mut App) -> Option<Layer> {
     let backdrop = shown(cx)?.clone();
     let theme = cx.global::<Themes>().active_theme().clone();
     let motion = motion_now(cx);
-    if !cx.has_global::<LastInput>() {
-        cx.set_global(LastInput(Instant::now()));
-    }
-    // Checked every frame while it moves, so going idle stops it by itself.
-    let used = cx.global::<LastInput>().0.elapsed() < IDLE;
     let moving = motion != Motion::Still
         && backdrop.speed > 0.
-        // zanagsu: focused and used only: fluid while used, no GPU while not
-        // (the 610M sat at 100 % repainting an unwatched desktop).
         && !idle
         && window.is_window_active()
-        && used
         && !cx.reduce_motion();
 
     // Kept while the layer renders, so the scene stops with the window or the theme.
@@ -618,20 +589,7 @@ fn layer(idle: bool, window: &mut Window, cx: &mut App) -> Option<Layer> {
         .clone()
         .filter(|_| code.is_some() && natural.is_some());
 
-    // Listeners for input, registered each paint; they outlive idle frames.
-    let mut layer = div().absolute().inset_0().child(
-        canvas(
-            |_, _, _| {},
-            |_, _, window, _| {
-                window.on_mouse_event(|_: &MouseMoveEvent, _, window, cx| note_input(window, cx));
-                window.on_mouse_event(|_: &MouseDownEvent, _, window, cx| note_input(window, cx));
-                window.on_mouse_event(|_: &ScrollEvent, _, window, cx| note_input(window, cx));
-                window.on_key_event(|_: &KeyDownEvent, _, window, cx| note_input(window, cx));
-            },
-        )
-        .absolute()
-        .inset_0(),
-    );
+    let mut layer = div().absolute().inset_0();
     if !sky.is_empty() {
         layer = layer.child(
             canvas(

@@ -126,6 +126,7 @@ impl Workspace {
                 state: TabState::Built {
                     tree: PaneTree::Leaf(pane),
                     focused: pane,
+                    zoomed: false,
                 },
             },
         );
@@ -342,8 +343,6 @@ impl Workspace {
                 let label = label.clone();
                 self.open_helper_pane(helper.clone(), label, *pane, session.clone(), window, cx);
             }
-            // zanagsu: a helper tab's strip picked `main`: show it.
-            SessionEvent::Reveal => self.reveal_pane(id, window, cx),
             SessionEvent::OpenProviders => self.open_providers(window, cx),
             // A double Ctrl+C on the idle agent closes its pane as ⌘W does.
             SessionEvent::CloseRequested => self.close_pane(id, window, cx),
