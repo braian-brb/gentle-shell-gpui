@@ -337,6 +337,44 @@ impl SessionView {
         }
     }
 
+    /// zanagsu: a follow tab checks its bridge binary every 2 s (one
+    /// `stat`); once it is rebuilt (another mtime or inode, not empty) the
+    /// tab reconnects to the same pane on the new one, once idle. Started
+    /// once and kept across restarts, so a restart never drops the task
+    /// that asked for it.
+    fn watch_bridge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.follow.is_none() || self.bridge_watch.is_some() {
+            return;
+        }
+        fn identity(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
+            let meta = std::fs::metadata(path).ok()?;
+            #[cfg(unix)]
+            let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+            #[cfg(not(unix))]
+            let inode = meta.len();
+            (meta.len() > 0).then_some((meta.modified().ok()?, inode))
+        }
+        let path = crate::features::app_profile::follow_bridge_bin();
+        let mut seen = identity(&path);
+        self.bridge_watch = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let now = identity(&path);
+                if now.is_none() || now == seen {
+                    continue;
+                }
+                seen = now;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    let waiting = language::text(cx, "session.lifecycle.bridge_updated");
+                    this.restart_when_idle(&waiting, window, cx);
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
     pub(super) fn restart_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.backend.restart_pending = false;
         if let Some(path) = self.session_file() {
@@ -362,6 +400,7 @@ impl SessionView {
         }
         self.backend.after_setup = false;
         self._after_setup = Task::ready(());
+        self.watch_bridge(window, cx);
         self.shutdown_backend();
         self.backend.started = true;
         self.backend.status = BackendStatus::Starting;
