@@ -79,11 +79,12 @@ fi
 # A lane is one word; its steps are separated by commas. A step is an e2e name
 # (zanagsu/e2e-<name>.sh) or <name>:<arg> (zanagsu/e2e-<name>.sh <arg>, for an
 # e2e split in groups). The order here is also the order of the final table.
-lanes=${GATE_LANES:-"hot-daily hot-follow:a hot-follow:b zterm-keys sync live:1 live:2 live:3 chat-media draft:a draft:b draft:c draft:d chat latency"}
+lanes=${GATE_LANES:-"hot-daily hot-follow:a hot-follow:b zterm-keys sync:a sync:b live:1 live:2 live:3 chat-media draft:a draft:b draft:c draft:d chat latency"}
 # Steps (by name) that run under nice -n 10.
 niced=""
 # Steps that run after the lanes, one by one and with nothing else
-# (GATE_ALONE="sync ..."): none. sync (e2e-sync, 250 ms limits) was here: it
+# (GATE_ALONE="sync ..."; the name alone takes sync:a and sync:b): none.
+# sync (e2e-sync, 250 ms limits) was here: it
 # failed every parallel run beside the lanes with a real Claude Code (1-10 s
 # late) until the rail went event-driven (zterm's events wake the Workspace,
 # 100ed465); since then it passes in its lane (3 of 3 full runs, 03/12) and
@@ -483,14 +484,17 @@ cpus=$(nproc)
 busy() { awk '/^cpu /{print $2+$3+$4+$7+$8, $5+$6}' /proc/stat; }
 b0=$(busy); sleep 0.5; b1=$(busy)
 load=$(echo "$b0 $b1" | awk -v c="$cpus" '{w=$3-$1; i=$4-$2; t=w+i; print (t > 0) ? int(c*w/t + 0.5) : 0}')
-# Free machine: half the CPUs in lanes, not one lane per CPU. Each lane is a
+# Free machine: 3/4 of the CPUs in lanes (was half), not one lane per CPU. Each lane is a
 # headless sway + zterm + desktop + a real Claude Code: 12 at once on 12 CPUs
 # had 7 of 12 steps red on the first try (keys pressed twice, latency 471 ms,
 # live text frozen 725 ms) and 117 s of retries (194 s in all); 6 at once on
 # the same sha, 2 red and 40 s of retries (120 s in all), the lanes the same 80 s.
+# 05/12, with sync split in a/b and the onboarding modal fixed (it ate the keys
+# of chat-media and draft:a): 9 at once, 13 lanes in 55 s and 0 red; 6 at once
+# 78 s; 13 at once a latency 226 ms > 200 and a stuck turn (110 s). So 3/4.
 par=${GATE_PAR:-}
 if [ -z "$par" ]; then
-    par=$(( cpus / 2 ))
+    par=$(( cpus * 3 / 4 ))
     [ "$par" -lt 4 ] && par=4
     if [ "$load" -gt 3 ]; then
         p2=$(( n_lanes * (cpus - load) / cpus ))
