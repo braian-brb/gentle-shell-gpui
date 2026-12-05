@@ -35,6 +35,9 @@
 # opt-level 0 and claude-direct at 3 (dependencies stay at 3): seconds per
 # change. The binaries land in <target>/release (in_cargo_target knows it).
 # GS_BIN=... or GATE_NO_BUILD=1 skips the build. GATE_BUILD_JOBS=n (cargo -j).
+# GATE_BUILD_ONLY=1: only that build (same fixed checkout, target-dir and flags),
+# then exit 0/1 with no lanes: the cola builds the gate beside the live
+# install, and the real gate's build after it is incremental (~1 s).
 #
 # Hot builds: `hot-app.sh prebuild <target>/hot/pre` starts beside the cargo
 # build (A + salted base in parallel, then B); e2e-hot-daily and
@@ -199,7 +202,7 @@ if [ -n "$ckey" ] && [ "${GATE_FORCE:-}" != 1 ] && [ -f "$greens" ]; then
     done
     lanes=$kept
 fi
-if [ -n "$reused" ] && [ -z "$lanes" ]; then
+if [ -n "$reused" ] && [ -z "$lanes" ] && [ "${GATE_BUILD_ONLY:-}" != 1 ]; then
     run=""
     echo "---- gate $short: every step already green for this tree (key $ckey; GATE_FORCE=1 runs them again)"
     for st in $order; do
@@ -327,7 +330,7 @@ for st in $(echo "$lanes" | tr , ' '); do
     case ${st%%:*} in hot-daily | hot-follow) need_pre=1 ;; esac
 done
 [ -n "$need_pre" ] || echo "note  no hot-daily/hot-follow step: no hot prebuild"
-if [ -n "$need_pre" ] && [ -f "$here/zanagsu/e2e-hot-daily.sh" ] && grep -q '^prebuild)' "$here/zanagsu/hot-app.sh"; then
+if [ -n "$need_pre" ] && [ "${GATE_BUILD_ONLY:-}" != 1 ] && [ -f "$here/zanagsu/e2e-hot-daily.sh" ] && grep -q '^prebuild)' "$here/zanagsu/hot-app.sh"; then
     pre=$dir/hot/pre
     prebuild_lock=$state/prebuild.lock
     # The builds only differ by what goes into them: the same crates,
@@ -393,6 +396,7 @@ if [ -z "${GS_BIN:-}" ] && [ "${GATE_NO_BUILD:-}" != 1 ]; then
         { echo "FAIL  build: see $blog"; red_exit " build"; }
     build_s=$(( $(date +%s) - t ))
     echo "ok    build ($build_s s)"
+    [ "${GATE_BUILD_ONLY:-}" = 1 ] && exit 0
     GS_BIN=$dir/release/gentle-shell-gpui
 fi
 GS_BIN=${GS_BIN:-$here/target/dist/gentle-shell-gpui}
