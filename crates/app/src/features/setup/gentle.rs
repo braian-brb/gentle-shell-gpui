@@ -419,7 +419,16 @@ pub fn check_setup(launcher: &Result<Launcher, String>, words: &Words) -> (Statu
     };
     let pin = gentle_ai_pin(root.as_deref());
     let gentle_pi = gs_main.as_ref().map_or(&version.gentle_shell, |(_, v)| v);
-    match marker_state(&config, &home_key(&home), pin.as_deref(), gentle_pi) {
+    let key = home_key(&home);
+    // zanagsu: a setup run by the bundled launcher records the bundled version
+    // even with gs-main around; either one counts as set up.
+    let state = match marker_state(&config, &key, pin.as_deref(), gentle_pi) {
+        Marker::StaleGentlePi { .. } if gentle_pi != &version.gentle_shell => {
+            marker_state(&config, &key, pin.as_deref(), &version.gentle_shell)
+        }
+        state => state,
+    };
+    match state {
         Marker::Match { at } => (
             Status::Ok(format!(
                 "Gentle AI {} {} {}",
@@ -444,7 +453,7 @@ pub fn check_setup(launcher: &Result<Launcher, String>, words: &Words) -> (Statu
                 "{} {}; {} {}",
                 words.setup_stale_gentle_pi,
                 recorded.as_deref().unwrap_or(&words.setup_older_version),
-                version.gentle_shell,
+                gentle_pi,
                 words.setup_is_installed
             )),
             Fix::Auto,
