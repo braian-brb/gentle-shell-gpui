@@ -88,6 +88,8 @@ pub enum PaletteAction {
     ToggleSidebar,
     /// Compact the vertical tab sidebar to its icon rail, or expand it.
     ToggleCompactSidebar,
+    /// zanagsu: Fluid → Smooth → Calm → Still → Fluid, saved.
+    CycleBackdropMotion,
     /// Move through the tab sidebar from the keyboard.
     BrowseTabs,
     OpenFiles,

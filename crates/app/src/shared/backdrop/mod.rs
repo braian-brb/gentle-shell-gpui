@@ -298,6 +298,48 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+    watch_motion_trigger(cx);
+}
+
+/// zanagsu: `$XDG_RUNTIME_DIR/gentle-shell-gpui-motion` holding
+/// fluid|smooth|calm|still applies that motion (saved, as Configuration does)
+/// and is removed: A/B GPU measurements without opening Configuration.
+fn watch_motion_trigger(cx: &mut App) {
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) else {
+        return;
+    };
+    let trigger = std::path::PathBuf::from(dir).join("gentle-shell-gpui-motion");
+    cx.spawn(async move |cx| {
+        // Ends with the build that started it: a hot reload mounts another one.
+        let generation = gentle_keep::mount_generation();
+        loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            if gentle_keep::mount_generation() != generation {
+                return;
+            }
+            let Ok(text) = std::fs::read_to_string(&trigger) else {
+                continue;
+            };
+            let _ = std::fs::remove_file(&trigger);
+            let name = text.trim();
+            let Some(motion) = Motion::ALL
+                .into_iter()
+                .find(|m| m.id().eq_ignore_ascii_case(name))
+            else {
+                eprintln!("Backdrop: unknown motion {name:?} in {}", trigger.display());
+                continue;
+            };
+            cx.update(|cx| set_motion(motion, cx));
+        }
+    })
+    .detach();
+}
+
+/// zanagsu: the next motion, Fluid → Smooth → Calm → Still → Fluid, saved.
+pub fn cycle_motion(cx: &mut App) {
+    let current = motion(cx);
+    let index = Motion::ALL.iter().position(|m| *m == current).unwrap_or(0);
+    set_motion(Motion::ALL[(index + 1) % Motion::ALL.len()], cx);
 }
 
 /// How much scenes move by the person's choice.
