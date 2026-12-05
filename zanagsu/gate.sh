@@ -79,11 +79,12 @@ fi
 # A lane is one word; its steps are separated by commas. A step is an e2e name
 # (zanagsu/e2e-<name>.sh) or <name>:<arg> (zanagsu/e2e-<name>.sh <arg>, for an
 # e2e split in groups). The order here is also the order of the final table.
-lanes=${GATE_LANES:-"hot-daily hot-follow:a hot-follow:b zterm-keys sync live:1 live:2 live:3 chat-media draft:a draft:b draft:c draft:d chat latency"}
+lanes=${GATE_LANES:-"hot-daily hot-follow:a hot-follow:b zterm-keys sync:a sync:b live:1 live:2 live:3 chat-media draft:a draft:b draft:c draft:d chat latency"}
 # Steps (by name) that run under nice -n 10.
 niced=""
 # Steps that run after the lanes, one by one and with nothing else
-# (GATE_ALONE="sync ..."): none. sync (e2e-sync, 250 ms limits) was here: it
+# (GATE_ALONE="sync ..."; the name alone takes sync:a and sync:b): none.
+# sync (e2e-sync, 250 ms limits) was here: it
 # failed every parallel run beside the lanes with a real Claude Code (1-10 s
 # late) until the rail went event-driven (zterm's events wake the Workspace,
 # 100ed465); since then it passes in its lane (3 of 3 full runs, 03/12) and

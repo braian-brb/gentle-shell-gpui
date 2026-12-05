@@ -5,11 +5,16 @@
 # zterm session is ever touched; keys and clicks stay inside the scaffold).
 #
 #   zanagsu/e2e-sync.sh                     (target/debug/gentle-shell-gpui)
+#   zanagsu/e2e-sync.sh a|b                 one half (a: 1 2 5 6 8 9 11; b: 3 4b 7 10 12 13 14,
+#                                           gate steps sync:a and sync:b, each ~half the time)
 #   GS_BIN=target/dist/gentle-shell-gpui zanagsu/e2e-sync.sh
 #   ZTERM_BIN=/path/zterm  KEEP=1 (keeps the tmp dir with the shots)
 #
 # Exits 0 when it passes.
 set -eu
+G=${1:-all}
+case $G in all|a|b) ;; *) echo "usage: $0 [a|b]"; exit 2 ;; esac
+run() { [ "$G" = all ] || [ "$G" = "$1" ]; }
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 GS=$(realpath "${GS_BIN:-$here/target/debug/gentle-shell-gpui}")
@@ -210,8 +215,11 @@ focused() { z ls | jq -r 'select(.focused) | .pane'; }
 # Nothing the person did here: the desktop must not move zterm's focus.
 [ -z "$(focused)" ] || fail "the desktop focused zterm pane $(focused) at startup"
 
-echo "== 1. zterm tab with an agent appears in the desktop: follow tab in <= ${LIMIT_MS} ms"
+# The stand-in claude says its states (4b, 7) only with state-on.
 : >"$tmp/state-on"
+
+if run a; then
+echo "== 1. zterm tab with an agent appears in the desktop: follow tab in <= ${LIMIT_MS} ms"
 out=$(z tab new --space 1 --cwd "$tmp/w1" --run 'claude --model claude-opus-5-5 --effort medium'); pa=$(echo "$out" | jq -r .pane)
 t0=$(uptime_ms)
 ms=$(follow_ms "$pa" "$t0") || fail "follow tab for zterm pane $pa took ${ms} ms (limit ${LIMIT_MS})"
@@ -224,6 +232,8 @@ done
 sleep 1.5
 shot 1-zterm-tab-agent
 
+fi
+if run a; then
 echo "== 2. zterm closes that agent tab: the follow tab is gone in <= ${LIMIT_MS} ms"
 t0=$(date +%s%N)
 z close "$pa" >/dev/null
@@ -240,6 +250,8 @@ sleep 0.5
 [ -z "$(focused)" ] || fail "after zterm closed $pa the desktop focused zterm pane $(focused) by itself"
 echo "   no focus sent at startup nor after zterm's close"
 
+fi
+if run b; then
 echo "== 3. Alt+A in the current space (desktop): its agent opens in zterm <= 6 s"
 s2=$(space_of "$p1")
 out=$(z tab new --space "$s2" --cwd "$tmp/w1"); at=$(echo "$out" | jq -r .pane)
@@ -276,6 +288,8 @@ echo "   zterm focused the Alt+A agent: ${ms} ms"
 sleep 1.5
 shot 3-alt-a
 
+fi
+if run b; then
 echo "== 4b. agent state (working/ask/done/idle) set in zterm is the desktop rail's in <= ${LIMIT_MS} ms"
 for st in working ask done idle; do
     z send "$pa2" "STATE $st" --submit --force >/dev/null
@@ -284,6 +298,8 @@ for st in working ask done idle; do
     echo "   $st: ${ms} ms"
 done
 
+fi
+if run a; then
 echo "== 5. zterm closes a shell's space: the desktop drops it <= 6 s (Alt+W then check)"
 s3=$(space_of "$p3")
 known=$(z ls | jq -r .pane)
@@ -310,6 +326,8 @@ got=$(typed_in E2E-POS1)
 echo "   desktop still sane after external close (checked $(( ($(date +%s%N) - t0) / 1000000 )) ms after)"
 shot 5-external-close
 
+fi
+if run a; then
 echo "== 6. zterm space move renumbers; Alt+U (space 1) lands in the pane that is now first"
 # A zterm before fix/chat-4-zterm has no `ev move`: the rail sees the move at
 # its next read (500 ms), so the limit is that for it.
@@ -325,6 +343,15 @@ got=$(typed_in E2E-MOVED)
 [ "$got" = "$p3" ] || fail "after space move, Alt+U typed in $got, wanted the moved pane $p3"
 shot 6-space-move
 
+fi
+# Group b alone: 7, 10, 12 and 14 count on case 6's move (tres first, w1 in
+# space 2: Alt+I; space 2 tab 2 is case 3's tab); make it, unmeasured.
+if [ "$G" = b ]; then
+    z space move "$(space_of "$p3")" 1 >/dev/null || fail "setup: zterm space move failed"
+    until_is 1 space_of "$p3" || fail "setup: pane $p3 is in space $(space_of "$p3") after the move"
+    until_is 1 sh -c "jq -r --argjson p $p3 '.rows[] | select(.pane == \$p) | .space' '$tmp/link.json'" || fail "setup: the desktop rail never put pane $p3 in space 1"
+fi
+if run b; then
 echo "== 7. a message typed in the desktop chat arrives to the zterm pane exactly once"
 # Show the agent's tab: its space (w1, now 2 after the move: Alt+I), its tab.
 key -M alt i -m alt
@@ -359,6 +386,8 @@ cnt=$(z read "$pa2" 2>/dev/null | grep -c "^GOT E2E-ONCE-uno")
 sleep 1
 shot 4-message-once
 
+fi
+if run a; then
 echo "== 8. a rename in zterm (space, tab) is the desktop rail's in <= ${LIMIT_MS} ms"
 dump_of() { jq -r --argjson p "$1" --arg k "$2" '.rows[] | select(.pane == $p) | .[$k] // "none"' "$tmp/link.json" 2>/dev/null; }
 ls_of() { z ls | jq -r --argjson p "$1" --arg k "$2" 'select(.pane == $p) | .[$k] // "none"'; }
@@ -369,6 +398,8 @@ z tab rename "$p1" zt-tab >/dev/null || fail "zterm tab rename failed"
 ms=$(rwait zt-tab "$LIMIT_MS" dump_of "$p1" name) || fail "the desktop names $p1 $(dump_of "$p1" name) ${ms} ms after zterm renamed its tab"
 echo "   tab rename: ${ms} ms"
 
+fi
+if run a; then
 echo "== 9. a rename in the desktop (Alt+Shift+N / Alt+Shift+R field; GSG_LINK_CMD) is zterm's in <= ${LIMIT_MS} ms"
 key -M alt u -m alt
 key -M alt 1 -m alt
@@ -383,6 +414,8 @@ echo "rename-tab --raro" >"$tmp/link.cmd"
 ms=$(rwait --raro "$LIMIT_MS" ls_of "$p3" label) || fail "a tab name starting with -- did not reach zterm (label $(ls_of "$p3" label))"
 echo "   tab rename to --raro (hook): ${ms} ms"
 
+fi
+if run b; then
 echo "== 10. Alt+2 in the desktop focuses that pane in zterm in <= ${LIMIT_MS} ms"
 key -M alt i -m alt
 want=$(z ls | jq -s -r '[.[] | select(.space == 2 and .tab == 2)][0].pane')
@@ -399,6 +432,8 @@ sleep 1
 [ "$(dump_shown)" = "$p1" ] || fail "focus bounced: the desktop shows $(dump_shown), wanted $p1"
 shot 10-focus
 
+fi
+if run a; then
 echo "== 11. zterm makes a tab with --focus: the desktop shows it once listed, <= 2 s"
 out=$(z tab new --space 2 --cwd "$tmp/w1" --run 'claude --model claude-opus-5-5' --focus); pf=$(echo "$out" | jq -r .pane)
 ms=$(rwait "$pf" 2000 dump_shown) || fail "after zterm tab new --focus ($pf) the desktop shows $(dump_shown) (${ms} ms)"
@@ -406,6 +441,8 @@ echo "   desktop shows the new focused tab: ${ms} ms"
 sleep 1
 [ "$(focused)" = "$pf" ] || fail "zterm focus moved to $(focused) after following $pf"
 
+fi
+if run b; then
 echo "== 12. Alt+X on a working agent's chat asks first: zterm keeps it until confirmed (#47)"
 key -M alt i -m alt
 key -M alt "$(z ls | jq -r --argjson p "$pa2" 'select(.pane == $p) | .tab')" -m alt
@@ -424,6 +461,8 @@ alive "$pa2" || fail "the working agent $pa2 is gone in zterm after Cancel"
 [ "$(follow_pids "$pa2")" = 1 ] || fail "the chat of $pa2 closed after Cancel"
 echo "   working agent kept while asking and after Cancel"
 
+fi
+if run b; then
 echo "== 13. /clear in the agent (SessionStart idle, new session): zterm and the rail name the new .jsonl in <= ${LIMIT_MS} ms"
 if grep -q 'working | ask | done | idle) want_stdin' "$AGENT_STATE"; then
     dump_tp() { jq -r --argjson p "$1" '.rows[] | select(.pane == $p) | .transcript // "none"' "$tmp/link.json" 2>/dev/null; }
@@ -443,6 +482,8 @@ else
     echo "   skipped: $AGENT_STATE does not read the idle hook's session (zterm before fix/chat-4-zterm)"
 fi
 
+fi
+if run b; then
 echo "== 14. the app restarts: the rail keeps the space it chose and the chat in front (#76)"
 sel=$(jq -r '.selected' "$tmp/link.json"); front=$(dump_shown)
 [ "$front" = "$pa2" ] || fail "before the restart the desktop shows $front, wanted the agent $pa2"
@@ -462,4 +503,5 @@ done
 shot 14-restarted
 echo "   after the restart: space $sel chosen, the chat of $pa2 in front"
 
+fi
 echo "OK: sync measured (limit ${LIMIT_MS} ms per change): follow tab open, follow tab close, Alt+A agent + its follow tab, agent states, external close, space move, message once, rename both ways, focus both ways, no focus by itself, focus of a new tab, closing a working agent asks first, /clear names the new session, a restart keeps the rail's space and the chat in front"
