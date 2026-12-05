@@ -72,6 +72,7 @@ struct Acc {
     frames: u64,
     batches: [u64; 7],
     area: [f64; 5],
+    quads_masked: f64,
 }
 
 struct State {
@@ -145,6 +146,10 @@ pub(crate) fn frame(scene: &Scene, viewport: [f32; 2]) -> Option<Skip> {
         let vp_area = (viewport[0] * viewport[1]).max(1.0) as f64;
         let sum = |it: &mut dyn Iterator<Item = f64>| it.sum::<f64>() / vp_area;
         acc.area[0] += sum(&mut scene.quads.iter().map(|q| covered(&q.bounds, 0.0, viewport)));
+        // What the quads rasterize since the vertex shader cuts them to their mask.
+        acc.quads_masked += sum(&mut scene.quads.iter().map(|q| {
+            covered(&q.bounds.intersect(&q.content_mask.bounds), 0.0, viewport)
+        }));
         acc.area[1] += sum(&mut scene
             .shadows
             .iter()
@@ -171,7 +176,7 @@ pub(crate) fn frame(scene: &Scene, viewport: [f32; 2]) -> Option<Skip> {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let line = format!(
-                "t={ts} fps={:.1} vp={}x{} batches quads={:.1} shadows={:.1} paths={:.1} underlines={:.1} mono={:.1} subpx={:.1} poly={:.1} path_clears={:.1} | overdraw quads={:.2} shadows={:.2} paths={:.2} underlines={:.2} sprites={:.2} total={:.2} | skip={}\n",
+                "t={ts} fps={:.1} vp={}x{} batches quads={:.1} shadows={:.1} paths={:.1} underlines={:.1} mono={:.1} subpx={:.1} poly={:.1} path_clears={:.1} | overdraw quads={:.2} (masked {:.2}) shadows={:.2} paths={:.2} underlines={:.2} sprites={:.2} total={:.2} | skip={}\n",
                 acc.frames as f64 / elapsed.as_secs_f64(),
                 viewport[0],
                 viewport[1],
@@ -184,6 +189,7 @@ pub(crate) fn frame(scene: &Scene, viewport: [f32; 2]) -> Option<Skip> {
                 b(6),
                 b(2),
                 a(0),
+                acc.quads_masked / n,
                 a(1),
                 a(2),
                 a(3),
