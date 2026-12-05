@@ -1493,7 +1493,12 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, clear_color)
+        self.record_frame(
+            scene,
+            target_view,
+            clear_color,
+            [size.width.0 as f32, size.height.0 as f32],
+        )
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
@@ -1505,7 +1510,9 @@ impl WgpuRendererCore {
         scene: &Scene,
         frame_view: &wgpu::TextureView,
         clear_color: wgpu::Color,
+        viewport: [f32; 2],
     ) -> Result<wgpu::SubmissionIndex> {
+        let skip = crate::gpuprof::frame(scene, viewport).unwrap_or_default();
         let mut instance_offset = 0;
         let instance_bindings = self
             .write_instances(scene, &mut instance_offset)
@@ -1548,19 +1555,19 @@ impl WgpuRendererCore {
 
             for batch in scene.batches() {
                 match batch {
-                    PrimitiveBatch::Quads(range) => self.draw_instances(
+                    PrimitiveBatch::Quads(range) if !skip.quads => self.draw_instances(
                         &instance_bindings.quads,
                         &self.resources().pipelines.quads,
                         instance_range(range),
                         &mut pass,
                     ),
-                    PrimitiveBatch::Shadows(range) => self.draw_instances(
+                    PrimitiveBatch::Shadows(range) if !skip.shadows => self.draw_instances(
                         &instance_bindings.shadows,
                         &self.resources().pipelines.shadows,
                         instance_range(range),
                         &mut pass,
                     ),
-                    PrimitiveBatch::Paths(range) => {
+                    PrimitiveBatch::Paths(range) if !skip.paths => {
                         let paths = &scene.paths[range];
                         if paths.is_empty() {
                             continue;
@@ -1596,13 +1603,13 @@ impl WgpuRendererCore {
                             )?;
                         }
                     }
-                    PrimitiveBatch::Underlines(range) => self.draw_instances(
+                    PrimitiveBatch::Underlines(range) if !skip.underlines => self.draw_instances(
                         &instance_bindings.underlines,
                         &self.resources().pipelines.underlines,
                         instance_range(range),
                         &mut pass,
                     ),
-                    PrimitiveBatch::MonochromeSprites { texture_id, range } => {
+                    PrimitiveBatch::MonochromeSprites { texture_id, range } if !skip.sprites => {
                         self.draw_sprites(
                             &instance_bindings.monochrome_sprites,
                             texture_id,
@@ -1611,7 +1618,7 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    PrimitiveBatch::SubpixelSprites { texture_id, range } => {
+                    PrimitiveBatch::SubpixelSprites { texture_id, range } if !skip.sprites => {
                         let resources = self.resources();
                         self.draw_sprites(
                             &instance_bindings.subpixel_sprites,
@@ -1625,7 +1632,7 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    PrimitiveBatch::PolychromeSprites { texture_id, range } => {
+                    PrimitiveBatch::PolychromeSprites { texture_id, range } if !skip.sprites => {
                         self.draw_sprites(
                             &instance_bindings.polychrome_sprites,
                             texture_id,
@@ -1637,6 +1644,8 @@ impl WgpuRendererCore {
                     // Surfaces are macOS-only for video playback and are not
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
+                    // Skipped by the gpuprof A/B switch.
+                    _ => {}
                 }
             }
         }
