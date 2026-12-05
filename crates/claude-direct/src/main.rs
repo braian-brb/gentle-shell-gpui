@@ -17,6 +17,7 @@ mod models;
 mod permissions;
 mod questions;
 mod resume;
+mod suggest; // zanagsu: a followed pane's next-prompt guess
 mod tower;
 mod usage;
 

@@ -52,6 +52,7 @@ impl SessionView {
     /// user's own attachments are judged first, then the disk (off the UI
     /// thread), then the backend.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_suggestion(None, window, cx);
         if self.fork_pending {
             let waiting = language::text(cx, "session.submit.fork_pending");
             self.note(waiting, cx);
