@@ -554,6 +554,9 @@ pub struct Workspace {
         Entity<crate::features::agents_dock::AgentsDock>,
         Subscription,
     )>,
+    /// The right sidebar shows the integration queue panel.
+    sidebar_cola_active: bool,
+    sidebar_cola: Option<(Entity<crate::features::cola::ColaPanel>, Subscription)>,
     sidebar_history_active: bool,
     sidebar_history: Option<(PathBuf, Entity<crate::features::history::HistoryView>)>,
     sidebar_visible: bool,
@@ -797,6 +800,8 @@ impl Workspace {
             sidebar_memory: None,
             sidebar_agents_active: presentation.dock == LayoutTool::Agents,
             sidebar_agents: None,
+            sidebar_cola_active: presentation.dock == LayoutTool::Cola,
+            sidebar_cola: None,
             sidebar_history_active: presentation.dock == LayoutTool::History,
             sidebar_history: None,
             sidebar_visible: presentation.sidebar_visible,
@@ -1017,6 +1022,8 @@ impl Workspace {
             self.ensure_sidebar_history(self.root(), window, cx);
         } else if self.sidebar_agents_active {
             self.ensure_sidebar_agents(window, cx);
+        } else if self.sidebar_cola_active {
+            self.ensure_sidebar_cola(window, cx);
         }
         cx.notify();
     }

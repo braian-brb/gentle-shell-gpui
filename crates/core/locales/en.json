@@ -3288,6 +3288,7 @@
   "settings.appearance.layout.tool.sessions": "Sessions",
   "settings.appearance.layout.tool.providers": "Providers",
   "settings.appearance.layout.tool.configuration": "Configuration",
+  "settings.appearance.layout.tool.cola": "Queue",
   "settings.appearance.layout.placement.title": "Title bar",
   "settings.appearance.layout.placement.left": "Left rail",
   "settings.appearance.layout.placement.right": "Right rail",

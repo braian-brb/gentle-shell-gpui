@@ -28,8 +28,6 @@ pub struct Vivo {
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Repo {
     pub repo: String,
-    #[serde(default)]
-    pub worker: bool,
     pub paso: Option<String>,
     pub paso_desde: Option<i64>,
     #[serde(default)]
@@ -38,8 +36,6 @@ pub struct Repo {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Pedido {
-    #[serde(default)]
-    pub id: String,
     #[serde(default)]
     pub repo: String,
     #[serde(default)]
@@ -54,8 +50,6 @@ pub struct Pedido {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Estado {
-    #[serde(default)]
-    pub ahora: i64,
     #[serde(default)]
     pub repos: Vec<Repo>,
     #[serde(default)]
@@ -165,9 +159,9 @@ impl ColaPanel {
 
     /// Something is in flight: the rail icon shows a dot.
     pub fn en_curso(&self) -> bool {
-        self.estado.as_ref().is_some_and(|e| {
-            !e.en_curso.is_empty() || e.repos.iter().any(|r| r.paso.is_some())
-        })
+        self.estado
+            .as_ref()
+            .is_some_and(|e| !e.en_curso.is_empty() || e.repos.iter().any(|r| r.paso.is_some()))
     }
 
     fn seccion(titulo: impl Into<SharedString>) -> Div {
@@ -408,7 +402,11 @@ impl Render for ColaPanel {
             .min_h_0()
             .child(
                 ui::screen_header()
-                    .child(Icon::new(IconName::Route).small().text_color(ui::muted()))
+                    .child(
+                        Icon::new(IconName::GitMerge)
+                            .small()
+                            .text_color(ui::muted()),
+                    )
                     .child(
                         div()
                             .flex_1()
