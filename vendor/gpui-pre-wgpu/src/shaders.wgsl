@@ -195,6 +195,20 @@ fn distance_from_clip_rect_impl(position: vec2<f32>, clip_bounds: Bounds) -> vec
     return vec4<f32>(tl.x, br.x, tl.y, br.y);
 }
 
+// zanagsu: `bounds` cut to `clip_bounds`. Without `clip_distance` the mask
+// is applied per fragment, so a quad drew (and threw away) every pixel of its
+// whole bounds: emitting the clipped rect only rasterizes what can show. The
+// fragment shaders work from the primitive's own bounds and the pixel
+// position, so the picture is the same.
+fn clipped_bounds(bounds: Bounds, clip_bounds: Bounds) -> Bounds {
+    let lo = max(bounds.origin, clip_bounds.origin);
+    let hi = min(bounds.origin + bounds.size, clip_bounds.origin + clip_bounds.size);
+    var out: Bounds;
+    out.origin = lo;
+    out.size = max(hi - lo, vec2<f32>(0.0));
+    return out;
+}
+
 fn distance_from_clip_rect(unit_vertex: vec2<f32>, bounds: Bounds, clip_bounds: Bounds) -> vec4<f32> {
     let position = unit_vertex * vec2<f32>(bounds.size) + bounds.origin;
     return distance_from_clip_rect_impl(position, clip_bounds);
@@ -543,8 +557,9 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
     let quad = load_quad(instance_id);
 
+    let geometry = clipped_bounds(quad.bounds, quad.content_mask);
     var out = QuadVarying();
-    out.position = to_device_position(unit_vertex, quad.bounds);
+    out.position = to_device_position(unit_vertex, geometry);
 
     let gradient = prepare_gradient_color(
         quad.background.tag,
@@ -557,7 +572,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     out.background_color1 = gradient.color1;
     out.border_color = hsla_to_rgba(quad.border_color);
     out.quad_id = instance_id;
-    out.clip_distances = distance_from_clip_rect(unit_vertex, quad.bounds, quad.content_mask);
+    out.clip_distances = distance_from_clip_rect(unit_vertex, geometry, quad.content_mask);
     return out;
 }
 
@@ -987,6 +1002,7 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
         geometry.origin -= vec2<f32>(margin);
         geometry.size += 2.0 * vec2<f32>(margin);
     }
+    geometry = clipped_bounds(geometry, shadow.content_mask);
 
     var out = ShadowVarying();
     out.position = to_device_position(unit_vertex, geometry);
