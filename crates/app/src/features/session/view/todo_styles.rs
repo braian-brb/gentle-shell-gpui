@@ -581,7 +581,7 @@ impl SessionView {
                 .child(
                     v_flex()
                         .w_full()
-                        .max_w(rems(720. / 16.))
+                        .max_w(crate::features::session::chat_width::composer_max())
                         .overflow_hidden()
                         .rounded_xl()
                         .bg(ui::popover_bg())
@@ -914,7 +914,7 @@ impl SessionView {
             v_flex()
                 .debug_selector(|| "todo-card".into())
                 .w_full()
-                .max_w(rems(720. / 16.))
+                .max_w(crate::features::session::chat_width::composer_max())
                 .mb_2()
                 .p_3()
                 .gap_2()
