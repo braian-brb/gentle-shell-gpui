@@ -865,7 +865,7 @@ pub fn commands() -> Value {
 
 /// The `capabilities` answer for a tab that follows a pane's session: the
 /// permission mode is Claude Code's own, read from its records and set with
-/// shift+tab in the pane; `permissionModes` lists the wire modes the tab
+/// alt+m in the pane; `permissionModes` lists the wire modes the tab
 /// takes, in the order Claude Code cycles them.
 pub fn follow_capabilities() -> Value {
     let mut capabilities = Desktop::capabilities();
