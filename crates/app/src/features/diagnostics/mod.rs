@@ -8,6 +8,10 @@
 //! (subagents, jobs, tools), and how long each tab's backend took to start
 //! (its [`StartupClock`], and the login PATH read). Nothing leaves the
 //! machine; `--diagnostics-report [FILE]` ranks a recording.
+//! zanagsu: for agents, the file `$XDG_RUNTIME_DIR/gentle-shell-gpui-diag`
+//! (`/tmp/gentle-shell-gpui-diag-$UID` without it) starts a recording while it
+//! exists (checked every 2 s, its path written to `<that file>.path`); removing
+//! it stops it, never one started from the UI ([`watch_trigger`]).
 
 pub mod crash;
 
@@ -171,6 +175,65 @@ pub fn start(cx: &mut App) {
     {
         eprintln!("Diagnostics: {error}");
     }
+    watch_trigger(cx);
+}
+
+/// zanagsu: the trigger file (module doc) and the `.path` file next to it.
+fn trigger_paths() -> (PathBuf, PathBuf) {
+    let base = match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("gentle-shell-gpui-diag"),
+        None => {
+            use std::os::unix::fs::MetadataExt as _;
+            let uid = std::fs::metadata("/proc/self").map_or(0, |m| m.uid());
+            PathBuf::from(format!("/tmp/gentle-shell-gpui-diag-{uid}"))
+        }
+    };
+    let mut path = base.clone().into_os_string();
+    path.push(".path");
+    (base, PathBuf::from(path))
+}
+
+/// The recording the trigger file started (only that one is stopped by it).
+struct TriggerStarted(Option<PathBuf>);
+
+impl Global for TriggerStarted {}
+
+/// zanagsu: every 2 s one `metadata()` of the trigger file: present and no
+/// recording starts one; gone stops the one it started. No refresh, no frames.
+fn watch_trigger(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let (trigger, path_file) = trigger_paths();
+        // Ends with the build that started it: a hot reload mounts another one.
+        let generation = gentle_keep::mount_generation();
+        loop {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            if gentle_keep::mount_generation() != generation {
+                return;
+            }
+            let present = std::fs::metadata(&trigger).is_ok();
+            cx.update(|cx| {
+                let running = recording(cx).map(Path::to_path_buf);
+                let ours = cx
+                    .try_global::<TriggerStarted>()
+                    .and_then(|t| t.0.clone());
+                if present && running.is_none() {
+                    match start_recording(cx) {
+                        Ok(path) => {
+                            let _ = std::fs::write(&path_file, format!("{}\n", path.display()));
+                            cx.set_global(TriggerStarted(Some(path)));
+                        }
+                        Err(error) => eprintln!("Diagnostics: {error}"),
+                    }
+                } else if !present && ours.is_some() {
+                    if running.is_some() && running == ours {
+                        stop_recording(cx);
+                    }
+                    cx.set_global(TriggerStarted(None));
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 /// Start a new recording (ending any running one); its file's path.
