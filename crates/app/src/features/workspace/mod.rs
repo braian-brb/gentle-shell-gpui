@@ -730,6 +730,8 @@ impl Workspace {
             cx.observe_global::<crate::features::app_update::AppUpdate>(|_, cx| cx.notify()),
             // The water reminder paints over the window while it shows.
             cx.observe_global::<crate::features::hydration::Hydration>(|_, cx| cx.notify()),
+            // The rail's queue dot follows the app-wide queue read.
+            cx.observe_global::<crate::features::cola::ColaEstado>(|_, cx| cx.notify()),
             // A language chosen later is read again where the tab bar kept what
             // it last read (a title, a brief, the tab search's prompt): the
             // title poll would get to the titles a second later, and the

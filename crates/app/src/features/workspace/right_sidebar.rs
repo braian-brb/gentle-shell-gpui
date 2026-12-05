@@ -628,12 +628,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.shortcut_selected(tool, cx);
-        // Queue: a dot while something is in flight (once the panel exists).
-        let busy = tool == LayoutTool::Cola
-            && self
-                .sidebar_cola
-                .as_ref()
-                .is_some_and(|(view, _)| view.read(cx).en_curso());
+        // Queue: a dot while something is in flight (the app-wide poll, panel or not).
+        let busy = tool == LayoutTool::Cola && crate::features::cola::ColaEstado::busy(cx);
         let size = if placement == ToolPlacement::Title {
             28.
         } else {
