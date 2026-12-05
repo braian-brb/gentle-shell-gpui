@@ -459,7 +459,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_toggle_zterm_chat))
-            .on_action(cx.listener(Self::on_toggle_zterm_chat))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_compact_sidebar))
             .on_action(cx.listener(Self::on_browse_tabs))
