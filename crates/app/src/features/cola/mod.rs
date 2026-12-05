@@ -35,6 +35,8 @@ pub struct Repo {
     pub paso: Option<String>,
     pub paso_desde: Option<i64>,
     #[serde(default)]
+    pub pronto_s: Option<i64>,
+    #[serde(default)]
     pub vivo: Vivo,
 }
 
@@ -272,6 +274,35 @@ impl ColaPanel {
                 (Some(paso), None) => language::text(cx, clave_paso(paso)).to_string(),
                 _ => String::new(),
             };
+            // Vivo primero: si el vivo pronto del lote ya está y el gate corre,
+            // la fila dice «✓ vivo en 20s · gate 2m55s» en vez de paso y total.
+            let pronto = repo
+                .and_then(|r| r.pronto_s)
+                .filter(|_| matches!(paso.as_deref(), Some("probar" | "subir")));
+            if let Some(pronto) = pronto {
+                let gate = desde.map(|d| dur(now - d)).unwrap_or_default();
+                col = col.child(
+                    v_flex()
+                        .child(Self::fila(&p.repo, &p.rama, String::new()))
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .pl_2()
+                                .text_xs()
+                                .child(div().text_color(ui::success()).child(format!(
+                                    "✓ {} {}",
+                                    language::text(cx, "cola.live_in"),
+                                    dur(pronto)
+                                )))
+                                .child(div().text_color(ui::muted()).child(format!(
+                                    "· {} {}",
+                                    language::text(cx, "cola.gate"),
+                                    gate
+                                ))),
+                        ),
+                );
+                continue;
+            }
             col = col.child(
                 v_flex()
                     .child(Self::fila(
