@@ -3687,10 +3687,15 @@ fn join_live(lines: &[String], width: usize) -> String {
                 .split_whitespace()
                 .next()
                 .map_or(0, |w| w.chars().count());
+            // zanagsu: a row Claude Code cut at the width ends in `…` (a long
+            // diff row under a tool, a table row): it fills the row like a
+            // wrapped one, but the next row is its own line. Joining them
+            // glued a `.md` diff's table rows into one paragraph.
             let wrapped = !fenced
                 && !fence
                 && !line.trim().is_empty()
                 && !above.trim().is_empty()
+                && !above.trim_end().ends_with('…')
                 && !item(line)
                 && indent(line) >= indent(above)
                 && above.chars().count() + 1 + first_word > width;
