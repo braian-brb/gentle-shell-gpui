@@ -1597,7 +1597,7 @@ impl Follow {
         // and the tool call after it went to an empty row of its own).
         if let Some((head, text)) = &item
             && Some(head) != self.settled_head.as_ref()
-            && same_bare_answer(text, &self.stream.recorded)
+            && same_bare_answer(text, &self.stream.recorded, &self.stream.recorded_words)
         {
             self.settled_head = Some(head.clone());
         }
@@ -3130,6 +3130,8 @@ struct Stream {
     /// zanagsu #3: kept already [`bare`]: the live read compared it on every
     /// tick, bare-ing the whole turn's text each time.
     recorded: String,
+    /// zanagsu: the [`words`] of those texts, for [`same_words`].
+    recorded_words: HashSet<String>,
 }
 
 impl Stream {
@@ -3150,6 +3152,7 @@ impl Stream {
             if !is_tool_result(record) {
                 self.kept = None;
                 self.recorded.clear();
+                self.recorded_words.clear();
             }
         }
         // A slash command is two records, the call and what it printed: the
@@ -3324,6 +3327,7 @@ impl Stream {
                     events.push(self.update(index, "text_delta", json!({"delta": text})));
                     events.push(self.update(index, "text_end", json!({"content": text})));
                     self.recorded.push_str(&bare(&text));
+                    self.recorded_words.extend(words(&text));
                     self.blocks.push(json!({"type": "text", "text": text}));
                 }
                 Some("thinking") => {
@@ -3769,6 +3773,7 @@ fn bare(text: &str) -> String {
 /// same answer: one holds the other, or they start alike (the screen draws no
 /// markdown, may wrap a line twice or show only part of a long answer).
 fn kept_answer(kept: &str, record: &str) -> bool {
+    let (kept_text, record_text) = (kept, record);
     let (kept, record) = (bare(kept), bare(record));
     if kept.is_empty() || record.is_empty() {
         return false;
@@ -3782,21 +3787,51 @@ fn kept_answer(kept: &str, record: &str) -> bool {
         .take_while(|(a, b)| a == b)
         .count();
     common >= kept.chars().count().min(record.chars().count()).min(24)
+        || same_words(&kept_text, &words(record_text))
 }
 
 /// zanagsu: the pane's live text and a record's text are the same answer:
 /// one holds the other once both are [`bare`] (the screen may show only the
 /// end of a long one, or the record the end of what scrolled).
 fn same_answer(screen: &str, record: &str) -> bool {
-    same_bare_answer(screen, &bare(record))
+    same_bare_answer(screen, &bare(record), &words(record))
 }
 
-/// zanagsu #3: [`same_answer`] with the record already [`bare`].
-fn same_bare_answer(screen: &str, record: &str) -> bool {
-    let screen = bare(screen);
-    !screen.is_empty()
+/// zanagsu #3: [`same_answer`] with the record already [`bare`] (and its
+/// [`words`]).
+fn same_bare_answer(screen: &str, record: &str, record_words: &HashSet<String>) -> bool {
+    let bare_screen = bare(screen);
+    !bare_screen.is_empty()
         && !record.is_empty()
-        && (record.contains(&screen) || screen.contains(record))
+        && (record.contains(&bare_screen)
+            || bare_screen.contains(record)
+            || same_words(screen, record_words))
+}
+
+/// zanagsu: a text's words of 3 or more letters and digits, each [`bare`].
+fn words(text: &str) -> HashSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(bare)
+        .filter(|word| word.chars().count() >= 3)
+        .collect()
+}
+
+/// zanagsu: the screen's text is the record's even out of order: at least 90 %
+/// of its words (8 or more) are the record's. A table cell the screen splits
+/// over rows (row 1 holds the first piece of each column, row 2 the second)
+/// and the section numbers reply-style adds broke both `contains` and the
+/// common prefix, and the answer stayed as the screen's copy.
+fn same_words(screen: &str, record_words: &HashSet<String>) -> bool {
+    let screen: Vec<String> = screen
+        .split(|c: char| !c.is_alphanumeric())
+        .map(bare)
+        .filter(|word| word.chars().count() >= 3)
+        .collect();
+    if screen.len() < 8 {
+        return false;
+    }
+    let hits = screen.iter().filter(|word| record_words.contains(*word)).count();
+    hits * 10 >= screen.len() * 9
 }
 
 /// zanagsu: whether `text` (the pane's live item) is one of the texts of the
@@ -4086,6 +4121,32 @@ fn records_of(path: &std::path::Path) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// zanagsu: a reply-style table the screen splits over rows (and numbers)
+    /// is still the record's answer: the record replaces the live copy.
+    #[test]
+    fn follow_split_table_is_the_record_answer() {
+        let record = "**Síntesis · cambios**\n\n\
+            | Qué | Dónde | Estado |\n|---|---|---|\n\
+            | Arreglo del criterio de coincidencia | `crates/claude-direct/src/follow.rs` | `✓ hecho` |\n\
+            | Prueba unitaria nueva | módulo tests | `✓ hecho` |";
+        let screen = "1. Síntesis · cambios\n\
+            ┌──────────────┬─────────────┬────────┐\n\
+            │ Qué          │ Dónde       │ Estado │\n\
+            ├──────────────┼─────────────┼────────┤\n\
+            │ Arreglo del  │ crates/     │ ✓ hecho│\n\
+            │ criterio de  │ claude-     │        │\n\
+            │ coincidencia │ direct/src/ │        │\n\
+            │              │ follow.rs   │        │\n\
+            ├──────────────┼─────────────┼────────┤\n\
+            │ Prueba       │ módulo      │ ✓ hecho│\n\
+            │ unitaria     │ tests       │        │\n\
+            │ nueva        │             │        │\n\
+            └──────────────┴─────────────┴────────┘";
+        assert!(kept_answer(screen, record));
+        assert!(same_answer(screen, record));
+        assert!(!same_answer(screen, "Otra respuesta distinta, con otra tabla y otras palabras sueltas acá."));
+    }
     use anyhow::anyhow;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
