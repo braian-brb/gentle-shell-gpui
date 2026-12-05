@@ -6,11 +6,16 @@
 # where the typing landed (focus on a zterm pane, not on a stray desktop tab).
 #
 #   zanagsu/e2e-zterm-keys.sh                 (target/debug/gentle-shell-gpui)
+#   zanagsu/e2e-zterm-keys.sh a|b             one half (a: 1 1b 2 3 4; b: 5 6 7 8, gate steps
+#                                             zterm-keys:a and zterm-keys:b)
 #   GS_BIN=target/dist/gentle-shell-gpui zanagsu/e2e-zterm-keys.sh
 #   ZTERM_BIN=/path/zterm  KEEP=1 (keeps the tmp dir with the shots)
 #
 # Run outside Claude Code's sandbox (sway wants /dev/dri). Exits 0 when it passes.
 set -eu
+G=${1:-all}
+case $G in all|a|b) ;; *) echo "usage: $0 [a|b]"; exit 2 ;; esac
+run() { [ "$G" = all ] || [ "$G" = "$1" ]; }
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 GS=$(realpath "${GS_BIN:-$here/target/debug/gentle-shell-gpui}")
@@ -155,6 +160,7 @@ space_of() { z ls | jq -r --argjson p "$1" 'select(.pane == $p) | .space'; }
 first_pane_of() { z ls | jq -s -r --arg n "$1" '[.[] | select(.space_name == $n)][0].pane'; }
 p1=$(first_pane_of w1); p2=$(first_pane_of dos); p3=$(first_pane_of tres)
 
+if run a; then
 echo "== 1. Alt+U shows space 1, typing lands in its pane ($p1)"
 key -M alt u -m alt
 got=$(typed_in E2E-UNO)
@@ -226,6 +232,23 @@ got=$(typed_in E2E-TRES)
 [ "$got" = "$p3" ] || fail "after Alt+Q typed in pane $got, wanted space 3's pane $p3"
 shot 4-alt-q
 
+fi
+# Group b alone: 5-8 count spaces from case 4's end (only space 3, shown and
+# focused). zterm closes spaces 1 and 2 itself (no keys), then Alt+U shows it.
+if [ "$G" = b ]; then
+    z close "$p1" >/dev/null; z close "$p2" >/dev/null
+    until_is 1 spaces || fail "setup: zterm still has $(spaces) spaces after closing panes $p1 and $p2"
+    sleep 1 # the desktop reads the renumbered spaces
+    key -M alt u -m alt
+    got=$(typed_in E2E-TRES)
+    if [ "$got" != "$p3" ]; then # the Alt+U itself may have been dropped
+        key -M alt u -m alt
+        got=$(typed_in E2E-TRES2)
+    fi
+    [ "$got" = "$p3" ] || fail "setup: after Alt+U typed in pane $got, wanted space 3's pane $p3"
+fi
+if run b; then
+
 echo "== 5. Alt+A from space 3's shell opens the agent in zterm, in that space and folder"
 s3=$(space_of "$p3")
 key -M alt a -m alt
@@ -283,5 +306,7 @@ echo "   chat $(( ($(date +%s%N) - t0) / 1000000 )) ms after Enter"
 [ "$(agent_of "$pq")" = none ] || fail "step 8 is not testing the no-hook path: zterm lists pane $pq as $(agent_of "$pq")"
 sleep 1
 shot 8-claude-no-hook
+fi
 
-echo "OK: Alt+U, Alt+D/W/V/F/S to the shell, Alt+Shift+X, Alt+2, Alt+Shift+W, Alt+Q, Alt+A, Alt+A in a new space and claude typed in a shell (with and without its hook) act on zterm and keep focus on its pane"
+[ "$G" = all ] && echo "OK: Alt+U, Alt+D/W/V/F/S to the shell, Alt+Shift+X, Alt+2, Alt+Shift+W, Alt+Q, Alt+A, Alt+A in a new space and claude typed in a shell (with and without its hook) act on zterm and keep focus on its pane"
+[ "$G" = all ] || echo "OK: group $G"
