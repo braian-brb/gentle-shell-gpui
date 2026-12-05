@@ -2698,7 +2698,7 @@ fn footer_mode(screen: &str) -> &'static str {
     // default); plain Claude Code, its `⏵⏵ … on` pill at the line's start
     // (`⏸ plan mode on` for plan).
     let footer = footer_lines(screen);
-    let has =|bar: &str, pill: &str| {
+    let has = |bar: &str, pill: &str| {
         footer.iter().any(|line| {
             line.contains(&format!("│ {bar}"))
                 || (line.starts_with(['⏵', '⏸']) && line.to_lowercase().contains(pill))
