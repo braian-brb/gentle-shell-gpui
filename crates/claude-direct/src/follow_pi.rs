@@ -114,6 +114,7 @@ impl FollowPi {
                     self.on_event(&event, &mut out)?
                 }
                 Ok(Incoming::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok(Incoming::Suggestion(..)) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             self.tail(&mut out)?;

@@ -36,6 +36,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # which zed-xim 0.4.0-zed (`^0.3`) can't use; no 0.3.x fix is published:
 # https://github.com/Riey/xim-rs/issues/57
 xim-ctext = { path = "vendor/xim-ctext" }
+# Path pass without MSAA by default (GSG_PATH_MSAA=2|4 to bring it back): the
+# full-window 4x pass weighed on the Radeon 610M iGPU. See wgpu_renderer.rs.
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 
 [profile.dev]
 debug = "line-tables-only"

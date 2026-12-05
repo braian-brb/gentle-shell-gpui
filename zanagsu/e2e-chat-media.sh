@@ -61,6 +61,13 @@ cat >"$tmp/bin/claude" <<'EOF'
 #!/bin/bash
 T=__T__; TMP=__TMP__
 
+# zanagsu: the desktop also runs `claude -p` for the next-prompt guess once a
+# turn ends. That one is a one-shot: it prints the guess and exits without
+# touching the transcript of this pane (the interactive run owns it).
+case " $* " in
+  *" -p "*) echo "y ahora qué hacemos"; exit 0 ;;
+esac
+
 ts() { date -u +%Y-%m-%dT%H:%M:%S.000Z; }
 rec() { printf '%s\n' "$1" >>"$T"; }
 state() { printf '{"session_id":"e2e-sess","transcript_path":"%s"}' "$T" | ZTERM_AGENT_PID=$$ "$HOME/.local/bin/zterm-agent-state" claude "$1"; }

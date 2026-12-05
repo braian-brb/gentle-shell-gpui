@@ -330,10 +330,6 @@ pub fn run(
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
             window_min_size: Some(size(px(720.), px(480.))),
-            // Fluidez 60: no 30 fps cap while another window has the focus
-            // (the desktop is watched while typing in zterm) or in power saver.
-            inactive_frame_interval: None,
-            low_power_frame_interval: None,
             // Fluidez 60: no thermal 16.7 ms interval; the desktop follows the
             // monitor's rate (DP-4 at 75 Hz) instead of capping at 60.
             thermal_frame_interval: None,

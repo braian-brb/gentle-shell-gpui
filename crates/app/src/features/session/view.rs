@@ -2982,6 +2982,11 @@ fn trace_first_paint(items: usize) {
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         trace_first_paint(self.transcript.items.len());
+        if std::mem::take(&mut self.placeholder_stale) {
+            let placeholder = self.composer_placeholder(cx);
+            self.composer
+                .update(cx, |c, cx| c.set_placeholder(placeholder, window, cx));
+        }
         crate::shared::diagnostics::render("SessionView");
         #[cfg(test)]
         RENDERS.with(|renders| renders.set(renders.get() + 1));

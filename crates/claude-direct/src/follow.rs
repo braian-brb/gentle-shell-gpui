@@ -88,6 +88,8 @@ pub(crate) enum Incoming {
     State(Box<PaneEvent>),
     /// Our stdin closed: the app is done with this tab.
     Closed,
+    /// zanagsu: the next-prompt guess for the turn counted by `.0`.
+    Suggestion(u64, String),
 }
 
 pub fn run(options: Options) -> Result<()> {
@@ -208,6 +210,12 @@ pub struct Follow {
     /// labels as one dialog, which answered only that one.
     question_wait: Option<(Ask, Instant)>,
     last_text: String,
+    /// zanagsu: the person's last prompt, for the next-prompt guess.
+    last_prompt: String,
+    /// zanagsu: turns begun; a guess for an older one is dropped.
+    suggestion_turn: u64,
+    /// zanagsu: the history was seeded: turns that end now are live.
+    live: bool,
     /// zanagsu: the token use the last assistant message reported (Pi's
     /// shape), for the context ring: what the conversation costs the window.
     usage_last: Value,
@@ -294,6 +302,9 @@ impl Follow {
             permission_mode: None,
             question_wait: None,
             last_text: String::new(),
+            last_prompt: String::new(),
+            suggestion_turn: 0,
+            live: false,
             usage_last: Value::Null,
             sums: (0, 0, 0, 0),
             summed: HashSet::new(),
@@ -328,6 +339,7 @@ impl Follow {
         let stdout = std::io::stdout();
         let mut out = stdout.lock();
         self.seed_from_list(&mut out)?;
+        self.live = true;
         loop {
             let got = receiver.recv_timeout(self.poll());
             self.quiet_rounds = match got {
@@ -344,6 +356,12 @@ impl Follow {
                         break;
                     }
                     self.on_event(&event, &mut out)?
+                }
+                Ok(Incoming::Suggestion(turn, text)) => {
+                    if turn == self.suggestion_turn {
+                        let event = json!({"type": "prompt_suggestion", "suggestion": text});
+                        self.write(&mut out, &event)?;
+                    }
                 }
                 Ok(Incoming::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -560,9 +578,36 @@ impl Follow {
                     self.last_text = text;
                 }
             }
+            match event["type"].as_str() {
+                Some("message_start") if event["message"]["role"] == "user" => {
+                    let text = text_of(&event["message"]["content"]);
+                    if !text.trim().is_empty() {
+                        self.last_prompt = text;
+                    }
+                }
+                Some("agent_start") => self.suggestion_turn += 1,
+                Some("agent_settled") if event["aborted"] != true => self.suggest(),
+                _ => {}
+            }
             self.write_at(out, event, stamp)?;
         }
         Ok(())
+    }
+
+    /// zanagsu: guess the next prompt off the loop (`suggest::guess`); it
+    /// comes back as `Incoming::Suggestion`. Only a turn ended live asks: a
+    /// history replayed on opening the tab does not.
+    fn suggest(&self) {
+        if !self.live || self.last_prompt.is_empty() || self.last_text.is_empty() {
+            return;
+        }
+        let (turn, sender) = (self.suggestion_turn, self.sender.clone());
+        let (prompt, answer) = (self.last_prompt.clone(), self.last_text.clone());
+        std::thread::spawn(move || {
+            if let Some(text) = crate::suggest::guess(&prompt, &answer) {
+                let _ = sender.send(Incoming::Suggestion(turn, text));
+            }
+        });
     }
 
     fn respond(
@@ -833,7 +878,7 @@ impl Follow {
     fn thinking_level(&self) -> String {
         self.effort
             .clone()
-            .or_else(settings_effort)
+            .or_else(|| settings_effort(&self.model))
             .unwrap_or_else(|| "high".to_string())
     }
 
@@ -1597,7 +1642,7 @@ impl Follow {
         // and the tool call after it went to an empty row of its own).
         if let Some((head, text)) = &item
             && Some(head) != self.settled_head.as_ref()
-            && same_bare_answer(text, &self.stream.recorded)
+            && same_bare_answer(text, &self.stream.recorded, &self.stream.recorded_words)
         {
             self.settled_head = Some(head.clone());
         }
@@ -2498,22 +2543,31 @@ fn settings_model_1m() -> bool {
     settings_facts().0
 }
 
-/// zanagsu: the `effortLevel` Claude Code's settings keep.
-fn settings_effort() -> Option<String> {
-    settings_facts().1
+/// zanagsu: the `effortLevel` Claude Code's settings keep for `model`: the
+/// one under `modelSettings.<model>` (what Claude Code opens that model on),
+/// else the top-level one.
+fn settings_effort(model: &str) -> Option<String> {
+    let (_, effort, per_model) = settings_facts();
+    let base = model.trim_end_matches("[1m]");
+    per_model
+        .into_iter()
+        .find(|(id, _)| id.trim_end_matches("[1m]") == base)
+        .map(|(_, effort)| effort)
+        .or(effort)
 }
 
 /// zanagsu: what the settings say of the `[1m]` model and the effort.
-fn settings_facts() -> (bool, Option<String>) {
+fn settings_facts() -> (bool, Option<String>, Vec<(String, String)>) {
     // zanagsu #2: asked on every tick (`sync_tower`, each 250 ms, also with
     // the tab hidden): the file is read and parsed again only when its
     // modification time or size changed. #53: and it is `stat`ed at most
     // every `SETTINGS_LOOK`.
     type Stamp = Option<(PathBuf, std::time::SystemTime, u64)>;
-    static SEEN: std::sync::Mutex<Option<(Stamp, (bool, Option<String>), Instant)>> =
+    type Facts = (bool, Option<String>, Vec<(String, String)>);
+    static SEEN: std::sync::Mutex<Option<(Stamp, Facts, Instant)>> =
         std::sync::Mutex::new(None);
     let Ok(mut seen) = SEEN.lock() else {
-        return (false, None);
+        return (false, None, Vec::new());
     };
     if let Some((_, answer, looked)) = seen.as_ref()
         && looked.elapsed() < SETTINGS_LOOK
@@ -2538,6 +2592,12 @@ fn settings_facts() -> (bool, Option<String>) {
             .as_str()
             .is_some_and(|model| model.ends_with("[1m]")),
         settings["effortLevel"].as_str().map(str::to_string),
+        settings["modelSettings"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, set)| Some((id.clone(), set["effortLevel"].as_str()?.to_string())))
+            .collect(),
     );
     *seen = Some((stamp, answer.clone(), Instant::now()));
     answer
@@ -3130,6 +3190,8 @@ struct Stream {
     /// zanagsu #3: kept already [`bare`]: the live read compared it on every
     /// tick, bare-ing the whole turn's text each time.
     recorded: String,
+    /// zanagsu: the [`words`] of those texts, for [`same_words`].
+    recorded_words: HashSet<String>,
 }
 
 impl Stream {
@@ -3150,6 +3212,7 @@ impl Stream {
             if !is_tool_result(record) {
                 self.kept = None;
                 self.recorded.clear();
+                self.recorded_words.clear();
             }
         }
         // A slash command is two records, the call and what it printed: the
@@ -3324,6 +3387,7 @@ impl Stream {
                     events.push(self.update(index, "text_delta", json!({"delta": text})));
                     events.push(self.update(index, "text_end", json!({"content": text})));
                     self.recorded.push_str(&bare(&text));
+                    self.recorded_words.extend(words(&text));
                     self.blocks.push(json!({"type": "text", "text": text}));
                 }
                 Some("thinking") => {
@@ -3769,6 +3833,7 @@ fn bare(text: &str) -> String {
 /// same answer: one holds the other, or they start alike (the screen draws no
 /// markdown, may wrap a line twice or show only part of a long answer).
 fn kept_answer(kept: &str, record: &str) -> bool {
+    let (kept_text, record_text) = (kept, record);
     let (kept, record) = (bare(kept), bare(record));
     if kept.is_empty() || record.is_empty() {
         return false;
@@ -3782,21 +3847,51 @@ fn kept_answer(kept: &str, record: &str) -> bool {
         .take_while(|(a, b)| a == b)
         .count();
     common >= kept.chars().count().min(record.chars().count()).min(24)
+        || same_words(&kept_text, &words(record_text))
 }
 
 /// zanagsu: the pane's live text and a record's text are the same answer:
 /// one holds the other once both are [`bare`] (the screen may show only the
 /// end of a long one, or the record the end of what scrolled).
 fn same_answer(screen: &str, record: &str) -> bool {
-    same_bare_answer(screen, &bare(record))
+    same_bare_answer(screen, &bare(record), &words(record))
 }
 
-/// zanagsu #3: [`same_answer`] with the record already [`bare`].
-fn same_bare_answer(screen: &str, record: &str) -> bool {
-    let screen = bare(screen);
-    !screen.is_empty()
+/// zanagsu #3: [`same_answer`] with the record already [`bare`] (and its
+/// [`words`]).
+fn same_bare_answer(screen: &str, record: &str, record_words: &HashSet<String>) -> bool {
+    let bare_screen = bare(screen);
+    !bare_screen.is_empty()
         && !record.is_empty()
-        && (record.contains(&screen) || screen.contains(record))
+        && (record.contains(&bare_screen)
+            || bare_screen.contains(record)
+            || same_words(screen, record_words))
+}
+
+/// zanagsu: a text's words of 3 or more letters and digits, each [`bare`].
+fn words(text: &str) -> HashSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(bare)
+        .filter(|word| word.chars().count() >= 3)
+        .collect()
+}
+
+/// zanagsu: the screen's text is the record's even out of order: at least 90 %
+/// of its words (8 or more) are the record's. A table cell the screen splits
+/// over rows (row 1 holds the first piece of each column, row 2 the second)
+/// and the section numbers reply-style adds broke both `contains` and the
+/// common prefix, and the answer stayed as the screen's copy.
+fn same_words(screen: &str, record_words: &HashSet<String>) -> bool {
+    let screen: Vec<String> = screen
+        .split(|c: char| !c.is_alphanumeric())
+        .map(bare)
+        .filter(|word| word.chars().count() >= 3)
+        .collect();
+    if screen.len() < 8 {
+        return false;
+    }
+    let hits = screen.iter().filter(|word| record_words.contains(*word)).count();
+    hits * 10 >= screen.len() * 9
 }
 
 /// zanagsu: whether `text` (the pane's live item) is one of the texts of the
@@ -4086,6 +4181,32 @@ fn records_of(path: &std::path::Path) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// zanagsu: a reply-style table the screen splits over rows (and numbers)
+    /// is still the record's answer: the record replaces the live copy.
+    #[test]
+    fn follow_split_table_is_the_record_answer() {
+        let record = "**Síntesis · cambios**\n\n\
+            | Qué | Dónde | Estado |\n|---|---|---|\n\
+            | Arreglo del criterio de coincidencia | `crates/claude-direct/src/follow.rs` | `✓ hecho` |\n\
+            | Prueba unitaria nueva | módulo tests | `✓ hecho` |";
+        let screen = "1. Síntesis · cambios\n\
+            ┌──────────────┬─────────────┬────────┐\n\
+            │ Qué          │ Dónde       │ Estado │\n\
+            ├──────────────┼─────────────┼────────┤\n\
+            │ Arreglo del  │ crates/     │ ✓ hecho│\n\
+            │ criterio de  │ claude-     │        │\n\
+            │ coincidencia │ direct/src/ │        │\n\
+            │              │ follow.rs   │        │\n\
+            ├──────────────┼─────────────┼────────┤\n\
+            │ Prueba       │ módulo      │ ✓ hecho│\n\
+            │ unitaria     │ tests       │        │\n\
+            │ nueva        │             │        │\n\
+            └──────────────┴─────────────┴────────┘";
+        assert!(kept_answer(screen, record));
+        assert!(same_answer(screen, record));
+        assert!(!same_answer(screen, "Otra respuesta distinta, con otra tabla y otras palabras sueltas acá."));
+    }
     use anyhow::anyhow;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
