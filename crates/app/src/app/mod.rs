@@ -29,7 +29,7 @@ use crate::{
     platform::instance, shared::assets, shared::language, shared::themes,
 };
 
-actions!(gentle, [ZoomIn, ZoomOut, ActualSize]);
+actions!(gentle, [ZoomIn, ZoomOut, ActualSize, CycleBackdropMotion]);
 
 /// Key context of the workspace while pane mode is on.
 const PANE_MODE: &str = "GentleWorkspace && pane_mode";
@@ -146,6 +146,7 @@ fn init_ui(cx: &mut App) -> Vec<String> {
     cx.on_action(|_: &ZoomIn, cx| step_interface_size(interface_size::bigger, cx));
     cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
     cx.on_action(|_: &ActualSize, cx| themes::set_interface_size(interface_size::DEFAULT, cx));
+    cx.on_action(|_: &CycleBackdropMotion, cx| crate::shared::backdrop::cycle_motion(cx));
     set_menus(cx);
     // The menu bar is the one surface that keeps its labels: `set_menus`
     // fixes them, so it runs again whenever the language changes.

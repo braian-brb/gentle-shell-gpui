@@ -523,6 +523,20 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
             PaletteAction::ToggleCompactSidebar,
         ));
     }
+    // zanagsu: A/B GPU measurements; not interface text yet, so untranslated.
+    rows.push(row(
+        IconName::Hash,
+        "Cycle backdrop motion".to_string(),
+        keyed(
+            format!(
+                "Fluid → Smooth → Calm → Still (now {})",
+                crate::shared::backdrop::motion(cx).label()
+            ),
+            &crate::app::CycleBackdropMotion,
+            None,
+        ),
+        PaletteAction::CycleBackdropMotion,
+    ));
     rows
 }
 
