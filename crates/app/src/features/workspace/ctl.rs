@@ -129,6 +129,25 @@ fn handle(this: &mut Workspace, line: &str, window: &mut Window, cx: &mut Contex
             }
             json!({ "ok": true, "closed": open }).to_string()
         }
+        // Built by name like a keymap entry and dispatched on the focused
+        // element of the workspace window (deferred, so `ok` means queued).
+        Some("action") => {
+            let Some(name) = request["name"].as_str() else {
+                return error("action needs a name");
+            };
+            match cx.build_action(name, None) {
+                Ok(action) => {
+                    window.dispatch_action(action, cx);
+                    json!({ "ok": true, "action": name }).to_string()
+                }
+                Err(e) => json!({ "ok": false, "action": name, "error": e.to_string() }).to_string(),
+            }
+        }
+        Some("actions") => {
+            let mut names = cx.all_action_names().to_vec();
+            names.sort_unstable();
+            json!({ "ok": true, "actions": names }).to_string()
+        }
         other => error(&format!("unknown cmd {other:?}")),
     }
 }

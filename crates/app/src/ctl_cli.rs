@@ -3,7 +3,37 @@
 
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: gentle-shell-gpui ctl state | ctl overlay close";
+const USAGE: &str = "usage: gentle-shell-gpui ctl state | overlay close | action NAME | actions | --skill";
+
+const SKILL: &str = "\
+gentle-shell-gpui ctl: manejar la app que está corriendo desde un agente, sin teclas ni clics.
+Habla por un socket Unix: $GS_CTL_SOCK, si no $XDG_RUNTIME_DIR/gentle-shell-gpui/ctl.sock
+(la app lo crea al montar el workspace; el hot reload lo vuelve a crear). Si la app no
+contesta: mensaje en stderr y salida 1.
+Un JSON por línea en stdout (salvo `actions`), siempre con ok; ok:false trae error y sale 1:
+  gentle-shell-gpui ctl state           {ok, overlay, spaces, active}: overlay es el panel
+                                        abierto (onboarding, welcome, palette, settings,
+                                        sessions, providers, explorer, review, ...) o null;
+                                        spaces los nombres de los espacios, active el índice
+  gentle-shell-gpui ctl overlay close   cierra el overlay abierto: {ok, closed} (closed null
+                                        si no había ninguno)
+  gentle-shell-gpui ctl action NOMBRE   arma la acción GPUI por nombre (como una entrada del
+                                        keymap) y la despacha en el elemento con foco de la
+                                        ventana: {ok, action}; nombre desconocido: ok:false y
+                                        error. Se encola: el efecto se ve con el state siguiente
+  gentle-shell-gpui ctl actions         los nombres de las acciones registradas, uno por línea
+                                        (ordenados; filtrar con grep)
+  gentle-shell-gpui ctl --skill         esta ayuda
+Ejemplos:
+  ver qué overlay está abierto:
+    gentle-shell-gpui ctl state | jq -r .overlay
+  cerrar el onboarding (o el welcome) al arrancar:
+    [ \"$(gentle-shell-gpui ctl state | jq -r .overlay)\" = onboarding ] && gentle-shell-gpui ctl overlay close
+  disparar una acción (pestaña nueva) y comprobarla:
+    gentle-shell-gpui ctl actions | grep -i tab
+    gentle-shell-gpui ctl action workspace::NewTab && gentle-shell-gpui ctl state
+  otra instancia (pruebas): GS_CTL_SOCK=/tmp/gs-test.sock gentle-shell-gpui ctl state
+Salida: 0 ok, 1 ok:false o la app no contesta, 2 uso.";
 
 /// `$GS_CTL_SOCK`, else `$XDG_RUNTIME_DIR/gentle-shell-gpui/ctl.sock`.
 pub fn socket_path() -> Option<PathBuf> {
@@ -20,6 +50,12 @@ pub fn run(args: Vec<String>) -> i32 {
     let request = match args.as_slice() {
         ["state"] => serde_json::json!({ "cmd": "state" }),
         ["overlay", "close"] => serde_json::json!({ "cmd": "overlay.close" }),
+        ["action", name] => serde_json::json!({ "cmd": "action", "name": name }),
+        ["actions"] => serde_json::json!({ "cmd": "actions" }),
+        ["--skill"] => {
+            println!("{SKILL}");
+            return 0;
+        }
         ["-h" | "--help"] | [] => {
             println!("{USAGE}");
             return if args.is_empty() { 2 } else { 0 };
@@ -35,11 +71,19 @@ pub fn run(args: Vec<String>) -> i32 {
     };
     match send(&path, &request.to_string()) {
         Ok(reply) => {
-            println!("{reply}");
-            let ok = serde_json::from_str::<serde_json::Value>(&reply)
-                .ok()
+            let value = serde_json::from_str::<serde_json::Value>(&reply).ok();
+            let ok = value
+                .as_ref()
                 .and_then(|v| v["ok"].as_bool())
                 .unwrap_or(false);
+            match value.as_ref().and_then(|v| v["actions"].as_array()) {
+                Some(names) if ok => {
+                    for name in names.iter().filter_map(|n| n.as_str()) {
+                        println!("{name}");
+                    }
+                }
+                _ => println!("{reply}"),
+            }
             if ok { 0 } else { 1 }
         }
         Err(error) => {
