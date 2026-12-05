@@ -1,6 +1,7 @@
 //! Product features: each owns its state, effects and views.
 
 pub mod agents_dock;
+pub mod cola;
 pub mod alerts;
 pub mod app_profile; // zanagsu: app profiles (ZANAGSU.md)
 pub mod app_update;
