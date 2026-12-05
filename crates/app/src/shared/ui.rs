@@ -1499,11 +1499,21 @@ fn request_frame_from(
     // every vsync while it moves. Timers of 33-120 ms off the display's
     // clock stepped visibly and unevenly (1 to 4 refreshes between frames);
     // only slow clocks (a second, a timer's digits) stay on the grid.
-    if delay < VSYNC_BELOW {
-        crate::shared::diagnostics::frame_at(at);
-        window.request_animation_frame();
-        return;
-    }
+    // Indicators (spinners, pulses, shimmer, orbits: `request_frame_in`)
+    // step at 25 fps: one timer ~34 ms after the view's last draw, which
+    // lands on the 3rd vsync at 75 Hz (and 60 Hz) every time, so the pace
+    // stays even without asking for every refresh. Paced asks (backdrop,
+    // GIFs, kisses) keep every vsync.
+    let (delay, grid) = if delay < VSYNC_BELOW {
+        if !grid {
+            crate::shared::diagnostics::frame_at(at);
+            window.request_animation_frame();
+            return;
+        }
+        (INDICATOR_STEP, false)
+    } else {
+        (delay, grid)
+    };
     let key = (window.current_view(), delay);
     let now = std::time::Instant::now();
     if PENDING.with(|pending| pending.borrow_mut().insert(key, now).is_some()) {
@@ -1538,6 +1548,9 @@ fn request_frame_from(
 /// visibly (vsync asks, like the composer's
 /// kisses and the answers' fade, don't go through it).
 const FRAME_GRID: Duration = Duration::from_millis(33);
+
+/// The indicators' step (25 fps at 75 Hz, the 3rd vsync after a draw).
+pub(crate) const INDICATOR_STEP: Duration = Duration::from_millis(34);
 
 /// Frames asked sooner than this are motion and draw on the next vsync
 /// instead of a timer (see [`request_frame_from`]).
