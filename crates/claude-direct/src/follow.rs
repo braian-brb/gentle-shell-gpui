@@ -3659,12 +3659,46 @@ fn screen_width(screen: &str) -> usize {
         .saturating_sub(2)
 }
 
+/// zanagsu: the reply-style mod (zanagsu-claude) draws an answer's prose in a
+/// reading column at most this wide (its `anchoMax`, 100 by default), not the
+/// pane's: measured against the pane, every row it wrapped read as the
+/// answer's own break and the live block came out ragged, cut mid-sentence.
+const READING_COLUMN: usize = 100;
+
+/// zanagsu: a row the reply-style mod drew, back as the markdown it came
+/// from, so the live block renders like the finished answer: a numbered
+/// section (` 1  Name ───`) as `### Name`, a title (`── Síntesis · x ───`)
+/// as bold, a `▸ ` bullet as `- `. Any other row as it is.
+fn unstyle_live(line: &str) -> String {
+    let t = line.trim();
+    let bare = t.trim_end_matches('─');
+    if t.len() - bare.len() >= 3 * '─'.len_utf8() && bare.ends_with(' ') {
+        let bare = bare.trim_end();
+        if let Some(title) = bare.strip_prefix("── ") {
+            return format!("**{}**", title.trim());
+        }
+        let name = bare.trim_start_matches(|c: char| c.is_ascii_digit());
+        if name.len() < bare.len()
+            && let Some(name) = name.strip_prefix("  ")
+        {
+            return format!("### {}", name.trim());
+        }
+    }
+    let lead = line.len() - line.trim_start().len();
+    match line[lead..].strip_prefix("▸ ") {
+        Some(rest) => format!("{}- {rest}", &line[..lead]),
+        None => line.to_string(),
+    }
+}
+
 /// zanagsu: the live lines as markdown that keeps the answer's own breaks
 /// (markdown folds a single newline into a space): a line the terminal wrapped
 /// by width (the one above filled the row and this one is not a list item)
 /// joins the one above; code fences, blank lines and list items keep a plain
 /// newline; any other line break becomes a hard break.
 fn join_live(lines: &[String], width: usize) -> String {
+    let width = width.min(READING_COLUMN);
+    let lines: Vec<String> = lines.iter().map(|line| unstyle_live(line)).collect();
     let indent = |line: &str| line.len() - line.trim_start().len();
     let item = |line: &str| {
         let t = line.trim_start();
