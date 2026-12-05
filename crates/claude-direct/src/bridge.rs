@@ -391,6 +391,10 @@ impl Bridge {
             self.publish_lists(out)?;
         }
         let events = self.translator.feed(record);
+        // zanagsu: a guess that arrives once the next turn began is the old one.
+        if self.busy && record["type"] == "prompt_suggestion" {
+            return Ok(());
+        }
         if let Some(last) = events.last()
             && last["type"] == "agent_settled"
         {

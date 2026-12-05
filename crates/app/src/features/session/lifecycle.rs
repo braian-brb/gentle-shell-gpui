@@ -766,6 +766,11 @@ impl SessionView {
 
     /// Forget the conversation shown, for another one on the same backend.
     pub(super) fn reset_conversation(&mut self) {
+        // zanagsu: the old conversation's guess; `render` puts the
+        // placeholder back, having the window.
+        if self.suggestion.take().is_some() {
+            self.placeholder_stale = true;
+        }
         self.transcript = Transcript::default();
         self.backend.preload = Preload::Off;
         self.markdown.clear();

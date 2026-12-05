@@ -316,6 +316,8 @@ pub struct SessionView {
     strip_host: Option<view::StripHost>,
     /// zanagsu: Claude Code's guess at the next prompt (`set_suggestion`).
     suggestion: Option<String>,
+    /// The composer's placeholder still shows a dropped suggestion.
+    placeholder_stale: bool,
     /// The background job output on screen and its poll.
     job_output: agents::JobOutputView,
     todo: state::TodoIsland,
@@ -626,6 +628,7 @@ impl SessionView {
             strip_cursor: None,
             strip_host: None,
             suggestion: None,
+            placeholder_stale: false,
             job_output: agents::JobOutputView::default(),
             todo: state::TodoIsland::default(),
             git: state::GitStatus::default(),
@@ -683,7 +686,7 @@ impl SessionView {
     /// A language chosen later reaches the prompts this tab keeps between
     /// frames: the composer's, the model picker's and the prompt history's.
     fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let composer = language::text(cx, "session.tab.placeholder");
+        let composer = self.composer_placeholder(cx);
         self.composer
             .update(cx, |state, cx| state.set_placeholder(composer, window, cx));
         let models = language::text(cx, "session.tab.search_models");

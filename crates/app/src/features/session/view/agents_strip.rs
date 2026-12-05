@@ -202,13 +202,16 @@ impl SessionView {
         cx.notify();
     }
 
-    /// The composer's usual placeholder: who a helper tab writes to, else
-    /// the default.
+    /// The composer's placeholder: Claude Code's suggestion, else who a
+    /// helper tab writes to, else the default.
     pub(in crate::features::session) fn composer_placeholder(&self, cx: &App) -> String {
+        if let Some(suggestion) = &self.suggestion {
+            return suggestion.clone();
+        }
         match &self.strip_host {
             Some(_) => language::text(cx, "session.composer.placeholder.helper")
                 .replace("{}", &self.strip_helper_name(cx)),
-            None => language::text(cx, "session.composer.placeholder.default"),
+            None => language::text(cx, "session.tab.placeholder"),
         }
     }
 
@@ -224,9 +227,8 @@ impl SessionView {
             return;
         }
         // A placeholder shows only in the empty box, so it can stay set.
-        let shown = suggestion.clone();
         self.suggestion = suggestion;
-        let placeholder = shown.unwrap_or_else(|| self.composer_placeholder(cx));
+        let placeholder = self.composer_placeholder(cx);
         self.composer
             .update(cx, |c, cx| c.set_placeholder(placeholder, window, cx));
         cx.notify();
