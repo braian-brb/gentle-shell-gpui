@@ -201,7 +201,7 @@ if [ -n "$ckey" ] && [ "${GATE_FORCE:-}" != 1 ] && [ -f "$greens" ]; then
     done
     lanes=$kept
 fi
-if [ -n "$reused" ] && [ -z "$lanes" ]; then
+if [ -n "$reused" ] && [ -z "$lanes" ] && [ "${GATE_BUILD_ONLY:-}" != 1 ]; then
     run=""
     echo "---- gate $short: every step already green for this tree (key $ckey; GATE_FORCE=1 runs them again)"
     for st in $order; do
@@ -329,7 +329,7 @@ for st in $(echo "$lanes" | tr , ' '); do
     case ${st%%:*} in hot-daily | hot-follow) need_pre=1 ;; esac
 done
 [ -n "$need_pre" ] || echo "note  no hot-daily/hot-follow step: no hot prebuild"
-if [ -n "$need_pre" ] && [ -f "$here/zanagsu/e2e-hot-daily.sh" ] && grep -q '^prebuild)' "$here/zanagsu/hot-app.sh"; then
+if [ -n "$need_pre" ] && [ "${GATE_BUILD_ONLY:-}" != 1 ] && [ -f "$here/zanagsu/e2e-hot-daily.sh" ] && grep -q '^prebuild)' "$here/zanagsu/hot-app.sh"; then
     pre=$dir/hot/pre
     prebuild_lock=$state/prebuild.lock
     # The builds only differ by what goes into them: the same crates,
