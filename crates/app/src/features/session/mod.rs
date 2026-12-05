@@ -314,6 +314,8 @@ pub struct SessionView {
     /// zanagsu: the agent tab this helper tab belongs to (its zterm pane's
     /// parent), whose strip it shows too; set by the window.
     strip_host: Option<view::StripHost>,
+    /// zanagsu: Claude Code's guess at the next prompt (`set_suggestion`).
+    suggestion: Option<String>,
     /// The background job output on screen and its poll.
     job_output: agents::JobOutputView,
     todo: state::TodoIsland,
@@ -544,6 +546,7 @@ impl SessionView {
                             || this.strip_key(&event.keystroke, window, cx)
                             || this.history_key(&event.keystroke, window, cx)
                             || this.slash_menu_key(&event.keystroke, window, cx)
+                            || this.suggestion_key(&event.keystroke, window, cx)
                     })
                     .unwrap_or(false);
                 if consumed {
@@ -622,6 +625,7 @@ impl SessionView {
             strip_ticker: None,
             strip_cursor: None,
             strip_host: None,
+            suggestion: None,
             job_output: agents::JobOutputView::default(),
             todo: state::TodoIsland::default(),
             git: state::GitStatus::default(),

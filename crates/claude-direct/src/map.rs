@@ -230,6 +230,14 @@ impl Translator {
                 events.extend(self.result(record));
                 events
             }
+            // zanagsu: the next prompt Claude Code guesses (`--prompt-suggestions`),
+            // about a second after `result`; the composer shows it greyed.
+            Some("prompt_suggestion") => match record["suggestion"].as_str().map(str::trim) {
+                Some(text) if !text.is_empty() => {
+                    vec![json!({"type": "prompt_suggestion", "suggestion": text})]
+                }
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         }
     }

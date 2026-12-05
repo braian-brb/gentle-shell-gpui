@@ -1155,7 +1155,8 @@ impl SessionView {
 
     /// RPC `new_session`: a fresh conversation on the same backend. A fresh
     /// session also re-reads defaults such as the permission mode.
-    pub fn new_session(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_suggestion(None, window, cx);
         self.replace_session(json!({"type": "new_session"}), cx);
     }
 

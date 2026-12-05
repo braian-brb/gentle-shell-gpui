@@ -196,14 +196,67 @@ impl SessionView {
             return;
         }
         self.strip_host = host.map(|(view, label)| StripHost { view, label });
-        let placeholder = match &self.strip_host {
-            Some(_) => language::text(cx, "session.composer.placeholder.helper")
-                .replace("{}", &self.strip_helper_name(cx)),
-            None => language::text(cx, "session.composer.placeholder.default"),
-        };
+        let placeholder = self.composer_placeholder(cx);
         self.composer
             .update(cx, |c, cx| c.set_placeholder(placeholder, window, cx));
         cx.notify();
+    }
+
+    /// The composer's usual placeholder: who a helper tab writes to, else
+    /// the default.
+    pub(in crate::features::session) fn composer_placeholder(&self, cx: &App) -> String {
+        match &self.strip_host {
+            Some(_) => language::text(cx, "session.composer.placeholder.helper")
+                .replace("{}", &self.strip_helper_name(cx)),
+            None => language::text(cx, "session.composer.placeholder.default"),
+        }
+    }
+
+    /// zanagsu: Claude Code's guess at the next prompt, greyed in the empty
+    /// composer (Tab takes it, `suggestion_key`).
+    pub(in crate::features::session) fn set_suggestion(
+        &mut self,
+        suggestion: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.suggestion == suggestion {
+            return;
+        }
+        // A placeholder shows only in the empty box, so it can stay set.
+        let shown = suggestion.clone();
+        self.suggestion = suggestion;
+        let placeholder = shown.unwrap_or_else(|| self.composer_placeholder(cx));
+        self.composer
+            .update(cx, |c, cx| c.set_placeholder(placeholder, window, cx));
+        cx.notify();
+    }
+
+    /// Tab in the empty composer fills it with the suggestion, caret at the
+    /// end (not sent); otherwise Tab is the composer's.
+    pub(in crate::features::session) fn suggestion_key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if keystroke.key != "tab"
+            || keystroke.modifiers.modified()
+            || !self.composer.focus_handle(cx).is_focused(window)
+            || !self.composer.read(cx).value().is_empty()
+        {
+            return false;
+        }
+        let Some(text) = self.suggestion.clone() else {
+            return false;
+        };
+        self.set_suggestion(None, window, cx);
+        let end = text.len();
+        self.composer.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_selected_range(end..end, cx);
+        });
+        true
     }
 
     /// The helper this tab shows, by its agent's name (`general-purpose`),

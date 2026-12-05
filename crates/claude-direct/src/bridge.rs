@@ -785,6 +785,7 @@ impl Bridge {
             "stream-json",
             "--verbose",
             "--include-partial-messages",
+            "--prompt-suggestions",
             "--permission-mode",
             &self.permission_mode,
             "--model",

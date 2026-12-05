@@ -102,6 +102,11 @@ impl SessionView {
         }
         match event["type"].as_str() {
             Some("queue_update") => self.activity.queued = queued_count(event),
+            Some("prompt_suggestion") => {
+                let text = event["suggestion"].as_str().map(str::to_string);
+                self.set_suggestion(text, window, cx);
+            }
+            Some("agent_start") => self.set_suggestion(None, window, cx),
             Some("compaction_start") => {
                 self.usage.compacting = true;
                 self.usage.context_details_open = false;
@@ -136,6 +141,7 @@ impl SessionView {
                 // Read in place: cloning the whole history first cost a big
                 // session's copy on the UI thread.
                 let messages = event["messages"].as_array().map_or(&[][..], Vec::as_slice);
+                self.set_suggestion(None, window, cx);
                 self.transcript.load_messages(messages);
                 self.refresh_stats(cx);
             }
