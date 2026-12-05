@@ -115,8 +115,6 @@ const USER_SLACK: usize = 2;
 /// Pane widths below which the composer sheds secondary chrome.
 const NARROW: f32 = 520.;
 const TINY: f32 = 420.;
-/// The composer's widest width (rem-scaled, as `NARROW`).
-const COMPOSER_MAX: f32 = 720.;
 
 /// The space between the pane's sides and the composer: less in a narrow
 /// pane.
@@ -125,11 +123,12 @@ fn composer_gutter(narrow: bool) -> Rems {
 }
 
 /// The composer's width in a pane `pane` px wide: the pane less its gutters
-/// (see [`composer_gutter`]), up to `COMPOSER_MAX`.
+/// (see [`composer_gutter`]), up to the chat width (`chat_width::composer_width`).
 fn composer_width(pane: f32, rem_size: Pixels) -> Pixels {
     let narrow = pane < f32::from(rems(NARROW / 16.).to_pixels(rem_size));
     let gutter = f32::from(composer_gutter(narrow).to_pixels(rem_size));
-    let max = f32::from(rems(COMPOSER_MAX / 16.).to_pixels(rem_size));
+    let max = super::chat_width::composer_width()
+        .map_or(f32::MAX, |w| f32::from(rems(w / 16.).to_pixels(rem_size)));
     px((pane - 2. * gutter).min(max).max(0.))
 }
 
@@ -2936,7 +2935,7 @@ fn row_frame(narrow: bool, tight: bool, card_gap: bool, content: AnyElement) -> 
             v_flex()
                 .w_full()
                 .min_w_0()
-                .max_w(rems(760. / 16.))
+                .max_w(super::chat_width::column_max()) // zanagsu: configurable
                 .when(crate::features::app_profile::flat(), |d| d.max_w_full()) // zanagsu: flat frame
                 .map(|d| if narrow { d.px_3() } else { d.px_6() })
                 // The column's top padding before each row.
@@ -3201,7 +3200,7 @@ impl Render for SessionView {
                                 .relative()
                                 .flex_1()
                                 .min_w_0()
-                                .max_w(rems(COMPOSER_MAX / 16.))
+                                .max_w(super::chat_width::composer_max())
                                 .gap_1p5()
                                 .when(todo_look == TodoStyle::Card && !surface_open, |d| {
                                     d.children(self.render_todo_card(cx))

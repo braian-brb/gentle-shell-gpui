@@ -130,6 +130,7 @@ fn init_ui(cx: &mut App) -> Vec<String> {
     crate::features::session::input_style::init(cx);
     crate::shared::language::init(cx);
     crate::features::session::todo_style::init(cx);
+    crate::features::session::chat_width::init(cx); // zanagsu
     crate::features::session::helper_open::init(cx);
     crate::shared::vim_keys::init(cx);
     crate::features::backend::init(cx);

@@ -21,6 +21,7 @@ mod agents_dock;
 mod app_profile; // zanagsu: Ctrl+C to a terminal
 mod attachments;
 pub(crate) mod builtins;
+pub mod chat_width; // zanagsu: configurable conversation width
 mod events;
 mod fork;
 pub mod helper_open; // zanagsu: a helper click opens a tab or the Agents window
@@ -568,6 +569,8 @@ impl SessionView {
             input_style::follow(cx),
             // Configuration › Appearance › Task list changed: show it so.
             todo_style::follow(cx),
+            // zanagsu: Configuration › Appearance › Chat width changed.
+            chat_width::follow(cx),
             // A language chosen later: the composer and the two pickers keep
             // the prompt they were made with until they are given the new one.
             cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
