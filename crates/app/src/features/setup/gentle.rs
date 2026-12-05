@@ -318,7 +318,6 @@ pub fn installer_pin(source: &str) -> Option<String> {
     Some(re.captures(source)?[1].to_string())
 }
 
-/// The gentle-ai pin of the installed gentle-pi (launcher `resolveSetupGentleAiPin`).
 /// zanagsu: the gentle-pi the `gentle-shell` launcher really runs. Since
 /// zanagsu.dots `zanagsu-pi/gs-main.sh` (commit 1783425) the launcher prefers
 /// `~/.local/share/gs-main` over the bundled `~/.gentle-shell`, and that
@@ -333,6 +332,7 @@ fn gs_main_gentle_pi() -> Option<(PathBuf, String)> {
     Some((root, version))
 }
 
+/// The gentle-ai pin of the installed gentle-pi (launcher `resolveSetupGentleAiPin`).
 fn gentle_ai_pin(root: Option<&Path>) -> Option<String> {
     if let Ok(pin) = std::env::var("GENTLE_SHELL_GENTLE_AI_PIN")
         && !pin.is_empty()
