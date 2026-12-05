@@ -319,6 +319,20 @@ pub fn installer_pin(source: &str) -> Option<String> {
 }
 
 /// The gentle-ai pin of the installed gentle-pi (launcher `resolveSetupGentleAiPin`).
+/// zanagsu: the gentle-pi the `gentle-shell` launcher really runs. Since
+/// zanagsu.dots `zanagsu-pi/gs-main.sh` (commit 1783425) the launcher prefers
+/// `~/.local/share/gs-main` over the bundled `~/.gentle-shell`, and that
+/// gentle-pi records its own version (`5.1.0-main.<sha>`) in `provisioned`.
+/// Compared with the bundled one the marker read stale and onboarding opened
+/// over everything. Its root and `version`, when `package.json` is there.
+fn gs_main_gentle_pi() -> Option<(PathBuf, String)> {
+    let root = PathBuf::from(std::env::var_os("HOME")?)
+        .join(".local/share/gs-main/node_modules/gentle-pi");
+    let manifest = read_json(&root.join("package.json"))?;
+    let version = manifest["version"].as_str()?.to_string();
+    Some((root, version))
+}
+
 fn gentle_ai_pin(root: Option<&Path>) -> Option<String> {
     if let Ok(pin) = std::env::var("GENTLE_SHELL_GENTLE_AI_PIN")
         && !pin.is_empty()
@@ -398,14 +412,14 @@ pub fn check_setup(launcher: &Result<Launcher, String>, words: &Words) -> (Statu
         };
     }
     let config = read_json(&pi_rpc::launcher_config_path()).unwrap_or(Value::Null);
-    let root = pi_rpc::gentle_pi_root(&launcher.spec);
+    let gs_main = gs_main_gentle_pi();
+    let root = match &gs_main {
+        Some((root, _)) => Some(root.clone()),
+        None => pi_rpc::gentle_pi_root(&launcher.spec),
+    };
     let pin = gentle_ai_pin(root.as_deref());
-    match marker_state(
-        &config,
-        &home_key(&home),
-        pin.as_deref(),
-        &version.gentle_shell,
-    ) {
+    let gentle_pi = gs_main.as_ref().map_or(&version.gentle_shell, |(_, v)| v);
+    match marker_state(&config, &home_key(&home), pin.as_deref(), gentle_pi) {
         Marker::Match { at } => (
             Status::Ok(format!(
                 "Gentle AI {} {} {}",
