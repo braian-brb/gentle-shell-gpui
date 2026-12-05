@@ -3009,6 +3009,8 @@
   "cola.done": "Latest results",
   "cola.live": "Live",
   "cola.total": "total",
+  "cola.live_in": "live in",
+  "cola.gate": "gate",
   "cola.waiting": "waiting",
   "cola.ago": "ago",
   "cola.rebuild": "rebuild running",
