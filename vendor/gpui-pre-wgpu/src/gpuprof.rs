@@ -73,6 +73,10 @@ struct Acc {
     batches: [u64; 7],
     area: [f64; 5],
     quads_masked: f64,
+    /// Longest gap between two frames, and gaps over 25 ms (dropped frames
+    /// while something asks for every refresh).
+    gap_max: Duration,
+    long_gaps: u32,
 }
 
 struct State {
@@ -82,6 +86,7 @@ struct State {
     dump: bool,
     next_dump: Instant,
     window_start: Instant,
+    last_frame: Option<Instant>,
     acc: Acc,
 }
 
@@ -114,6 +119,7 @@ pub(crate) fn frame(scene: &Scene, viewport: [f32; 2]) -> Option<Skip> {
             dump: false,
             next_dump: now,
             window_start: now,
+            last_frame: None,
             acc: Acc::default(),
         });
         if now >= st.next_check {
@@ -124,6 +130,7 @@ pub(crate) fn frame(scene: &Scene, viewport: [f32; 2]) -> Option<Skip> {
             st.skip = text.as_deref().map(Skip::parse).unwrap_or_default();
             st.dump = text.as_deref().is_some_and(|t| t.lines().any(|l| l.trim() == "dump"));
             if st.enabled && !was {
+                st.last_frame = None;
                 st.window_start = now;
                 st.acc = Acc::default();
             }
@@ -134,6 +141,13 @@ pub(crate) fn frame(scene: &Scene, viewport: [f32; 2]) -> Option<Skip> {
 
         let acc = &mut st.acc;
         acc.frames += 1;
+        if let Some(last) = st.last_frame.replace(now) {
+            let gap = now.duration_since(last);
+            acc.gap_max = acc.gap_max.max(gap);
+            if gap > Duration::from_millis(25) {
+                acc.long_gaps += 1;
+            }
+        }
         for batch in scene.batches() {
             let slot = match batch {
                 PrimitiveBatch::Quads(_) => 0,
@@ -207,8 +221,10 @@ pub(crate) fn frame(scene: &Scene, viewport: [f32; 2]) -> Option<Skip> {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let line = format!(
-                "t={ts} fps={:.1} vp={}x{} batches quads={:.1} shadows={:.1} paths={:.1} underlines={:.1} mono={:.1} subpx={:.1} poly={:.1} path_clears={:.1} | overdraw quads={:.2} (masked {:.2}) shadows={:.2} paths={:.2} underlines={:.2} sprites={:.2} total={:.2} | skip={}\n",
+                "t={ts} fps={:.1} gap_max={:.0}ms long={} vp={}x{} batches quads={:.1} shadows={:.1} paths={:.1} underlines={:.1} mono={:.1} subpx={:.1} poly={:.1} path_clears={:.1} | overdraw quads={:.2} (masked {:.2}) shadows={:.2} paths={:.2} underlines={:.2} sprites={:.2} total={:.2} | skip={}\n",
                 acc.frames as f64 / elapsed.as_secs_f64(),
+                acc.gap_max.as_secs_f64() * 1000.,
+                acc.long_gaps,
                 viewport[0],
                 viewport[1],
                 b(0),
