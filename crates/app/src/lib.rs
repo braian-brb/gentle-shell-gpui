@@ -4,6 +4,7 @@
 extern crate hot_deps;
 pub mod app;
 mod cli;
+mod ctl_cli; // zanagsu
 mod features;
 mod platform;
 mod shared;
@@ -108,6 +109,7 @@ pub fn main() {
         Some("--device") => std::process::exit(features::devices::cli::run(args.collect())),
         Some("--browser") => std::process::exit(features::browser::cli::run(args.collect())),
         Some("--screen") => std::process::exit(features::screen::cli::run(args.collect())),
+        Some("ctl") => std::process::exit(ctl_cli::run(args.collect())),
         Some(features::diagnostics::REPORT_FLAG) => std::process::exit(
             features::diagnostics::print_report(args.next().map(Into::into)),
         ),
