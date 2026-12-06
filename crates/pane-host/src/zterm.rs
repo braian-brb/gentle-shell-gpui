@@ -316,6 +316,12 @@ impl ZtermHost {
             .map_err(|error| anyhow!("cannot run {}: {error}", argv[0]))?;
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            crate::trace::event(
+                "zterm",
+                0,
+                "ctl_failed",
+                serde_json::json!({"args": &argv[1..], "status": output.status.to_string(), "stderr": said}),
+            );
             let said = match said.is_empty() {
                 true => format!("`{}` exited with {}", argv.join(" "), output.status),
                 false => said,
@@ -328,6 +334,27 @@ impl ZtermHost {
     /// The draft in `pane`'s input box, with the read's own failure kept:
     /// [`PaneHost::draft`] has no room for it.
     fn screen_draft(&self, pane: u64) -> Result<Option<String>> {
+        // zanagsu: a read that fails or finds no box goes to the prompt trace.
+        let read = self.screen_draft_raw(pane);
+        match &read {
+            Err(error) => crate::trace::event(
+                "zterm",
+                pane,
+                "screen_draft",
+                serde_json::json!({"result": "err", "why": "read failed", "error": format!("{error:#}")}),
+            ),
+            Ok(None) => crate::trace::event(
+                "zterm",
+                pane,
+                "screen_draft",
+                serde_json::json!({"result": "none", "why": "no input box on screen"}),
+            ),
+            Ok(Some(_)) => {}
+        }
+        read
+    }
+
+    fn screen_draft_raw(&self, pane: u64) -> Result<Option<String>> {
         let pane = pane.to_string();
         // zanagsu: `--exact` keeps the cursor row up to the cursor, its
         // trailing spaces too: a draft ending in a space reads with it (#74;
@@ -714,48 +741,23 @@ impl PaneHost for ZtermHost {
     }
 
     fn set_draft(&self, pane: u64, text: &str) -> Result<()> {
-        let held = match self.screen_draft(pane)? {
-            Some(draft) if draft == text => return Ok(()),
-            Some(draft) => draft,
-            // Not the box on screen (a dialog, the welcome): typing there would
-            // land somewhere else.
-            None => {
-                return Err(anyhow!(
-                    "zterm pane {pane} shows no input box; nothing was typed"
-                ));
-            }
-        };
-        let number = pane.to_string();
-        // zanagsu: emptied with backspace from its end when it is short. Any
-        // kill key (ctrl+u, ctrl+w) makes Claude Code draw `ctrl+y to paste
-        // deleted text` on the prompt row, over the end of a long draft: the
-        // box then read as the draft with the hint glued in («anteriormctrl+y
-        // to paste deleted text ahora…») and the composer took it. Two
-        // presses more: the read drops a trailing space.
-        let presses = held.chars().count() + 2;
-        if !held.is_empty() && presses <= BACKSPACE_CLEAR_MAX && self.to_end(pane, &held).is_ok() {
-            let mut args = vec!["keys", number.as_str(), "--delay", "0"];
-            args.extend(std::iter::repeat_n("backspace", presses));
-            self.output(&args)?;
-        }
-        // Claude Code's own key for the box, a press per row of a wrapped
-        // draft. The box is read again after the presses, never assumed empty.
-        for _ in 0..CLEAR_ROUNDS {
-            if self.screen_draft(pane)?.as_deref() == Some("") {
-                break;
-            }
-            self.press(pane, &["ctrl+u"; CLEAR_PRESSES], KEY_DELAY)?;
-            if self.screen_draft(pane)?.as_deref() == Some("") {
-                break;
-            }
-        }
-        if self.screen_draft(pane)?.as_deref() != Some("") {
-            return Err(anyhow!(
-                "zterm pane {number} did not clear its draft; nothing was typed"
-            ));
-        }
-        // Typed into the box, not submitted: no Enter ever comes from here.
-        self.type_text(pane, text)
+        // zanagsu: what the box held, what it was asked to hold and what it
+        // holds after, in the prompt trace.
+        let held = self.screen_draft(pane).ok().flatten();
+        let result = self.set_draft_raw(pane, text);
+        let left = self.screen_draft(pane).ok().flatten();
+        crate::trace::event(
+            "zterm",
+            pane,
+            "set_draft",
+            serde_json::json!({
+                "held": held,
+                "text": text,
+                "left": left,
+                "error": result.as_ref().err().map(|error| format!("{error:#}")),
+            }),
+        );
+        result
     }
 
     fn edit_draft(&self, pane: u64, from: &str, to: &str) -> Result<()> {
@@ -770,6 +772,12 @@ impl PaneHost for ZtermHost {
         // erasing at the end went to set_draft, which emptied the box with
         // a kill key and made Claude Code draw its `ctrl+y` hint.
         let (gone, tail) = draft_diff(from, to);
+        crate::trace::event(
+            "zterm",
+            pane,
+            "edit_draft",
+            serde_json::json!({"from": from, "to": to, "erased": gone, "typed": tail}),
+        );
         if gone.is_empty() && tail.is_empty() {
             return Ok(());
         }
@@ -1346,5 +1354,53 @@ mod tests {
         );
         let host = ZtermHost::with_bin("/bin/zterm", DEFAULT_SESSION);
         assert_eq!(host.argv(&["close", "7"]), vec!["/bin/zterm", "close", "7"]);
+    }
+}
+
+/// zanagsu: set_draft itself, under the trait method that traces it.
+impl ZtermHost {
+    fn set_draft_raw(&self, pane: u64, text: &str) -> Result<()> {
+        let held = match self.screen_draft(pane)? {
+            Some(draft) if draft == text => return Ok(()),
+            Some(draft) => draft,
+            // Not the box on screen (a dialog, the welcome): typing there would
+            // land somewhere else.
+            None => {
+                return Err(anyhow!(
+                    "zterm pane {pane} shows no input box; nothing was typed"
+                ));
+            }
+        };
+        let number = pane.to_string();
+        // zanagsu: emptied with backspace from its end when it is short. Any
+        // kill key (ctrl+u, ctrl+w) makes Claude Code draw `ctrl+y to paste
+        // deleted text` on the prompt row, over the end of a long draft: the
+        // box then read as the draft with the hint glued in («anteriormctrl+y
+        // to paste deleted text ahora…») and the composer took it. Two
+        // presses more: the read drops a trailing space.
+        let presses = held.chars().count() + 2;
+        if !held.is_empty() && presses <= BACKSPACE_CLEAR_MAX && self.to_end(pane, &held).is_ok() {
+            let mut args = vec!["keys", number.as_str(), "--delay", "0"];
+            args.extend(std::iter::repeat_n("backspace", presses));
+            self.output(&args)?;
+        }
+        // Claude Code's own key for the box, a press per row of a wrapped
+        // draft. The box is read again after the presses, never assumed empty.
+        for _ in 0..CLEAR_ROUNDS {
+            if self.screen_draft(pane)?.as_deref() == Some("") {
+                break;
+            }
+            self.press(pane, &["ctrl+u"; CLEAR_PRESSES], KEY_DELAY)?;
+            if self.screen_draft(pane)?.as_deref() == Some("") {
+                break;
+            }
+        }
+        if self.screen_draft(pane)?.as_deref() != Some("") {
+            return Err(anyhow!(
+                "zterm pane {number} did not clear its draft; nothing was typed"
+            ));
+        }
+        // Typed into the box, not submitted: no Enter ever comes from here.
+        self.type_text(pane, text)
     }
 }

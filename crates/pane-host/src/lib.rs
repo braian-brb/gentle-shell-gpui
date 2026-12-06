@@ -20,6 +20,7 @@ use std::process::{Child, ChildStdout};
 use anyhow::{Result, anyhow};
 use serde_json::Value;
 
+pub mod trace;
 pub mod zterm;
 
 /// One pane, as the host lists it. The extra fields past the required ones
