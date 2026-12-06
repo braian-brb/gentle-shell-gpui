@@ -1139,6 +1139,13 @@ impl Follow {
 
     fn prompt(&mut self, command: &Value, id: Value, out: &mut impl Write) -> Result<()> {
         let message = command["message"].as_str().unwrap_or_default().to_string();
+        let image_count = command["images"].as_array().map_or(0, Vec::len);
+        pane_host::trace::event(
+            "bridge",
+            self.pane,
+            "prompt",
+            json!({"message": message, "images": image_count}),
+        );
         // The app's own channel: answered here from the transcripts, never
         // typed into the pane, and answerable while a turn is running.
         if desktop::is_request(&message) {
@@ -1155,10 +1162,20 @@ impl Follow {
         let (message, images) = match command["images"].as_array() {
             Some(images) if !images.is_empty() => match crate::images::save(images) {
                 Ok(paths) => (crate::images::strip_tokens(&message), paths),
-                Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    trace_error(self.pane, "images_save", &error);
+                    return self.fail_error(out, id, "prompt", &error);
+                }
             },
             _ => (message, Vec::new()),
         };
+        pane_host::trace::event(
+            "bridge",
+            self.pane,
+            "prompt_stripped",
+            json!({"message": message, "images": images.len()}),
+        );
         // A prompt sent while the last turn waits for its record starts a
         // turn of its own, not one queued behind it. zanagsu: what the
         // transcript holds by now goes first: closing on the screen's text
@@ -1185,7 +1202,11 @@ impl Follow {
                 self.emit(&[notice], out)?;
             }
             Ok(None) => {}
-            Err(error) => return self.fail_error(out, id, "prompt", &format!("{error:#}")),
+            Err(error) => {
+                let error = format!("{error:#}");
+                trace_error(self.pane, "type", &error);
+                return self.fail_error(out, id, "prompt", &error);
+            }
         }
         // zanagsu: `!cmd` runs in the box's bash mode: Claude Code writes it
         // to the transcript and answers nothing, so it starts no turn (one
@@ -1221,6 +1242,12 @@ impl Follow {
             Err(error) if is_ask_refusal(&error) => error,
             done => return done,
         };
+        pane_host::trace::event(
+            "bridge",
+            self.pane,
+            "ask_refusal",
+            json!({"error": format!("{refused:#}")}),
+        );
         withdraw_ask(&mut self.ask, out)?;
         self.question_wait = None;
         if let Some(asking) = self.question.take() {
@@ -1228,9 +1255,19 @@ impl Follow {
         }
         self.host.keys(self.pane, &["Escape"])?;
         let mut last = refused;
-        for _ in 0..ASK_RETRIES {
+        for attempt in 0..ASK_RETRIES {
             std::thread::sleep(ASK_RETRY_GAP);
-            match self.type_prompt(message, images, &mut pasted) {
+            let result = self.type_prompt(message, images, &mut pasted);
+            pane_host::trace::event(
+                "bridge",
+                self.pane,
+                "ask_retry",
+                json!({
+                    "attempt": attempt + 1,
+                    "error": result.as_ref().err().map(|error| format!("{error:#}")),
+                }),
+            );
+            match result {
                 Err(error) if is_ask_refusal(&error) => last = error,
                 done => return done,
             }
@@ -1250,9 +1287,27 @@ impl Follow {
         images: &[std::path::PathBuf],
         pasted: &mut usize,
     ) -> Result<Option<&'static str>> {
-        match self.host.draft(self.pane) {
+        let read = self.host.draft(self.pane);
+        let trace = |decision: &str, typed: Option<&str>| {
+            pane_host::trace::event(
+                "bridge",
+                self.pane,
+                "type_prompt",
+                json!({
+                    "box": read,
+                    "typed": typed,
+                    "message": message,
+                    "images": images.len(),
+                    "decision": decision,
+                }),
+            );
+        };
+        match read.clone() {
             Some(draft) if draft == message && images.is_empty() => {
-                return self.host.send_noted(self.pane, "", true);
+                trace("enter_only", None);
+                let sent = self.host.send_noted(self.pane, "", true);
+                trace_result(self.pane, "send_noted", &sent);
+                return sent;
             }
             Some(draft) if !draft.is_empty() => {
                 // zanagsu: with images the app pushes nothing to the box (its
@@ -1264,19 +1319,29 @@ impl Follow {
                 // image pasted in zterm, the composer mirroring the text).
                 let typed = crate::images::strip_tokens(&draft);
                 if !images.is_empty() && !message.trim().starts_with(typed.trim()) {
+                    trace("bail_box_differs", Some(&typed));
                     anyhow::bail!(
-                        "zterm's box holds text that was not sent: send or clear it there first"
+                        "zterm's box holds text that was not sent: send or clear it there first \
+                         (box: {:?}, expected: {:?})",
+                        clip(&draft, 60),
+                        clip(message, 60),
                     );
                 }
+                trace("clear_then_type", Some(&typed));
                 // Not emptied (a long paste, a box it cannot read): typed anyway.
-                let _ = self.host.set_draft(self.pane, "");
+                let cleared = self.host.set_draft(self.pane, "");
+                trace_result(self.pane, "set_draft", &cleared);
                 // Clearing drops any [Image #N] already in the box: paste them again.
                 *pasted = 0;
             }
-            _ => {}
+            _ => trace("type", None),
         }
-        crate::images::paste(self.host.as_ref(), self.pane, images, pasted)?;
-        self.host.send_noted(self.pane, message, true)
+        let pasted_result = crate::images::paste(self.host.as_ref(), self.pane, images, pasted);
+        trace_result(self.pane, "images_paste", &pasted_result);
+        pasted_result?;
+        let sent = self.host.send_noted(self.pane, message, true);
+        trace_result(self.pane, "send_noted", &sent);
+        sent
     }
 
     /// Esc in the pane, Claude Code's own interrupt — always, even when this
@@ -6789,3 +6854,27 @@ mod tests {
 #[cfg(test)]
 #[path = "follow_replay.rs"]
 mod replay;
+
+/// zanagsu: a prompt error the app gets as `fail_error`, in the prompt trace.
+fn trace_error(pane: u64, stage: &str, error: &str) {
+    pane_host::trace::event("bridge", pane, "error", json!({"stage": stage, "error": error}));
+}
+
+/// zanagsu: a host step's outcome in the prompt trace, its error if any.
+fn trace_result<T>(pane: u64, step: &str, result: &Result<T>) {
+    let error = result.as_ref().err().map(|error| format!("{error:#}"));
+    pane_host::trace::event(
+        "bridge",
+        pane,
+        step,
+        json!({"ok": error.is_none(), "error": error}),
+    );
+}
+
+/// At most `max` characters of `text`, an ellipsis past them.
+fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_string(),
+    }
+}
