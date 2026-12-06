@@ -36,8 +36,9 @@
 # change. The binaries land in <target>/release (in_cargo_target knows it).
 # GS_BIN=... or GATE_NO_BUILD=1 skips the build. GATE_BUILD_JOBS=n (cargo -j).
 # GATE_BUILD_ONLY=1: only that build (same fixed checkout, target-dir and flags),
-# then exit 0/1 with no lanes: the cola builds the gate beside the live
-# install, and the real gate's build after it is incremental (~1 s).
+# then exit 0/1 with no lanes: warms the gate's build ahead (by hand; the
+# integration queue that used it is gone), so the real gate's build after it
+# is incremental (~1 s).
 #
 # Hot builds: `hot-app.sh prebuild <target>/hot/pre` starts beside the cargo
 # build (A + salted base in parallel, then B); e2e-hot-daily and
