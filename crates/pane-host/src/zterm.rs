@@ -334,8 +334,23 @@ impl ZtermHost {
     /// The draft in `pane`'s input box, with the read's own failure kept:
     /// [`PaneHost::draft`] has no room for it.
     fn screen_draft(&self, pane: u64) -> Result<Option<String>> {
-        // zanagsu: a read that fails or finds no box goes to the prompt trace.
+        // zanagsu: a read that fails or finds no box goes to the prompt trace,
+        // once per change: the app's reader polls the box all the time, and a
+        // pane on a dialog would write a line per read.
         let read = self.screen_draft_raw(pane);
+        static LAST: std::sync::Mutex<Vec<(u64, u8)>> = std::sync::Mutex::new(Vec::new());
+        let kind = match &read {
+            Err(_) => 0,
+            Ok(None) => 1,
+            Ok(Some(_)) => 2,
+        };
+        if let Ok(mut last) = LAST.lock() {
+            match last.iter_mut().find(|(seen, _)| *seen == pane) {
+                Some((_, was)) if *was == kind => return read,
+                Some((_, was)) => *was = kind,
+                None => last.push((pane, kind)),
+            }
+        }
         match &read {
             Err(error) => crate::trace::event(
                 "zterm",
