@@ -1424,8 +1424,6 @@ pub(super) mod tests {
                         sidebar_memory: None,
                         sidebar_agents_active: false,
                         sidebar_agents: None,
-                        sidebar_cola_active: false,
-                        sidebar_cola: None,
                         sidebar_history_active: false,
                         sidebar_history: None,
                         sidebar_visible: false,

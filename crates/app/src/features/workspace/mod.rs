@@ -594,9 +594,6 @@ pub struct Workspace {
         Entity<crate::features::agents_dock::AgentsDock>,
         Subscription,
     )>,
-    /// The right sidebar shows the integration queue panel.
-    sidebar_cola_active: bool,
-    sidebar_cola: Option<(Entity<crate::features::cola::ColaPanel>, Subscription)>,
     sidebar_history_active: bool,
     sidebar_history: Option<(PathBuf, Entity<crate::features::history::HistoryView>)>,
     sidebar_visible: bool,
@@ -771,8 +768,6 @@ impl Workspace {
             cx.observe_global::<crate::features::app_update::AppUpdate>(|_, cx| cx.notify()),
             // The water reminder paints over the window while it shows.
             cx.observe_global::<crate::features::hydration::Hydration>(|_, cx| cx.notify()),
-            // The rail's queue dot follows the app-wide queue read.
-            cx.observe_global::<crate::features::cola::ColaEstado>(|_, cx| cx.notify()),
             // The tab order chosen in Configuration redraws the tab lists.
             cx.observe_global::<tab_order::Choice>(|_, cx| cx.notify()),
             // A language chosen later is read again where the tab bar kept what
@@ -857,8 +852,6 @@ impl Workspace {
             sidebar_memory: None,
             sidebar_agents_active: presentation.dock == LayoutTool::Agents,
             sidebar_agents: None,
-            sidebar_cola_active: presentation.dock == LayoutTool::Cola,
-            sidebar_cola: None,
             sidebar_history_active: presentation.dock == LayoutTool::History,
             sidebar_history: None,
             sidebar_visible: presentation.sidebar_visible,
@@ -1084,8 +1077,6 @@ impl Workspace {
             self.ensure_sidebar_history(self.root(), window, cx);
         } else if self.sidebar_agents_active {
             self.ensure_sidebar_agents(window, cx);
-        } else if self.sidebar_cola_active {
-            self.ensure_sidebar_cola(window, cx);
         }
         cx.notify();
     }

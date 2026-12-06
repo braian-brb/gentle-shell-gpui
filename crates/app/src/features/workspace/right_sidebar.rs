@@ -16,8 +16,6 @@ impl Workspace {
             LayoutTool::Engram
         } else if self.sidebar_agents_active {
             LayoutTool::Agents
-        } else if self.sidebar_cola_active {
-            LayoutTool::Cola
         } else if self
             .sidebar
             .as_ref()
@@ -42,10 +40,6 @@ impl Workspace {
                 .map(|(view, _)| view.clone().into())
         } else if self.sidebar_agents_active {
             self.sidebar_agents
-                .as_ref()
-                .map(|(view, _)| view.clone().into())
-        } else if self.sidebar_cola_active {
-            self.sidebar_cola
                 .as_ref()
                 .map(|(view, _)| view.clone().into())
         } else {
@@ -83,23 +77,6 @@ impl Workspace {
             },
         );
         self.sidebar_agents = Some((view, subscription));
-    }
-
-    pub(super) fn ensure_sidebar_cola(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar_cola.is_some() {
-            return;
-        }
-        let view = cx.new(crate::features::cola::ColaPanel::new);
-        let subscription = cx.subscribe_in(
-            &view,
-            window,
-            |this, _, _: &crate::features::cola::Close, window, cx| {
-                if this.sidebar_cola_active && this.sidebar_visible {
-                    this.toggle_sidebar(window, cx);
-                }
-            },
-        );
-        self.sidebar_cola = Some((view, subscription));
     }
 
     /// Point the docked Agents panel at the shown tab's agent while it is on
@@ -214,7 +191,6 @@ impl Workspace {
         self.sidebar_history_active = true;
         self.sidebar_memory_active = false;
         self.sidebar_agents_active = false;
-        self.sidebar_cola_active = false;
         self.layout_profiles.current_mut().dock = LayoutTool::History;
         self.schedule_save(cx);
         if self.sidebar_visible {
@@ -234,7 +210,6 @@ impl Workspace {
         self.sidebar_history_active = false;
         self.sidebar_memory_active = false;
         self.sidebar_agents_active = false;
-        self.sidebar_cola_active = false;
         self.layout_profiles.current_mut().dock = LayoutTool::Git;
         self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());
         if let Some(tree) = self.sidebar.clone() {
@@ -298,15 +273,12 @@ impl Workspace {
         self.sidebar_history_active = false;
         self.sidebar_memory_active = tool == LayoutTool::Engram;
         self.sidebar_agents_active = tool == LayoutTool::Agents;
-        self.sidebar_cola_active = tool == LayoutTool::Cola;
         self.layout_profiles.current_mut().dock = tool;
         self.schedule_save(cx);
         if self.sidebar_memory_active {
             self.ensure_sidebar_memory(window, cx);
         } else if self.sidebar_agents_active {
             self.ensure_sidebar_agents(window, cx);
-        } else if self.sidebar_cola_active {
-            self.ensure_sidebar_cola(window, cx);
         } else if let Some(tree) = self.sidebar.clone() {
             tree.update(cx, |tree, cx| {
                 tree.select_sidebar_tool(tool == LayoutTool::Git, window, cx);
@@ -469,13 +441,10 @@ impl Workspace {
             self.sidebar_memory_active = p.dock == LayoutTool::Engram;
             self.sidebar_history_active = p.dock == LayoutTool::History;
             self.sidebar_agents_active = p.dock == LayoutTool::Agents;
-            self.sidebar_cola_active = p.dock == LayoutTool::Cola;
             if self.sidebar_memory_active {
                 self.ensure_sidebar_memory(window, cx);
             } else if self.sidebar_agents_active {
                 self.ensure_sidebar_agents(window, cx);
-            } else if self.sidebar_cola_active {
-                self.ensure_sidebar_cola(window, cx);
             } else if self.sidebar_history_active {
                 self.ensure_sidebar_history(self.root(), window, cx);
             } else if let Some(tree) = self.sidebar.clone() {
@@ -628,8 +597,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.shortcut_selected(tool, cx);
-        // Queue: a dot while something is in flight (the app-wide poll, panel or not).
-        let busy = tool == LayoutTool::Cola && crate::features::cola::ColaEstado::busy(cx);
         let size = if placement == ToolPlacement::Title {
             28.
         } else {
@@ -671,17 +638,6 @@ impl Workspace {
                 this.move_shortcut(drag.0, placement, Some(tool), cx);
             }))
             .child(Icon::new(tool.icon()))
-            .when(busy, |d| {
-                d.relative().child(
-                    div()
-                        .absolute()
-                        .top(px(5.))
-                        .right(px(5.))
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(ui::petal()),
-                )
-            })
             .into_any_element()
     }
 
