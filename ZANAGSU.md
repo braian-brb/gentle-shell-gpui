@@ -543,14 +543,14 @@ New worktree: `sh zanagsu/wt.sh NAME [BRANCH]` (outside the sandbox) puts it in 
 
 ## Landing branches in zanagsu
 
-Nobody merges a branch into `zanagsu` by hand or runs the gate for that: with
-the branch committed, hand it to the queue,
-`sh ~/Dev/zanagsu.dots/claude/integra/cola.sh pedir gentle-shell-gpui <branch> [lanes]`
-(without lanes they are inferred from the files touched). The queue merges
-over the live branch, runs the gate on those lanes and, when it is green,
-advances it and installs the new live desktop (never a git push). If a pedido bounces (conflict or
-red gate), fix the branch and ask again. A reference-transaction hook refuses
-to move `zanagsu` outside the queue (`INTEGRA_SUBIR=1` does it by hand).
+No queue: short work is done in the main checkout on `zanagsu` (edit, build,
+commit). Its `post-commit`/`post-merge` hook (`claude/integra/vivo.sh` in
+zanagsu.dots) builds and installs the live desktop in the background (hot
+reload, ~25 s) and then runs the gate on the lanes that changed; red is a
+desktop notice, fixed with another commit or `git revert`. Parallel work goes
+in a worktree and lands with `sh ~/Dev/zanagsu.dots/claude/integra/entrega.sh
+gentle` (rebase on `zanagsu` + fast-forward; a conflict is resolved in the
+worktree). Nothing pushes.
 
 A fix for a bug the user saw adds its case to the e2e of that area
 (`zanagsu/e2e-*.sh`), so the gate keeps it fixed from then on. The gate itself
@@ -579,11 +579,9 @@ runs in the calling tree, `GATE_JOBS=1` in series; logs in
 https and, when `zanagsu` doesn't have it yet, tags `zanagsu` as
 `pre-update-main-<sha>`, merges `origin/main` into its own branch
 `zanagsu-upstream-<sha>` in its own worktree (`zanagsu/wt.sh`), checks that it
-builds and hands it to the queue with every gate lane (`cola.sh pedir
-gentle-shell-gpui <branch> todas`). The queue gates it and installs the new
-live desktop like any other branch; it never pushes. It merges instead of
-rebasing: `zanagsu` is a history of queue merges, and the hook refuses to
-move it outside the queue.
+builds and merges it into `zanagsu` in the main checkout; the hook installs
+the new live desktop and gates it in the background. It never pushes. It
+merges instead of rebasing: `zanagsu` is a merge history.
 
 On a conflict the worktree is left mid-merge and `notify-send` says so:
 resolve there, commit, and run `update.sh` again, which picks the branch up.

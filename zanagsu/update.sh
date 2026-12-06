@@ -1,20 +1,19 @@
 #!/bin/sh
 # zanagsu: bring upstream's latest main into the zanagsu patches. Never pushes.
 #
-# zanagsu is a merge history (the integration queue lands every branch with a
-# merge) and a hook refuses to move it outside the queue, so this no longer
-# rebases: it merges origin/main into its own branch, zanagsu-upstream-<sha>,
-# in its own worktree (zanagsu/wt.sh), checks that it builds and hands it to
-# the queue with every gate lane (cola.sh pedir ... todas). The queue gates it
-# and installs the new live desktop; a red gate bounces it like any branch.
+# zanagsu is a merge history, so this does not rebase: it merges origin/main
+# into its own branch, zanagsu-upstream-<sha>, in its own worktree
+# (zanagsu/wt.sh), checks that it builds and merges that branch into zanagsu
+# in the main checkout (a fast-forward unless zanagsu moved). The post-merge
+# hook there (zanagsu.dots claude/integra/vivo.sh) installs the new live
+# desktop and runs the gate in the background; a red gate is a desktop notice.
 #
 # On a conflict the worktree is left mid-merge: resolve there (ZANAGSU.md,
 # "Updating"), commit, and run this again: it picks the branch up where it is.
-# Outside the sandbox (fetch, wt.sh, the queue).
+# Outside the sandbox (fetch, wt.sh, the hook's build).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 UPSTREAM=https://github.com/Gentleman-Programming/gentle-shell-gpui.git
-COLA=${COLA:-$HOME/Dev/zanagsu.dots/claude/integra/cola.sh}
 
 fail() {
   echo "update.sh: $1" >&2
@@ -51,5 +50,7 @@ if ! git merge-base --is-ancestor origin/main HEAD; then
   fi
 fi
 cargo build --locked -p gentle-shell-gpui || fail "$branch does not build ($dir)"
-sh "$COLA" pedir gentle-shell-gpui "$branch" todas || fail "the queue refused $branch"
-echo "update.sh: $branch handed to the queue (cola.sh ver)"
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+[ "$(git -C "$main" branch --show-current)" = zanagsu ] || fail "$main is not on zanagsu"
+git -C "$main" merge --no-edit "$branch" || fail "merging $branch into zanagsu failed in $main"
+echo "update.sh: $branch merged into zanagsu; the live desktop builds in the background (vivo.sh ver)"
