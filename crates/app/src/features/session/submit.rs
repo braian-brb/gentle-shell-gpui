@@ -1563,7 +1563,9 @@ impl SessionView {
                 let add: String = rec.target[rec.shown.len()..].chars().take(n).collect();
                 let next = format!("{}{add}", rec.shown);
                 rec.typed_at = std::time::Instant::now();
-                self.voice_show(next, window, cx);
+                // Called from render: the composer (another entity) is updated after
+                // this frame, not in the middle of it.
+                cx.defer_in(window, move |this, window, cx| this.voice_show(next, window, cx));
             }
         }
         let Some(rec) = self.recording.as_ref() else { return };
