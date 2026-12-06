@@ -754,6 +754,8 @@
   "session.composer.advice_hint": "Compacting summarizes the conversation to free context.",
   "session.composer.advice_instruction": "Add what to keep with /compact <instructions>.",
   "session.composer.attach_tooltip": "Attach files or images (or paste / drop them)",
+  "session.composer.dictate_tooltip": "Dictate (vozd)",
+  "session.composer.dictate_stop_tooltip": "Listening… click to stop",
   "session.composer.auto_compact": "Compact automatically when nearly full",
   "session.composer.compact_now": "Compact now",
   "session.composer.compacting": "compacting…",

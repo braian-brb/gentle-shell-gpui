@@ -1363,3 +1363,57 @@ mod tests {
         );
     }
 }
+
+impl SessionView {
+    /// zanagsu: the composer's mic button. `vozd ptt --print` toggles: idle
+    /// starts recording (`{"state":"recording"}`); recording stops and
+    /// prints `{"state":"idle","text":...}` (or `"error"`), which goes in at
+    /// the cursor. The command runs off the UI thread.
+    pub(super) fn toggle_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let run = cx.background_executor().spawn(async move {
+            let out = std::process::Command::new("vozd")
+                .args(["ptt", "--print"])
+                .output()
+                .map_err(|e| format!("vozd: {e}"))?;
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{'));
+            serde_json::from_str::<serde_json::Value>(line.unwrap_or(""))
+                .map_err(|e| format!("vozd: {e} ({})", stdout.trim()))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = run.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.dictating = false;
+                match reply {
+                    Ok(v) if v["state"] == "recording" => this.dictating = true,
+                    Ok(v) => {
+                        if let Some(text) = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                            this.insert_dictation(text, window, cx);
+                        } else if let Some(error) = v["error"].as_str() {
+                            eprintln!("vozd: {error}");
+                        }
+                    }
+                    Err(error) => eprintln!("{error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Type `text` at the composer's cursor, with a space before it when
+    /// the character before is not one.
+    fn insert_dictation(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.composer.read(cx);
+        let (value, cursor) = (state.value().to_string(), state.cursor().min(state.value().len()));
+        let mut piece = String::new();
+        if value[..cursor].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+            piece.push(' ');
+        }
+        piece.push_str(text);
+        let caret = cursor + piece.len();
+        let text = format!("{}{piece}{}", &value[..cursor], &value[cursor..]);
+        self.set_composer_text(text, caret, window, cx);
+        self.composer.update(cx, |state, cx| state.focus(window, cx));
+    }
+}

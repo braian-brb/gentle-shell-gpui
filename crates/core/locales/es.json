@@ -754,6 +754,8 @@
   "session.composer.advice_hint": "Compactar resume la conversación para liberar contexto.",
   "session.composer.advice_instruction": "Agrega qué conservar con /compact <instructions>.",
   "session.composer.attach_tooltip": "Adjunta archivos o imágenes (o pegalos / arrástralos)",
+  "session.composer.dictate_tooltip": "Dictar (vozd)",
+  "session.composer.dictate_stop_tooltip": "Escuchando… click para cortar",
   "session.composer.auto_compact": "Compactar automáticamente cuando esté casi lleno",
   "session.composer.compact_now": "Compactar ahora",
   "session.composer.compacting": "compactando…",

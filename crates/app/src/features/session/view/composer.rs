@@ -711,6 +711,22 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
+        let dictating = self.dictating;
+        let mic = Button::new("mic")
+            .ghost()
+            .xsmall()
+            .text_color(if dictating { ui::danger() } else { ui::muted() })
+            .icon(Icon::new(IconName::Mic))
+            .tooltip(language::text(
+                cx,
+                if dictating {
+                    "session.composer.dictate_stop_tooltip"
+                } else {
+                    "session.composer.dictate_tooltip"
+                },
+            ))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_dictation(window, cx)));
+        let attach = h_flex().flex_none().items_center().gap_0p5().child(attach).child(mic);
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
             .min_w_0()
