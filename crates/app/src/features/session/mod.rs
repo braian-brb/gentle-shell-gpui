@@ -1144,7 +1144,12 @@ impl SessionView {
     fn abort(&mut self, _: &Abort, window: &mut Window, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
         let held = std::mem::replace(&mut self.live.escape_down, true);
-        let closed = if self.image_preview.take().is_some() {
+        let closed = if self.recording.is_some() {
+            // zanagsu: Esc cancels a voice note being recorded first.
+            self.voice_cancel();
+            cx.notify();
+            true
+        } else if self.image_preview.take().is_some() {
             // zanagsu: the image preview closes first.
             cx.notify();
             true
