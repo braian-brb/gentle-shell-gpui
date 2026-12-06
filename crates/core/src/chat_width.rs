@@ -10,20 +10,24 @@ pub const SETTINGS_KEY: &str = "chatWidth";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ChatWidth {
     /// A centered column of a comfortable reading width.
-    #[default]
     Reading,
+    /// zanagsu: the reading column, 200 px wider (960 for the conversation,
+    /// 920 for the composer). The default here.
+    #[default]
+    Wide,
     /// The pane's width, less its margins: side panels opening narrow it,
     /// closing them gives the room back.
     Full,
 }
 
 impl ChatWidth {
-    pub const ALL: [ChatWidth; 2] = [ChatWidth::Reading, ChatWidth::Full];
+    pub const ALL: [ChatWidth; 3] = [ChatWidth::Reading, ChatWidth::Wide, ChatWidth::Full];
 
     /// What the settings file calls it.
     pub fn id(self) -> &'static str {
         match self {
             ChatWidth::Reading => "reading",
+            ChatWidth::Wide => "wide",
             ChatWidth::Full => "full",
         }
     }
@@ -33,6 +37,7 @@ impl ChatWidth {
     pub fn cap(self, reading: f32) -> Option<f32> {
         match self {
             ChatWidth::Reading => Some(reading),
+            ChatWidth::Wide => Some(reading + 200.),
             ChatWidth::Full => None,
         }
     }
@@ -60,7 +65,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saved_widths_round_trip_and_unknown_ones_read_as_reading() {
+    fn saved_widths_round_trip_and_unknown_ones_read_as_the_default() {
         for width in ChatWidth::ALL {
             assert_eq!(ChatWidth::from_json(&width.to_json()), width);
         }
@@ -69,9 +74,9 @@ mod tests {
             ChatWidth::Full
         );
         assert_eq!(
-            ChatWidth::from_json(&Value::from("wide")),
-            ChatWidth::Reading
+            ChatWidth::from_json(&Value::from("huge")),
+            ChatWidth::default()
         );
-        assert_eq!(ChatWidth::from_json(&Value::Null), ChatWidth::Reading);
+        assert_eq!(ChatWidth::from_json(&Value::Null), ChatWidth::default());
     }
 }

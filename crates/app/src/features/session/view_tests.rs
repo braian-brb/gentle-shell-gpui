@@ -6652,6 +6652,7 @@ fn full_width_gives_the_conversation_the_pane(cx: &mut TestAppContext) {
             .width;
         (answer, pane)
     };
+    cx.update(|_, cx| super::chat_width::set_test_width(ChatWidth::Reading, cx));
     let (reading, pane) = widths(cx);
     assert!(reading <= px(760.), "the reading column: {reading:?}");
 

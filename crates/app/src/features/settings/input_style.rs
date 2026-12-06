@@ -66,10 +66,12 @@ impl SettingsView {
         let current = chat_width::width(cx);
         let labels = [
             language::text(cx, "settings.appearance.composer.width_reading"),
+            language::text(cx, "settings.appearance.composer.width_wide"),
             language::text(cx, "settings.appearance.composer.width_full"),
         ];
         let summary = match current {
             ChatWidth::Reading => "settings.appearance.composer.width_summary_reading",
+            ChatWidth::Wide => "settings.appearance.composer.width_summary_wide",
             ChatWidth::Full => "settings.appearance.composer.width_summary_full",
         };
         setting(
