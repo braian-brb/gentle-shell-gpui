@@ -1393,7 +1393,10 @@ pub(super) struct Recording {
 }
 
 /// Typewriter pace: characters a second.
-const TYPE_CPS: f32 = 34.;
+/// Typewriter floor; with more text pending it speeds up so every word lands within
+/// `TYPE_CATCHUP_S` of arriving (the dictation never falls behind the voice).
+const TYPE_CPS: f32 = 40.;
+const TYPE_CATCHUP_S: f32 = 0.25;
 
 fn vozd_bin() -> std::ffi::OsString {
     // The desktop starts without ~/.local/bin on PATH: try it first.
@@ -1443,7 +1446,7 @@ impl SessionView {
             .spawn(async move {
                 use std::io::BufRead;
                 let child = std::process::Command::new(vozd_bin())
-                    .args(["listen", "--auto"])
+                    .args(["listen"]) // stays on until the second tap (or Esc)
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::null())
                     .spawn();
@@ -1559,7 +1562,8 @@ impl SessionView {
         rec.smooth += (rec.level - rec.smooth) * 0.25;
         if rec.target.len() > rec.shown.len() && rec.target.starts_with(rec.shown.as_str()) {
             let pending = rec.target[rec.shown.len()..].chars().count();
-            let due = (rec.typed_at.elapsed().as_secs_f32() * TYPE_CPS) as usize;
+            let cps = TYPE_CPS.max(pending as f32 / TYPE_CATCHUP_S);
+            let due = (rec.typed_at.elapsed().as_secs_f32() * cps) as usize;
             if due > 0 {
                 let n = due.min(pending);
                 let add: String = rec.target[rec.shown.len()..].chars().take(n).collect();
