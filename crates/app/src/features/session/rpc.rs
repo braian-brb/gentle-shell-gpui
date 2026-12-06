@@ -1418,6 +1418,12 @@ impl SessionView {
             (text.clone(), shown)
         });
         self.request(command, cx, move |this, result, cx| {
+            if let Err(error) = &result {
+                this.draft_trace(
+                    "prompt_error",
+                    serde_json::json!({ "error": format!("{error:#}") }),
+                );
+            }
             let reply = this.report(result);
             if let Some((text, shown)) = steered
                 && reply
