@@ -733,7 +733,7 @@ impl SessionView {
                 rec.levels.iter().map(|l| div().w(px(2.)).h(px(2. + 16. * l.clamp(0., 1.))).bg(ui::muted())),
             );
             let chars: Vec<char> = rec.partial.chars().collect();
-            let tail: String = chars[chars.len().saturating_sub(80)..].iter().collect();
+            let tail: String = chars[chars.len().saturating_sub(200)..].iter().collect();
             let right = if rec.locked {
                 h_flex()
                     .gap_1()
@@ -749,16 +749,15 @@ impl SessionView {
                 .flex_1()
                 .gap_2()
                 .items_center()
-                .child(div().size(px(8.)).rounded_full().bg(ui::danger()))
+                .child(ui::pulse(div().size(px(8.)).rounded_full().bg(ui::danger())))
                 .child(div().text_xs().child(format!("{:02}:{:02}", secs / 60, secs % 60)))
+                .child(ui::frames_every(std::time::Duration::from_millis(250)))
                 .child(wave)
-                .child(div().flex_1().min_w_0().overflow_hidden().text_xs().text_color(ui::muted()).child(tail))
+                .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(2).text_xs().text_color(ui::muted()).child(tail))
                 .child(right)
         });
-        let attach = match voice_bar {
-            Some(bar) => h_flex().flex_1().items_center().gap_0p5().child(mic).child(bar),
-            None => h_flex().flex_none().items_center().gap_0p5().child(attach).child(mic),
-        };
+        // zanagsu: the bar takes the input's place; the attach row stays.
+        let attach = h_flex().flex_none().items_center().gap_0p5().child(attach).child(mic);
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
             .min_w_0()
@@ -840,7 +839,10 @@ impl SessionView {
             }
         };
         let attachments = self.render_attachments(cx);
-        let text = self.render_text_field(ready, cx);
+        let text = match voice_bar {
+            Some(bar) => bar.min_h(px(40.)).into_any_element(),
+            None => self.render_text_field(ready, cx).into_any_element(),
+        };
         let pad = |d: Div| if narrow { d.px_3() } else { d.px_4() };
 
         let mut strip = None;

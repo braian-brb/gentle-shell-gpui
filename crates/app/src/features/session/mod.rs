@@ -263,6 +263,8 @@ pub struct SessionView {
     recording: Option<submit::Recording>,
     /// zanagsu: sent voice notes, by the text they sent.
     pub voice_notes: std::collections::HashMap<String, submit::VoiceNote>,
+    /// zanagsu: the voice note playing (its text key) and its `pw-play`.
+    pub voice_playing: Option<(String, std::process::Child)>,
     composer: Entity<TextareaState>,
     /// The composer has the keyboard: its border takes the accent.
     composer_focused: bool,
@@ -618,6 +620,7 @@ impl SessionView {
             web_shown: false,
             recording: None,
             voice_notes: Default::default(),
+            voice_playing: None,
             composer,
             composer_focused: false,
             composer_pulse: None,

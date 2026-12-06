@@ -1398,6 +1398,102 @@ impl SessionView {
 
     // ── Transcript ─────────────────────────────────────────────────────────
 
+    /// zanagsu: a sent voice note as a Telegram-like audio bubble: play,
+    /// the wave of its levels, m:ss, and the transcript small below.
+    fn render_voice_note(&self, ix: usize, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let note = &self.voice_notes[text];
+        let playing = self.voice_playing.as_ref().is_some_and(|(k, _)| k == text);
+        let secs = note.dur_s.round() as u64;
+        let key = text.to_string();
+        let wave = h_flex().items_center().gap(px(2.)).h(px(24.)).children(
+            note.levels.iter().map(|l| {
+                div()
+                    .w(px(2.))
+                    .h(px(3. + 21. * l.clamp(0., 1.)))
+                    .rounded_full()
+                    .bg(ui::accent())
+            }),
+        );
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        let play = Button::new(("voice-play", ix))
+            .primary()
+            .small()
+            .rounded_full()
+            .icon(Icon::new(if playing { IconName::Pause } else { IconName::Play }))
+            .on_click(cx.listener(move |this, _, _, cx| this.voice_toggle_play(&key, cx)));
+        h_flex()
+            .w_full()
+            .justify_end()
+            .child(
+                v_flex()
+                    .max_w(px(420.))
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(ui::surface())
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(play)
+                            .child(wave)
+                            .child(div().text_xs().text_color(ui::muted()).child(format!(
+                                "{}:{:02}",
+                                secs / 60,
+                                secs % 60
+                            ))),
+                    )
+                    .child(div().text_xs().text_color(ui::muted()).child(text.to_string())),
+            )
+            .into_any_element()
+    }
+
+    /// zanagsu: play a voice note with `pw-play`; a second click stops it.
+    fn voice_toggle_play(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some((was, mut child)) = self.voice_playing.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            if was == key {
+                cx.notify();
+                return;
+            }
+        }
+        let Some(note) = self.voice_notes.get(key) else { return };
+        let Ok(child) = std::process::Command::new("pw-play")
+            .arg(&note.wav)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        self.voice_playing = Some((key.to_string(), child));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                let Ok(done) = this.update(cx, |this, cx| {
+                    let done = match this.voice_playing.as_mut() {
+                        Some((_, child)) => !matches!(child.try_wait(), Ok(None)),
+                        None => true,
+                    };
+                    if done && this.voice_playing.is_some() {
+                        this.voice_playing = None;
+                        cx.notify();
+                    }
+                    done
+                }) else {
+                    break;
+                };
+                if done {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn render_item(
         &self,
         ix: usize,
@@ -1406,6 +1502,9 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match item {
+            Item::User { text, .. } if self.voice_notes.contains_key(text) => {
+                self.render_voice_note(ix, text, cx)
+            }
             Item::User { text, images } => {
                 let images: Vec<_> = images.iter().map(|i| self.image_cache.get(i)).collect();
                 let computed;
