@@ -51,6 +51,8 @@
   "settings.appearance.composer.width": "Conversation width",
   "settings.appearance.composer.width_reading": "Reading",
   "settings.appearance.composer.width_full": "Full",
+  "settings.appearance.composer.width_wide": "Wide",
+  "settings.appearance.composer.width_summary_wide": "A centered column, wider than the reading one.",
   "settings.appearance.composer.width_summary_reading": "A centered column; text keeps a comfortable line length.",
   "settings.appearance.composer.width_summary_full": "The pane's width: closing a side panel gives the conversation and the composer its room.",
   "settings.appearance.task_list.section": "Task list",

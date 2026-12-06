@@ -51,6 +51,8 @@
   "settings.appearance.composer.width": "Ancho de la conversación",
   "settings.appearance.composer.width_reading": "Lectura",
   "settings.appearance.composer.width_full": "Completo",
+  "settings.appearance.composer.width_wide": "Ancho",
+  "settings.appearance.composer.width_summary_wide": "Una columna centrada más ancha que la de lectura.",
   "settings.appearance.composer.width_summary_reading": "Una columna centrada; el texto mantiene una longitud de línea cómoda.",
   "settings.appearance.composer.width_summary_full": "El ancho del panel: al cerrar un panel lateral, la conversación y el compositor ocupan su espacio.",
   "settings.appearance.task_list.section": "Lista de tareas",
