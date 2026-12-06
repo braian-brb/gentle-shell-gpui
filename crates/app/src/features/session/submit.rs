@@ -267,6 +267,7 @@ impl SessionView {
         self.list.scroll_to_end();
 
         if let Some(command) = text.strip_prefix('!').filter(|_| shell) {
+            let state = self.draft_state();
             self.draft_sent(&text);
             // zanagsu: a followed Claude Code pane runs `!cmd` in its own box
             // (its bash mode) and writes it to the transcript; the bridge has
@@ -274,7 +275,21 @@ impl SessionView {
             // It is no prompt waiting for a reply, so no bubble waits for it.
             // A push still filling the box goes first, as for a prompt.
             if self.follow.is_some() {
-                if !self.draft_hold(&text, &mut Vec::new()) {
+                let held = self.draft_hold(&text, &mut Vec::new());
+                self.draft_trace(
+                    "submit",
+                    serde_json::json!({
+                        "kind": "bang",
+                        "composer": typed,
+                        "message": text,
+                        "attachments": 0,
+                        "files": 0,
+                        "pasted": pasted,
+                        "state": state,
+                        "held": held,
+                    }),
+                );
+                if !held {
                     self.send_bang(text, cx);
                 }
                 cx.notify();
@@ -309,9 +324,25 @@ impl SessionView {
             message.insert(0, ' ');
         }
         // zanagsu: the pane's box held this draft too, and it goes with it.
+        let state = self.draft_state();
+        let image_count = images.len();
         self.draft_sent(&message);
         // zanagsu: a push still filling the pane's box goes first.
-        if !self.draft_hold(&message, &mut images) {
+        let held = self.draft_hold(&message, &mut images);
+        self.draft_trace(
+            "submit",
+            serde_json::json!({
+                "kind": "prompt",
+                "composer": typed,
+                "message": message,
+                "attachments": image_count,
+                "files": files.len(),
+                "pasted": pasted,
+                "state": state,
+                "held": held,
+            }),
+        );
+        if !held {
             self.send_prompt_with(message, images, cx);
         }
         cx.notify();

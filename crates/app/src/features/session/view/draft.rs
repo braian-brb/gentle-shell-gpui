@@ -193,6 +193,8 @@ pub(in crate::features::session) struct DraftShare {
     /// The `[Image #N]` number of each of the box's images (`box_images`),
     /// in the same order: what the composer's tokens are matched by.
     box_numbers: Vec<usize>,
+    /// zanagsu: the last reason a push did not go, traced once per change.
+    push_skip: Option<&'static str>,
 }
 
 impl DraftShare {
@@ -367,6 +369,16 @@ impl SessionView {
                         "push {:?} over {:?}: box wins {now:?}",
                         push.text, push.known
                     ));
+                    pane_host::trace::event(
+                        "app",
+                        pane,
+                        "push_box_wins",
+                        serde_json::json!({
+                            "text": push.text,
+                            "known": push.known,
+                            "box": now,
+                        }),
+                    );
                     epoch.fetch_add(1, Ordering::SeqCst);
                     if tx.send(Msg::BoxWins(now)).is_err() {
                         return;
@@ -375,7 +387,21 @@ impl SessionView {
                 }
                 // Only the difference is typed: the end typed on, or erased.
                 let from = push.known.as_deref().unwrap_or_default();
-                let typed = host.edit_draft(pane, from, &push.text).is_ok();
+                let edited = host.edit_draft(pane, from, &push.text);
+                if let Err(error) = &edited {
+                    pane_host::trace::event(
+                        "app",
+                        pane,
+                        "push_error",
+                        serde_json::json!({
+                            "text": push.text,
+                            "known": push.known,
+                            "box": now,
+                            "error": format!("{error:#}"),
+                        }),
+                    );
+                }
+                let typed = edited.is_ok();
                 trace(format_args!(
                     "push {:?} over {from:?} (box {now:?}): typed {typed}",
                     push.text
@@ -773,20 +799,39 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.draft.pane.is_none() || !self.has_local_tokens() {
-            return false;
-        }
-        let Some(text) = self.draft.last_read.clone() else {
-            return false;
-        };
-        if text.trim().is_empty() || self.draft.knew(&text) || shows_sent(&self.draft.sent, &text) {
+        if self.draft.pane.is_none() {
             return false;
         }
         let composer = self.composer.read(cx).value().to_string();
+        let box_now = self.draft.last_read.clone();
+        let unseen = |this: &Self, decision: &str| {
+            this.draft_trace(
+                "box_unseen",
+                serde_json::json!({ "decision": decision, "box": box_now, "composer": composer }),
+            );
+        };
+        if !self.has_local_tokens() {
+            unseen(self, "no_local_tokens");
+            return false;
+        }
+        let Some(text) = self.draft.last_read.clone() else {
+            unseen(self, "no_read");
+            return false;
+        };
+        if text.trim().is_empty() || self.draft.knew(&text) {
+            unseen(self, "known");
+            return false;
+        }
+        if shows_sent(&self.draft.sent, &text) {
+            unseen(self, "already_sent");
+            return false;
+        }
         if composer.contains(text.trim()) {
+            unseen(self, "in_composer");
             self.draft.know(text);
             return false;
         }
+        unseen(self, "appended");
         let joined = format!("{}\n\n{}", composer.trim_end(), text.trim());
         let end = joined.len();
         self.set_composer_text(joined, end, window, cx);
@@ -819,6 +864,7 @@ impl SessionView {
         // zanagsu: the bridge is still on the prompt just sent: the push goes
         // once it is done with the box (`sent_settles`).
         if !self.draft.sent.is_empty() {
+            self.draft_skip("sent_pending", cx);
             return;
         }
         self.draft.typed_at = None;
@@ -826,17 +872,20 @@ impl SessionView {
         // pane would be plain text there, so such a draft stays here until it
         // is sent (the bridge sends it whole, with its images).
         if self.has_local_tokens() {
+            self.draft_skip("has_local_tokens", cx);
             return;
         }
         let text = self.composer.read(cx).value().to_string();
         // The box already holds it: there is nothing to type.
         if self.draft.known.as_deref() == Some(text.as_str()) {
+            self.draft_skip("known_eq_text", cx);
             return;
         }
         // Nothing is pushed into a box this side never read: a tab that just
         // came on screen (or back, after a reload) has no idea what the box
         // holds, and typing into it would wipe what the person wrote there.
         if self.draft.known.is_none() {
+            self.draft_skip("known_none", cx);
             return;
         }
         self.draft_push_text(text, cx);
@@ -847,8 +896,14 @@ impl SessionView {
     /// still holds that.
     fn draft_push_text(&mut self, text: String, cx: &mut Context<Self>) {
         let Some(pushes) = self.draft.pushes.clone() else {
+            self.draft_skip("no_push_thread", cx);
             return;
         };
+        self.draft.push_skip = None;
+        self.draft_trace(
+            "push",
+            serde_json::json!({ "known": self.draft.known, "text": text }),
+        );
         let push = Push {
             known: self.draft.known.clone(),
             text,
@@ -857,6 +912,39 @@ impl SessionView {
         if pushes.send(push).is_err() {
             self.draft_stop(cx);
         }
+    }
+
+    /// zanagsu: a push that did not go, traced only when its reason changes.
+    fn draft_skip(&mut self, reason: &'static str, cx: &mut Context<Self>) {
+        if self.draft.push_skip == Some(reason) {
+            return;
+        }
+        self.draft.push_skip = Some(reason);
+        let composer = self.composer.read(cx).value().to_string();
+        self.draft_trace(
+            "push_skip",
+            serde_json::json!({ "reason": reason, "known": self.draft.known, "composer": composer }),
+        );
+    }
+
+    /// zanagsu: a prompt-trace event of the app layer for the followed pane
+    /// (none without one).
+    pub(in crate::features::session) fn draft_trace(&self, event: &str, fields: serde_json::Value) {
+        if let Some(pane) = self.draft.pane {
+            pane_host::trace::event("app", pane, event, fields);
+        }
+    }
+
+    /// zanagsu: the share's state for a `submit` trace, read before
+    /// `draft_sent` clears it.
+    pub(in crate::features::session) fn draft_state(&self) -> serde_json::Value {
+        serde_json::json!({
+            "known": self.draft.known,
+            "last_read": self.draft.last_read,
+            "edited": self.draft.edited,
+            "typed_pending": self.draft.typed_at.is_some(),
+            "pushing": self.draft.pushing,
+        })
     }
 
     /// Whether the composer, not the pane's box, is the draft now: it has the
