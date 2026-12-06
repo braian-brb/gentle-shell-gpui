@@ -1369,7 +1369,7 @@ mod tests {
 /// stderr goes to /dev/null in the desktop: a failed dictation says so in a notification.
 fn dictation_failed(error: &str) {
     eprintln!("{error}");
-    let _ = std::process::Command::new("notify-send").args(["gs: dictado", error]).spawn();
+    let _ = spawn_reaped(std::process::Command::new("notify-send").args(["gs: dictado", error]));
 }
 
 /// zanagsu: `vozd listen --auto` running behind the composer's mic; its
@@ -1584,12 +1584,23 @@ impl SessionView {
     }
 }
 
+/// Spawn and wait on a thread: a fire-and-forget child left unwaited stays a zombie
+/// under the desktop (one per stop, notification or narration).
+fn spawn_reaped(cmd: &mut std::process::Command) -> std::io::Result<()> {
+    let mut child = cmd.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 fn voice_ctl(arg: &'static str) {
-    let _ = std::process::Command::new(vozd_bin())
-        .arg(arg)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    let _ = spawn_reaped(
+        std::process::Command::new(vozd_bin())
+            .arg(arg)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
 }
 
 /// zanagsu: narrator on (app-wide, in memory): reads each turn's TL;DR.
@@ -1640,12 +1651,13 @@ pub(super) fn narrate(text: String, cx: &App) {
             if line.is_empty() || !narrator_on() {
                 return;
             }
-            if let Err(e) = std::process::Command::new(vozd_bin())
-                .arg("say")
-                .arg(&line)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
+            if let Err(e) = spawn_reaped(
+                std::process::Command::new(vozd_bin())
+                    .arg("say")
+                    .arg(&line)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null()),
+            )
             {
                 eprintln!("narrador: vozd say: {e}");
             }
