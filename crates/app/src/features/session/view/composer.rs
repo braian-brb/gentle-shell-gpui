@@ -711,52 +711,41 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
-        let recording = self.recording.as_ref();
+        // zanagsu: tap to dictate into the input, tap again to stop. While
+        // listening the icon turns danger with a halo that breathes with the
+        // voice level (smoothed per frame in `voice_frame`).
+        let level = self.recording.as_ref().map(|r| r.smooth.clamp(0., 1.));
+        let halo = level.map(|l| {
+            let d = 20. + 14. * l;
+            div()
+                .absolute()
+                .top(px(12. - d / 2.))
+                .left(px(12. - d / 2.))
+                .size(px(d))
+                .rounded_full()
+                .bg(ui::danger().opacity(0.18 + 0.3 * l))
+        });
         let mic = div()
-            .id("mic-hold")
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.voice_start(window, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_release(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_release(cx)))
+            .id("mic-dictate")
+            .relative()
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(halo)
             .child(
                 Button::new("mic")
                     .ghost()
                     .xsmall()
-                    .text_color(if recording.is_some() { ui::danger() } else { ui::muted() })
+                    .text_color(if level.is_some() { ui::danger() } else { ui::muted() })
                     .icon(Icon::new(IconName::Mic))
-                    .tooltip(language::text(cx, "session.composer.dictate_tooltip")),
+                    .tooltip(if level.is_some() {
+                        "Escuchando… tocá para cortar".into()
+                    } else {
+                        language::text(cx, "session.composer.dictate_tooltip")
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.voice_toggle(window, cx))),
             );
-        // zanagsu: while recording, a voice-note bar (dot, mm:ss, wave,
-        // partial text, hold/lock controls) instead of the attach row.
-        let voice_bar = recording.map(|rec| {
-            let secs = rec.started.elapsed().as_secs();
-            let wave = h_flex().items_center().gap(px(1.)).h(px(18.)).children(
-                rec.levels.iter().map(|l| div().w(px(2.)).h(px(2. + 16. * l.clamp(0., 1.))).bg(ui::muted())),
-            );
-            let chars: Vec<char> = rec.partial.chars().collect();
-            let tail: String = chars[chars.len().saturating_sub(200)..].iter().collect();
-            let right = if rec.locked {
-                h_flex()
-                    .gap_1()
-                    .child(Button::new("voice-cancel").ghost().xsmall().icon(Icon::new(IconName::Delete))
-                        .on_click(cx.listener(|this, _, _, _| this.voice_cancel())))
-                    .child(Button::new("voice-send").primary().xsmall().icon(Icon::new(IconName::ArrowUp))
-                        .on_click(cx.listener(|this, _, _, _| this.voice_send())))
-                    .into_any_element()
-            } else {
-                div().text_xs().text_color(ui::muted()).child("Soltá para enviar · Esc cancela").into_any_element()
-            };
-            h_flex()
-                .flex_1()
-                .gap_2()
-                .items_center()
-                .child(ui::pulse(div().size(px(8.)).rounded_full().bg(ui::danger())))
-                .child(div().text_xs().child(format!("{:02}:{:02}", secs / 60, secs % 60)))
-                .child(ui::frames_every(std::time::Duration::from_millis(250)))
-                .child(wave)
-                .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(2).text_xs().text_color(ui::muted()).child(tail))
-                .child(right)
-        });
-        // zanagsu: the bar takes the input's place; the attach row stays.
         let attach = h_flex().flex_none().items_center().gap_0p5().child(attach).child(mic);
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
@@ -839,10 +828,7 @@ impl SessionView {
             }
         };
         let attachments = self.render_attachments(cx);
-        let text = match voice_bar {
-            Some(bar) => bar.min_h(px(40.)).into_any_element(),
-            None => self.render_text_field(ready, cx).into_any_element(),
-        };
+        let text = self.render_text_field(ready, cx);
         let pad = |d: Div| if narrow { d.px_3() } else { d.px_4() };
 
         let mut strip = None;

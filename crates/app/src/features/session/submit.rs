@@ -1370,22 +1370,28 @@ fn dictation_failed(error: &str) {
     let _ = std::process::Command::new("notify-send").args(["gs: dictado", error]).spawn();
 }
 
-/// zanagsu: a sent voice note, for the bubble another task draws.
-#[derive(Clone, Debug, Default)]
-pub struct VoiceNote {
-    pub wav: String,
-    pub dur_s: f64,
-    pub levels: Vec<f32>,
+/// zanagsu: `vozd listen --auto` running behind the composer's mic; its
+/// partials are typed live into the composer, nothing is sent.
+pub(super) struct Recording {
+    /// The composer before dictating, to restore on cancel.
+    pub draft: String,
+    pub cursor: usize,
+    /// Byte where the dictated span starts (after a separating space).
+    pub anchor: usize,
+    /// The dictated text now in the composer and the latest partial.
+    pub shown: String,
+    pub target: String,
+    /// Typewriter clock: when the last character was revealed.
+    pub typed_at: std::time::Instant,
+    /// Latest rms and its per-frame smoothed value for the mic's halo.
+    pub level: f32,
+    pub smooth: f32,
+    /// The final arrived: finish typing, then drop the recording.
+    pub ended: bool,
 }
 
-/// zanagsu: `vozd listen --keep` running behind the composer's mic.
-pub(super) struct Recording {
-    pub started: std::time::Instant,
-    /// A short tap locks it: it records until the bar's send button.
-    pub locked: bool,
-    pub levels: std::collections::VecDeque<f32>,
-    pub partial: String,
-}
+/// Typewriter pace: characters a second.
+const TYPE_CPS: f32 = 34.;
 
 fn vozd_bin() -> std::ffi::OsString {
     // The desktop starts without ~/.local/bin on PATH: try it first.
@@ -1396,23 +1402,46 @@ fn vozd_bin() -> std::ffi::OsString {
 }
 
 impl SessionView {
-    /// Mouse down on the mic: start listening and stream its events here.
-    pub(super) fn voice_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Mic tap: start listening, or stop the dictation running.
+    pub(super) fn voice_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recording.as_ref().is_some_and(|r| !r.ended) {
+            voice_ctl("stop");
+            return;
+        }
         if self.recording.is_some() {
             return;
         }
+        let (draft, cursor) = {
+            let state = self.composer.read(cx);
+            let text = state.value().to_string();
+            let cursor = state.cursor().min(text.len());
+            (text, cursor)
+        };
+        let mut anchor = cursor;
+        let needs_space = draft[..cursor].chars().next_back().is_some_and(|c| !c.is_whitespace());
+        if needs_space {
+            let mut text = draft.clone();
+            text.insert(cursor, ' ');
+            anchor += 1;
+            self.set_composer_text(text, anchor, window, cx);
+        }
         self.recording = Some(Recording {
-            started: std::time::Instant::now(),
-            locked: false,
-            levels: Default::default(),
-            partial: String::new(),
+            draft,
+            cursor,
+            anchor,
+            shown: String::new(),
+            target: String::new(),
+            typed_at: std::time::Instant::now(),
+            level: 0.,
+            smooth: 0.,
+            ended: false,
         });
         let (tx, rx) = smol::channel::unbounded::<serde_json::Value>();
         cx.background_executor()
             .spawn(async move {
                 use std::io::BufRead;
                 let child = std::process::Command::new(vozd_bin())
-                    .args(["listen", "--keep"])
+                    .args(["listen", "--auto"])
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::null())
                     .spawn();
@@ -1452,67 +1481,52 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Mouse up (anywhere): held ≥ 350 ms sends; a tap locks.
-    pub(super) fn voice_release(&mut self, cx: &mut Context<Self>) {
-        let Some(rec) = self.recording.as_mut() else { return };
-        if rec.locked {
-            return;
-        }
-        if rec.started.elapsed() >= std::time::Duration::from_millis(350) {
-            voice_ctl("stop");
-        } else {
-            rec.locked = true;
-            cx.notify();
-        }
-    }
-
-    pub(super) fn voice_send(&mut self) {
-        if self.recording.is_some() {
-            voice_ctl("stop");
-        }
-    }
-
+    /// Esc while dictating: `vozd cancel` (the draft comes back on its event).
     pub(super) fn voice_cancel(&mut self) {
-        if self.recording.is_some() {
+        if self.recording.as_ref().is_some_and(|r| !r.ended) {
             voice_ctl("cancel");
         }
     }
 
-    /// One `vozd listen` event; true when the recording ended.
+    /// One `vozd listen` event; true when the dictation ended.
     fn voice_event(&mut self, ev: serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> bool {
         cx.notify();
         let Some(rec) = self.recording.as_mut() else { return true };
         match ev["ev"].as_str() {
             Some("level") => {
-                rec.levels.push_back(ev["rms"].as_f64().unwrap_or(0.) as f32);
-                while rec.levels.len() > 40 {
-                    rec.levels.pop_front();
-                }
+                rec.level = ev["rms"].as_f64().unwrap_or(0.).clamp(0., 1.) as f32;
                 false
             }
-            Some("partial") => {
-                rec.partial = ev["text"].as_str().unwrap_or("").to_string();
-                false
-            }
-            Some("final") => {
-                let rec = self.recording.take().expect("recording");
+            Some(kind @ ("partial" | "final")) => {
                 let text = ev["text"].as_str().unwrap_or("").trim().to_string();
-                if !text.is_empty() {
-                    let note = VoiceNote {
-                        wav: ev["wav"].as_str().unwrap_or("").to_string(),
-                        dur_s: ev["dur_s"].as_f64().unwrap_or(0.),
-                        levels: rec.levels.into_iter().collect(),
-                    };
-                    self.voice_notes.insert(text.clone(), note);
-                    self.send_voice_text(text, window, cx);
+                let ended = kind == "final";
+                rec.ended = ended;
+                if text.starts_with(rec.shown.as_str()) {
+                    // Adds text: the typewriter reveals it frame by frame.
+                    if rec.target.len() <= rec.shown.len() {
+                        rec.typed_at = std::time::Instant::now();
+                    }
+                    rec.target = text;
+                } else {
+                    // Corrects what was there: replace it at once.
+                    rec.target = text.clone();
+                    self.voice_show(text, window, cx);
                 }
-                true
+                ended
             }
             Some("cancel") => {
-                self.recording = None;
+                if let Some(rec) = self.recording.take() {
+                    let caret = rec.cursor;
+                    self.set_composer_text(rec.draft, caret, window, cx);
+                }
                 true
             }
             Some("error") => {
+                // Keep what was dictated, typed out in full.
+                if let Some(rec) = self.recording.as_ref() {
+                    let target = rec.target.clone();
+                    self.voice_show(target, window, cx);
+                }
                 self.recording = None;
                 dictation_failed(&format!("vozd: {}", ev["error"].as_str().unwrap_or("?")));
                 true
@@ -1521,16 +1535,44 @@ impl SessionView {
         }
     }
 
-    /// Send `text` the way Enter does, keeping whatever was typed.
-    fn send_voice_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.composer.read(cx).value().to_string();
-        let caret = text.len();
-        self.set_composer_text(text, caret, window, cx);
-        self.submit(window, cx);
-        if !draft.is_empty() && self.composer.read(cx).value().is_empty() {
-            let caret = draft.len();
-            self.set_composer_text(draft, caret, window, cx);
+    /// Put `text` as the dictated span, cursor at its end.
+    fn voice_show(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rec) = self.recording.as_mut() else { return };
+        let mut value = self.composer.read(cx).value().to_string();
+        let start = rec.anchor.min(value.len());
+        let end = (start + rec.shown.len()).min(value.len());
+        if !value.is_char_boundary(start) || !value.is_char_boundary(end) {
+            return;
         }
+        value.replace_range(start..end, &text);
+        let caret = start + text.len();
+        rec.shown = text;
+        self.set_composer_text(value, caret, window, cx);
+    }
+
+    /// Per frame while dictating: reveal pending characters, smooth the
+    /// level and ask for the next frame. Nothing runs when not dictating.
+    pub(super) fn voice_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rec) = self.recording.as_mut() else { return };
+        rec.smooth += (rec.level - rec.smooth) * 0.25;
+        if rec.target.len() > rec.shown.len() && rec.target.starts_with(rec.shown.as_str()) {
+            let pending = rec.target[rec.shown.len()..].chars().count();
+            let due = (rec.typed_at.elapsed().as_secs_f32() * TYPE_CPS) as usize;
+            if due > 0 {
+                let n = due.min(pending);
+                let add: String = rec.target[rec.shown.len()..].chars().take(n).collect();
+                let next = format!("{}{add}", rec.shown);
+                rec.typed_at = std::time::Instant::now();
+                self.voice_show(next, window, cx);
+            }
+        }
+        let Some(rec) = self.recording.as_ref() else { return };
+        if rec.ended && rec.shown == rec.target {
+            self.recording = None;
+            cx.notify();
+            return;
+        }
+        crate::shared::ui::request_frame_paced(std::time::Duration::from_millis(16), window, cx);
     }
 }
 

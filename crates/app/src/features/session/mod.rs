@@ -259,12 +259,8 @@ pub struct SessionView {
     /// This conversation is on screen with nothing over the window (the
     /// workspace says so): its web views may show.
     web_shown: bool,
-    /// zanagsu: a voice note being recorded (`vozd listen --keep`).
+    /// zanagsu: a dictation typed live into the composer (`vozd listen --auto`).
     recording: Option<submit::Recording>,
-    /// zanagsu: sent voice notes, by the text they sent.
-    pub voice_notes: std::collections::HashMap<String, submit::VoiceNote>,
-    /// zanagsu: the voice note playing (its text key) and its `pw-play`.
-    pub voice_playing: Option<(String, std::process::Child)>,
     composer: Entity<TextareaState>,
     /// The composer has the keyboard: its border takes the accent.
     composer_focused: bool,
@@ -619,8 +615,6 @@ impl SessionView {
             draft: view::DraftShare::default(),
             web_shown: false,
             recording: None,
-            voice_notes: Default::default(),
-            voice_playing: None,
             composer,
             composer_focused: false,
             composer_pulse: None,
@@ -1148,7 +1142,7 @@ impl SessionView {
         let now = std::time::Instant::now();
         let held = std::mem::replace(&mut self.live.escape_down, true);
         let closed = if self.recording.is_some() {
-            // zanagsu: Esc cancels a voice note being recorded first.
+            // zanagsu: Esc cancels a dictation first.
             self.voice_cancel();
             cx.notify();
             true
