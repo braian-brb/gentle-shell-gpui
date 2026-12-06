@@ -232,6 +232,8 @@ impl SessionView {
             // zanagsu: narrator reads the turn's last reply aloud, once.
             if let Some(text) = self.narrate_reply.take()
                 && event["aborted"] != true
+                // Only the session that has focus: the others (tabs, subagents) stay quiet.
+                && self.focus_handle.contains_focused(window, cx)
             {
                 super::submit::narrate(text, cx);
             }
