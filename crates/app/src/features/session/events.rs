@@ -214,10 +214,27 @@ impl SessionView {
             // context so far, the ring's number until the next one.
             Some("message_end") if event["message"]["role"] == "assistant" => {
                 self.apply_message_context(&event["message"]["usage"], cx);
+                let text: String = event["message"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c["type"] == "text")
+                    .filter_map(|c| c["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.trim().is_empty() {
+                    self.narrate_reply = Some(text);
+                }
             }
             _ => {}
         }
         if effects.settled {
+            // zanagsu: narrator reads the turn's last reply aloud, once.
+            if let Some(text) = self.narrate_reply.take()
+                && event["aborted"] != true
+            {
+                super::submit::narrate(text, cx);
+            }
             self.activity.phase = None;
             self.activity.queued = 0;
             self.refresh_stats(cx);

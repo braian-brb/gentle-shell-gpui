@@ -250,6 +250,8 @@ impl SessionView {
     /// press asked for.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.composer.read(cx).value().trim().to_string();
+        // zanagsu: a new message silences the narrator.
+        voice_ctl("hush");
         let shell = typed.starts_with('!');
         let text = attachments::expand(&typed, &self.pasted);
         if self.process().is_none() {
@@ -1584,4 +1586,65 @@ fn voice_ctl(arg: &'static str) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
+}
+
+/// zanagsu: narrator on (app-wide, in memory): reads each turn's TL;DR.
+pub(super) static NARRATOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn narrator_on() -> bool {
+    NARRATOR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Speaker tap: flip the narrator; off while speaking hushes it.
+pub(super) fn narrator_toggle() {
+    let on = !narrator_on();
+    NARRATOR.store(on, std::sync::atomic::Ordering::Relaxed);
+    if !on {
+        voice_ctl("hush");
+    }
+}
+
+/// `vozd tldr` on the reply, then `vozd say` with the line it prints.
+pub(super) fn narrate(text: String, cx: &App) {
+    if !narrator_on() {
+        return;
+    }
+    cx.background_executor()
+        .spawn(async move {
+            use std::io::Write;
+            let child = std::process::Command::new(vozd_bin())
+                .arg("tldr")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn();
+            let mut child = match child {
+                Ok(c) => c,
+                Err(e) => return eprintln!("narrador: vozd tldr: {e}"),
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let out = match child.wait_with_output() {
+                Ok(o) => o,
+                Err(e) => return eprintln!("narrador: vozd tldr: {e}"),
+            };
+            if !out.status.success() {
+                return eprintln!("narrador: vozd tldr: {}", String::from_utf8_lossy(&out.stderr).trim());
+            }
+            let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if line.is_empty() || !narrator_on() {
+                return;
+            }
+            if let Err(e) = std::process::Command::new(vozd_bin())
+                .arg("say")
+                .arg(&line)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                eprintln!("narrador: vozd say: {e}");
+            }
+        })
+        .detach();
 }

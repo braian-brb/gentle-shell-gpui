@@ -746,7 +746,20 @@ impl SessionView {
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.voice_toggle(window, cx))),
             );
-        let attach = h_flex().flex_none().items_center().gap_0p5().child(attach).child(mic);
+        // zanagsu: narrator, reads each turn's TL;DR aloud at its end.
+        let narrating = super::super::submit::narrator_on();
+        let speaker = Button::new("narrator")
+            .ghost()
+            .xsmall()
+            .text_color(if narrating { ui::accent() } else { ui::muted() })
+            .icon(Icon::new(IconName::Volume2))
+            .tooltip("Narrador: te leo el TL;DR al terminar")
+            .on_click(cx.listener(|_, _, _, cx| {
+                super::super::submit::narrator_toggle();
+                cx.notify();
+            }));
+        let attach =
+            h_flex().flex_none().items_center().gap_0p5().child(attach).child(mic).child(speaker);
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
             .min_w_0()

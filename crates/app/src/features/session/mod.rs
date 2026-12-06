@@ -261,6 +261,8 @@ pub struct SessionView {
     web_shown: bool,
     /// zanagsu: a dictation typed live into the composer (`vozd listen --auto`).
     recording: Option<submit::Recording>,
+    /// zanagsu: the latest assistant text this turn, read aloud at its end.
+    narrate_reply: Option<String>,
     composer: Entity<TextareaState>,
     /// The composer has the keyboard: its border takes the accent.
     composer_focused: bool,
@@ -615,6 +617,7 @@ impl SessionView {
             draft: view::DraftShare::default(),
             web_shown: false,
             recording: None,
+            narrate_reply: None,
             composer,
             composer_focused: false,
             composer_pulse: None,
