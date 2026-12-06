@@ -1370,61 +1370,174 @@ fn dictation_failed(error: &str) {
     let _ = std::process::Command::new("notify-send").args(["gs: dictado", error]).spawn();
 }
 
+/// zanagsu: a sent voice note, for the bubble another task draws.
+#[derive(Clone, Debug, Default)]
+pub struct VoiceNote {
+    pub wav: String,
+    pub dur_s: f64,
+    pub levels: Vec<f32>,
+}
+
+/// zanagsu: `vozd listen --keep` running behind the composer's mic.
+pub(super) struct Recording {
+    pub started: std::time::Instant,
+    /// A short tap locks it: it records until the bar's send button.
+    pub locked: bool,
+    pub levels: std::collections::VecDeque<f32>,
+    pub partial: String,
+}
+
+fn vozd_bin() -> std::ffi::OsString {
+    // The desktop starts without ~/.local/bin on PATH: try it first.
+    std::env::var_os("HOME")
+        .map(|h| std::path::Path::new(&h).join(".local/bin/vozd"))
+        .filter(|p| p.exists())
+        .map_or_else(|| "vozd".into(), |p| p.into_os_string())
+}
+
 impl SessionView {
-    /// zanagsu: the composer's mic button. `vozd ptt --print` toggles: idle
-    /// starts recording (`{"state":"recording"}`); recording stops and
-    /// prints `{"state":"idle","text":...}` (or `"error"`), which goes in at
-    /// the cursor. The command runs off the UI thread.
-    pub(super) fn toggle_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let run = cx.background_executor().spawn(async move {
-            // The desktop starts without ~/.local/bin on PATH: try it first.
-            let bin = std::env::var_os("HOME")
-                .map(|h| std::path::Path::new(&h).join(".local/bin/vozd"))
-                .filter(|p| p.exists())
-                .map_or_else(|| "vozd".into(), |p| p.into_os_string());
-            let out = std::process::Command::new(bin)
-                .args(["ptt", "--print"])
-                .output()
-                .map_err(|e| format!("vozd: {e}"))?;
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{'));
-            serde_json::from_str::<serde_json::Value>(line.unwrap_or(""))
-                .map_err(|e| format!("vozd: {e} ({})", stdout.trim()))
+    /// Mouse down on the mic: start listening and stream its events here.
+    pub(super) fn voice_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recording.is_some() {
+            return;
+        }
+        self.recording = Some(Recording {
+            started: std::time::Instant::now(),
+            locked: false,
+            levels: Default::default(),
+            partial: String::new(),
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let reply = run.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.dictating = false;
-                match reply {
-                    Ok(v) if v["state"] == "recording" => this.dictating = true,
-                    Ok(v) => {
-                        if let Some(text) = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
-                            this.insert_dictation(text, window, cx);
-                        } else if let Some(error) = v["error"].as_str() {
-                            dictation_failed(&format!("vozd: {error}"));
+        let (tx, rx) = smol::channel::unbounded::<serde_json::Value>();
+        cx.background_executor()
+            .spawn(async move {
+                use std::io::BufRead;
+                let child = std::process::Command::new(vozd_bin())
+                    .args(["listen", "--keep"])
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                let mut child = match child {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = tx.send_blocking(serde_json::json!({"ev":"error","error":e.to_string()}));
+                        return;
+                    }
+                };
+                let out = std::io::BufReader::new(child.stdout.take().expect("piped"));
+                let mut closed = false;
+                for line in out.lines().map_while(Result::ok) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                        closed = matches!(v["ev"].as_str(), Some("final" | "cancel" | "error"));
+                        let _ = tx.send_blocking(v);
+                        if closed {
+                            break;
                         }
                     }
-                    Err(error) => dictation_failed(&error),
                 }
-                cx.notify();
-            });
+                let _ = child.wait();
+                if !closed {
+                    let _ = tx.send_blocking(serde_json::json!({"ev":"error","error":"vozd terminó sin final"}));
+                }
+            })
+            .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(ev) = rx.recv().await {
+                let done = this.update_in(cx, |this, window, cx| this.voice_event(ev, window, cx));
+                if !matches!(done, Ok(false)) {
+                    break;
+                }
+            }
         })
         .detach();
+        cx.notify();
     }
 
-    /// Type `text` at the composer's cursor, with a space before it when
-    /// the character before is not one.
-    fn insert_dictation(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.composer.read(cx);
-        let (value, cursor) = (state.value().to_string(), state.cursor().min(state.value().len()));
-        let mut piece = String::new();
-        if value[..cursor].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
-            piece.push(' ');
+    /// Mouse up (anywhere): held ≥ 350 ms sends; a tap locks.
+    pub(super) fn voice_release(&mut self, cx: &mut Context<Self>) {
+        let Some(rec) = self.recording.as_mut() else { return };
+        if rec.locked {
+            return;
         }
-        piece.push_str(text);
-        let caret = cursor + piece.len();
-        let text = format!("{}{piece}{}", &value[..cursor], &value[cursor..]);
-        self.set_composer_text(text, caret, window, cx);
-        self.composer.update(cx, |state, cx| state.focus(window, cx));
+        if rec.started.elapsed() >= std::time::Duration::from_millis(350) {
+            voice_ctl("stop");
+        } else {
+            rec.locked = true;
+            cx.notify();
+        }
     }
+
+    pub(super) fn voice_send(&mut self) {
+        if self.recording.is_some() {
+            voice_ctl("stop");
+        }
+    }
+
+    pub(super) fn voice_cancel(&mut self) {
+        if self.recording.is_some() {
+            voice_ctl("cancel");
+        }
+    }
+
+    /// One `vozd listen` event; true when the recording ended.
+    fn voice_event(&mut self, ev: serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        let Some(rec) = self.recording.as_mut() else { return true };
+        match ev["ev"].as_str() {
+            Some("level") => {
+                rec.levels.push_back(ev["rms"].as_f64().unwrap_or(0.) as f32);
+                while rec.levels.len() > 40 {
+                    rec.levels.pop_front();
+                }
+                false
+            }
+            Some("partial") => {
+                rec.partial = ev["text"].as_str().unwrap_or("").to_string();
+                false
+            }
+            Some("final") => {
+                let rec = self.recording.take().expect("recording");
+                let text = ev["text"].as_str().unwrap_or("").trim().to_string();
+                if !text.is_empty() {
+                    let note = VoiceNote {
+                        wav: ev["wav"].as_str().unwrap_or("").to_string(),
+                        dur_s: ev["dur_s"].as_f64().unwrap_or(0.),
+                        levels: rec.levels.into_iter().collect(),
+                    };
+                    self.voice_notes.insert(text.clone(), note);
+                    self.send_voice_text(text, window, cx);
+                }
+                true
+            }
+            Some("cancel") => {
+                self.recording = None;
+                true
+            }
+            Some("error") => {
+                self.recording = None;
+                dictation_failed(&format!("vozd: {}", ev["error"].as_str().unwrap_or("?")));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Send `text` the way Enter does, keeping whatever was typed.
+    fn send_voice_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.composer.read(cx).value().to_string();
+        let caret = text.len();
+        self.set_composer_text(text, caret, window, cx);
+        self.submit(window, cx);
+        if !draft.is_empty() && self.composer.read(cx).value().is_empty() {
+            let caret = draft.len();
+            self.set_composer_text(draft, caret, window, cx);
+        }
+    }
+}
+
+fn voice_ctl(arg: &'static str) {
+    let _ = std::process::Command::new(vozd_bin())
+        .arg(arg)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }

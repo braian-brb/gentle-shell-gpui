@@ -259,8 +259,10 @@ pub struct SessionView {
     /// This conversation is on screen with nothing over the window (the
     /// workspace says so): its web views may show.
     web_shown: bool,
-    /// zanagsu: `vozd ptt --print` is recording; the mic button stops it.
-    dictating: bool,
+    /// zanagsu: a voice note being recorded (`vozd listen --keep`).
+    recording: Option<submit::Recording>,
+    /// zanagsu: sent voice notes, by the text they sent.
+    pub voice_notes: std::collections::HashMap<String, submit::VoiceNote>,
     composer: Entity<TextareaState>,
     /// The composer has the keyboard: its border takes the accent.
     composer_focused: bool,
@@ -614,7 +616,8 @@ impl SessionView {
             direct: None, // zanagsu
             draft: view::DraftShare::default(),
             web_shown: false,
-            dictating: false,
+            recording: None,
+            voice_notes: Default::default(),
             composer,
             composer_focused: false,
             composer_pulse: None,
