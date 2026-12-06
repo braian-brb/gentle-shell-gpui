@@ -1364,6 +1364,12 @@ mod tests {
     }
 }
 
+/// stderr goes to /dev/null in the desktop: a failed dictation says so in a notification.
+fn dictation_failed(error: &str) {
+    eprintln!("{error}");
+    let _ = std::process::Command::new("notify-send").args(["gs: dictado", error]).spawn();
+}
+
 impl SessionView {
     /// zanagsu: the composer's mic button. `vozd ptt --print` toggles: idle
     /// starts recording (`{"state":"recording"}`); recording stops and
@@ -1371,7 +1377,12 @@ impl SessionView {
     /// the cursor. The command runs off the UI thread.
     pub(super) fn toggle_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let run = cx.background_executor().spawn(async move {
-            let out = std::process::Command::new("vozd")
+            // The desktop starts without ~/.local/bin on PATH: try it first.
+            let bin = std::env::var_os("HOME")
+                .map(|h| std::path::Path::new(&h).join(".local/bin/vozd"))
+                .filter(|p| p.exists())
+                .map_or_else(|| "vozd".into(), |p| p.into_os_string());
+            let out = std::process::Command::new(bin)
                 .args(["ptt", "--print"])
                 .output()
                 .map_err(|e| format!("vozd: {e}"))?;
@@ -1390,10 +1401,10 @@ impl SessionView {
                         if let Some(text) = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
                             this.insert_dictation(text, window, cx);
                         } else if let Some(error) = v["error"].as_str() {
-                            eprintln!("vozd: {error}");
+                            dictation_failed(&format!("vozd: {error}"));
                         }
                     }
-                    Err(error) => eprintln!("{error}"),
+                    Err(error) => dictation_failed(&error),
                 }
                 cx.notify();
             });
